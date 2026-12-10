@@ -72,6 +72,7 @@ mod message;
 #[cfg(x86_desktop)]
 mod message_fade;
 mod modal;
+mod navigate;
 mod notices;
 mod observers;
 mod onboarding;
@@ -1316,6 +1317,16 @@ impl Platform for Desktop {
          log::warn!("open a {scheme} link: {err}");
          UiRefusal::Failed
       })
+   }
+
+   fn navigate(
+      &self,
+      guild: Option<u64>,
+      channel: u64,
+      message: Option<u64>,
+   ) -> Result<(), UiRefusal> {
+      let link = navigate::link(guild, channel, message).ok_or(UiRefusal::Failed)?;
+      if navigate::open(link) { Ok(()) } else { Err(UiRefusal::Failed) }
    }
 
    fn init(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
