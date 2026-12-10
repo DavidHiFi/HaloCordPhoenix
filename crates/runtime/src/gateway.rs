@@ -697,8 +697,10 @@ fn flush(
 /// The plugin engine a gateway hook belongs to.
 #[derive(Clone, Copy, Debug)]
 pub enum Owner {
-   Js   = 1,
-   Wasm = 2,
+   Js    = 1,
+   Wasm  = 2,
+   /// Overrides seen on this device only ([`crate::overrides`]).
+   Local = 4,
 }
 
 impl Owner {
@@ -758,7 +760,21 @@ fn before_all(
    } else {
       Before::Keep
    };
-   wasm_before(Owner::Wasm.among(owners), id, name, data, js)
+   let (before, parsed) = wasm_before(Owner::Wasm.among(owners), id, name, data, js);
+   if !Owner::Local.among(owners) {
+      return (before, parsed);
+   }
+   // What the plugins made of the event, as this device's overrides show it.
+   let after_plugins = match &before {
+      Before::Drop => return (Before::Drop, None),
+      Before::Keep => data,
+      Before::Replace(json) => json,
+   };
+   match crate::overrides::event(name, after_plugins) {
+      crate::overrides::Verdict::Keep => (before, parsed),
+      crate::overrides::Verdict::Drop => (Before::Drop, None),
+      crate::overrides::Verdict::Replace(json) => (Before::Replace(json), None),
+   }
 }
 
 fn wasm_before(
