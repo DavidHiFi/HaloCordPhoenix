@@ -1784,7 +1784,21 @@ fn read_file(path: &std::path::Path) -> Result<Attachment, String> {
    let filename = path
       .file_name()
       .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-   let file = std::fs::File::open(path).map_err(|err| format!("{filename}: {err}"))?;
+   // A regular file before opening it, and opened without blocking: opening a
+   // FIFO with no writer would wait forever.
+   if !std::fs::metadata(path)
+      .map_err(|err| format!("{filename}: {err}"))?
+      .is_file()
+   {
+      return Err(format!("{filename} is not a regular file"));
+   }
+   let mut options = std::fs::OpenOptions::new();
+   options.read(true);
+   #[cfg(unix)]
+   std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+   let file = options
+      .open(path)
+      .map_err(|err| format!("{filename}: {err}"))?;
    let meta = file
       .metadata()
       .map_err(|err| format!("{filename}: {err}"))?;

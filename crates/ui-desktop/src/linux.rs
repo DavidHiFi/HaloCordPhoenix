@@ -286,13 +286,18 @@ fn read_from(mut command: Command, deadline: Instant) -> Option<String> {
       .spawn()
       .ok()?;
    let out = child.stdout.take()?;
+   // The reader answers through a channel waited on only until the deadline:
+   // a tool's child can keep its stdout open after the tool ends.
+   let (sent, read) = std::sync::mpsc::sync_channel(1);
    let reader = thread::Builder::new()
       .name("sunbird-paste".to_owned())
       .spawn(move || {
          let mut bytes = Vec::new();
-         out.take(MOST_PASTE as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+         let _ = sent.send(
+            out.take(MOST_PASTE as u64 + 1)
+               .read_to_end(&mut bytes)
+               .map(|_| bytes),
+         );
       });
    let status = loop {
       match child.try_wait() {
@@ -305,8 +310,11 @@ fn read_from(mut command: Command, deadline: Instant) -> Option<String> {
          },
       }
    };
-   // The pipe closes once the tool ends or is killed, so the reader ends too.
-   let bytes = reader.ok()?.join().ok()?.ok()?;
+   reader.ok()?;
+   let bytes = read
+      .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+      .ok()?
+      .ok()?;
    if !status?.success() || bytes.len() > MOST_PASTE {
       return None;
    }
