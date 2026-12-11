@@ -7,6 +7,7 @@ use std::{
    io::{
       BufRead as _,
       BufReader,
+      Read as _,
       Write as _,
    },
    path::PathBuf,
@@ -24,6 +25,10 @@ use std::{
       PoisonError,
    },
    thread,
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
 use crate::{
@@ -262,6 +267,49 @@ fn pipe_to(mut command: Command, text: &str) -> bool {
    child.wait().is_ok_and(|status| status.success()) && written
 }
 
+/// Most text a paste returns.
+const MOST_PASTE: usize = 1 << 20;
+/// How long a clipboard tool may take, waiting on the clipboard's owner.
+const PASTE_WAIT: Duration = Duration::from_secs(2);
+
+/// What `command` prints when it succeeds with UTF-8 text of at most
+/// [`MOST_PASTE`] bytes within [`PASTE_WAIT`]; it is killed after that.
+fn read_from(mut command: Command) -> Option<String> {
+   let mut child = command
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::null())
+      .spawn()
+      .ok()?;
+   let out = child.stdout.take()?;
+   let reader = thread::Builder::new()
+      .name("sunbird-paste".to_owned())
+      .spawn(move || {
+         let mut bytes = Vec::new();
+         out.take(MOST_PASTE as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+      });
+   let deadline = Instant::now() + PASTE_WAIT;
+   let status = loop {
+      match child.try_wait() {
+         Ok(Some(status)) => break Some(status),
+         Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+         _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+         },
+      }
+   };
+   // The pipe closes once the tool ends or is killed, so the reader ends too.
+   let bytes = reader.ok()?.join().ok()?.ok()?;
+   if !status?.success() || bytes.len() > MOST_PASTE {
+      return None;
+   }
+   String::from_utf8(bytes).ok()
+}
+
 /// Spawns `command` and waits for it on a background thread, so it never
 /// lingers as a zombie on Unix.
 fn spawn_reaped(command: &mut Command) -> Result<(), Error> {
@@ -406,6 +454,26 @@ impl DesktopHost for Host {
       }
       Err(Error::Platform {
          message: "no clipboard tool worked (wl-copy, xclip, xsel)".to_owned(),
+      })
+   }
+
+   fn paste() -> Result<String, Error> {
+      let wayland = env::var_os("WAYLAND_DISPLAY").is_some();
+      let mut tools = Vec::with_capacity(3);
+      if wayland {
+         let mut wl_paste = Command::new("wl-paste");
+         wl_paste.args(["--no-newline", "--type", "text"]);
+         tools.push(wl_paste);
+      }
+      let mut xclip = Command::new("xclip");
+      xclip.args(["-selection", "clipboard", "-o"]);
+      let mut xsel = Command::new("xsel");
+      xsel.args(["--clipboard", "--output"]);
+      tools.extend([xclip, xsel]);
+      tools.into_iter().find_map(read_from).ok_or_else(|| {
+         Error::Platform {
+            message: "no clipboard tool gave text (wl-paste, xclip, xsel)".to_owned(),
+         }
       })
    }
 

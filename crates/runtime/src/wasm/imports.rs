@@ -1005,6 +1005,23 @@ impl Drop for SendHook {
    }
 }
 
+impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
+   async fn paste(accessor: &Accessor<T, Self>) -> Result<String, ui::UiError> {
+      // One of Discord's own threads waits out a blocking hook.
+      if blocking(accessor) {
+         return Err(ui::UiError::Failed);
+      }
+      off_thread(&owner(accessor), || {
+         crate::platform()
+            .ok_or(ui::UiError::NotOnThisPlatform)?
+            .paste()
+            .map_err(refusal)
+      })
+      .await
+      .ok_or(ui::UiError::Failed)?
+   }
+}
+
 impl messages::Host for Guest {
    fn hook_send(&mut self, tag: u32) -> wasmtime::Result<Resource<SendHook>> {
       let id = next_id();

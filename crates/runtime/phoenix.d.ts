@@ -1858,8 +1858,14 @@ declare namespace Phoenix {
     patchView?(name: string, patch: ViewPatch): ViewPatchHandle;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
+    /// The device clipboard's text. Needs `messages`. Desktop on Linux only for now (Halo's
+    /// build); it waits up to two seconds for the clipboard's owner, and rejects when there is
+    /// no text.
+    paste?(): Promise<string>;
     /// Opens an `https://`, `http://` or `discord://` link in the default browser, and throws for
-    /// anything else. Links off Discord need `http`. Desktop only for now.
+    /// anything else. Links off Discord need `http`. Also, in Halo's build: a
+    /// `https://discord.com/channels/...` link opens its channel in Discord, and `spotify:`,
+    /// `music:`, `itms:`, `tidal:` and `deezer:` links open the music app. Desktop only for now.
     openUrl?(url: string): void;
     /// A short message at the bottom of the screen, in a banner at the top on iOS, or in a banner
     /// in the bottom right corner on desktop.

@@ -1274,6 +1274,13 @@ impl Platform for Desktop {
       })
    }
 
+   fn paste(&self) -> Result<String, UiRefusal> {
+      phoenix_ui_desktop::paste().map_err(|err| {
+         log::warn!("paste: {err}");
+         UiRefusal::Failed
+      })
+   }
+
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
       links::open(url).map_err(|err| {
          // Only the scheme: a link can carry a credential in its query.
