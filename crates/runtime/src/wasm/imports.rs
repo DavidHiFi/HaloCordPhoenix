@@ -1481,6 +1481,72 @@ pub(crate) fn owner<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> Arc<Shared> {
    accessor.with(|mut access| Arc::clone(&access.get().plugin))
 }
 
+/// The most uploads `send-multipart` takes.
+const UPLOADS_MOST: usize = 10;
+
+/// The most bytes `send-multipart`'s uploads hold in all.
+const UPLOAD_BYTES_MOST: usize = 256 << 20;
+
+/// A boundary that no upload's bytes are likely to hold.
+fn boundary() -> String {
+   use std::hash::{
+      BuildHasher,
+      RandomState,
+   };
+   let random = RandomState::new();
+   format!("sunbird-{:016x}{:016x}", random.hash_one(next_id()), random.hash_one(SystemTime::now()))
+}
+
+/// `payload` and `files` as a `multipart/form-data` body split by `boundary`,
+/// or `None` when there are too many files or bytes, or a name or type could
+/// break out of its header.
+fn multipart(
+   boundary: &str,
+   payload: Option<&str>,
+   files: &[discord_write::Upload],
+) -> Option<Vec<u8>> {
+   let header_safe =
+      |text: &str| !text.is_empty() && !text.chars().any(|c| c.is_control() || c == '"');
+   let total = files.iter().map(|file| file.bytes.len()).sum::<usize>();
+   let fits = files.len() <= UPLOADS_MOST
+      && total <= UPLOAD_BYTES_MOST
+      && files.iter().all(|file| {
+         header_safe(&file.filename)
+            && !file.filename.contains(['/', '\\'])
+            && header_safe(&file.content_type)
+            && !file.content_type.contains([';', ' '])
+      });
+   if !fits {
+      return None;
+   }
+   let mut body = Vec::with_capacity(total + 256 * (files.len() + 1));
+   if let Some(payload) = payload {
+      body.extend_from_slice(
+         format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n\
+             Content-Type: application/json\r\n\r\n"
+         )
+         .as_bytes(),
+      );
+      body.extend_from_slice(payload.as_bytes());
+      body.extend_from_slice(b"\r\n");
+   }
+   for (index, file) in files.iter().enumerate() {
+      body.extend_from_slice(
+         format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"files[{index}]\"; \
+             filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+            file.filename, file.content_type,
+         )
+         .as_bytes(),
+      );
+      body.extend_from_slice(&file.bytes);
+      body.extend_from_slice(b"\r\n");
+   }
+   body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+   Some(body)
+}
+
 async fn api(
    plugin: &Arc<Shared>,
    method: &'static str,
@@ -1498,17 +1564,27 @@ async fn api_as(
    path: String,
    body: Option<String>,
 ) -> Result<discord::Response, discord::RequestError> {
+   let body = body.map(|body| ("application/json".to_owned(), body.into_bytes()));
+   api_bytes(plugin, account, method, path, body).await
+}
+
+/// [`api_as`] with a body of any content type.
+async fn api_bytes(
+   plugin: &Arc<Shared>,
+   account: Option<u64>,
+   method: &'static str,
+   path: String,
+   body: Option<(String, Vec<u8>)>,
+) -> Result<discord::Response, discord::RequestError> {
    if !path.starts_with('/') {
       return Err(discord::RequestError::BadPath);
    }
    let sent = off_thread(plugin, move || {
       let platform = crate::platform().ok_or(discord::RequestError::NoSessionYet)?;
-      let headers = body
-         .is_some()
-         .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
-         .into_iter()
-         .collect();
-      let body = body.map_or_default(String::into_bytes);
+      let (headers, body) = match body {
+         Some((kind, body)) => (vec![("Content-Type".to_owned(), kind)], body),
+         None => (Vec::new(), Vec::new()),
+      };
       match account {
          Some(account) => platform.discord_as(&account.to_string(), method, &path, headers, body),
          None => platform.discord(method, &path, headers, body),
@@ -1613,6 +1689,20 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       })
       .await
       .ok_or("no thread")?
+   }
+
+   async fn send_multipart(
+      accessor: &Accessor<T, Self>,
+      request: discord_write::Write,
+      files: Vec<discord_write::Upload>,
+   ) -> Result<discord::Response, discord::RequestError> {
+      let method = write_method(request.method);
+      let boundary = boundary();
+      let body = multipart(&boundary, request.body.as_deref(), &files)
+         .ok_or(discord::RequestError::BadPath)?;
+      drop(files);
+      let kind = format!("multipart/form-data; boundary={boundary}");
+      api_bytes(&owner(accessor), None, method, request.path, Some((kind, body))).await
    }
 
    async fn command(
@@ -3212,6 +3302,38 @@ mod tests {
       remember,
       written,
    };
+
+   #[test]
+   fn multipart_bodies_carry_payload_then_files_and_refuse_header_breaks() {
+      use super::{
+         UPLOADS_MOST,
+         discord_write::Upload,
+         multipart,
+      };
+      let upload = |filename: &str, content_type: &str| {
+         Upload {
+            filename:     filename.to_owned(),
+            content_type: content_type.to_owned(),
+            bytes:        b"PNG".to_vec(),
+         }
+      };
+      let body = multipart("b", Some("{}"), &[upload("a.png", "image/png")]).unwrap();
+      assert_eq!(
+         String::from_utf8(body).unwrap(),
+         "--b\r\nContent-Disposition: form-data; name=\"payload_json\"\r\n\
+          Content-Type: application/json\r\n\r\n{}\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"a.png\"\r\n\
+          Content-Type: image/png\r\n\r\nPNG\r\n--b--\r\n"
+      );
+      assert!(multipart("b", None, &[upload("a\".png", "image/png")]).is_none());
+      assert!(multipart("b", None, &[upload("a.png\r\nX: y", "image/png")]).is_none());
+      assert!(multipart("b", None, &[upload("../a.png", "image/png")]).is_none());
+      assert!(multipart("b", None, &[upload("a.png", "image/png; x=\"")]).is_none());
+      assert!(multipart("b", None, &[upload("", "image/png")]).is_none());
+      let many = vec![upload("a.png", "image/png"); UPLOADS_MOST + 1];
+      assert!(multipart("b", None, &many).is_none());
+      assert!(multipart("b", None, &many[..UPLOADS_MOST]).is_some());
+   }
 
    #[test]
    fn plugins_set_only_values_that_fit_the_setting() {
