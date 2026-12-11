@@ -6,6 +6,7 @@ use std::sync::{
    Mutex,
    Weak,
    atomic::{
+      AtomicBool,
       AtomicU64,
       AtomicUsize,
       Ordering,
@@ -37,7 +38,7 @@ struct Registration {
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 10] = [const { AtomicUsize::new(0) }; 10];
+static COUNTS: [AtomicUsize; 11] = [const { AtomicUsize::new(0) }; 11];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -51,7 +52,22 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::ProfileSection => 7,
       Decoration::MessageContentMarkup => 8,
       Decoration::MessageText => 9,
+      Decoration::VoiceUser => 10,
    }
+}
+
+/// Whether this build draws [`Decoration::VoiceUser`]. The desktop runtime sets it once its voice
+/// row hook is in, so a plugin asking for it anywhere else gets `not-found-in-this-build`.
+static VOICE_USER_DRAWN: AtomicBool = AtomicBool::new(false);
+
+/// Marks [`Decoration::VoiceUser`] as drawn by this build.
+pub fn set_voice_user_drawn() {
+   VOICE_USER_DRAWN.store(true, Ordering::Release);
+}
+
+/// Whether this build draws [`Decoration::VoiceUser`].
+pub fn voice_user_drawn() -> bool {
+   VOICE_USER_DRAWN.load(Ordering::Acquire)
 }
 
 /// The places `ui.decorate` takes by name. Profile sections come through
@@ -68,6 +84,7 @@ pub fn named(name: &str) -> Option<Decoration> {
       "channel-start" => Decoration::ChannelStart,
       "channel-end" => Decoration::ChannelEnd,
       "server-tooltip" => Decoration::ServerTooltip,
+      "voice-user" if VOICE_USER_DRAWN.load(Ordering::Acquire) => Decoration::VoiceUser,
       _ => return None,
    })
 }

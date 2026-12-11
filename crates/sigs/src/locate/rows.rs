@@ -1242,3 +1242,237 @@ const fn store(step: &Step) -> Option<(Reg, Reg, isize)> {
       _ => None,
    }
 }
+
+const VOICE_NAME_BOX: &[u8] = b"voice-user-name-box";
+/// Steps the name box may take to reach the row after its id is loaded.
+const VOICE_REACH: usize = 200;
+
+/// The channel list's voice user row and its `Div::child` call adding the
+/// name box, where voice user decorations go. x86 only.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct VoiceUserRow {
+   pub func:  usize,
+   pub site:  usize,
+   /// What the island at `site` hands the detour, and `[frame+id]` the row's
+   /// user id.
+   pub frame:  Frame,
+   pub id:     usize,
+   /// Where each call of the hooked callee lands after tail-jump thunks (`jmp`,
+   /// or `add arg0, n` then `jmp`), with the `n`s added up: the runtime hooks
+   /// only when one is GPUI's located children push at the `Div`'s children
+   /// offset, so the call is known to be `Div::child` and return a `Div`.
+   pub pushes: Vec<(usize, isize)>,
+}
+
+/// Locates [`VoiceUserRow`].
+///
+/// The row is the one function loading `voice-user-name-box`, the name of the
+/// name box's element id `("voice-user-name-box", user id)`, whose integer is
+/// read from a frame slot next to it. The hooked call is the first
+/// `Div::child` after it whose child was built after it and whose row was
+/// built before it: the row taking the finished name box. The leaf going into
+/// the box comes first and is skipped, as the box is built after the anchor,
+/// and so is the leaf's own builder, whose first argument is its element id.
+pub fn voice_user_row(ix: &Index<'_>) -> Found<VoiceUserRow> {
+   let Isa::X86_64 { win64 } = ix.isa else {
+      return Err("the voice user row is located on x86 only".to_owned());
+   };
+   let (Some(this), Some(element)) = (ix.isa.slot_arg(0), ix.isa.slot_arg(1)) else {
+      return Err("no argument registers".to_owned());
+   };
+   let anchors = ix.text(VOICE_NAME_BOX);
+   let row = one_loader(ix, &anchors, "voice user row")?;
+   let code = Code::new(ix, row.flat_steps());
+   let anchor = code
+      .steps
+      .iter()
+      .position(|step| loaded(step).is_some_and(|target| anchors.contains(&target)))
+      .ok_or("voice user name box id not loaded")?;
+   let (base, frame) = x86_frame(win64);
+   // `mov reg, [frame+slot]` just before, then `mov [id+16], reg` after the
+   // name: the element id's integer half.
+   let (read, slot) = (anchor.saturating_sub(NEAR)..anchor)
+      .rev()
+      .find_map(|at| {
+         let (reg, from, offset) = load(&code.steps[at])?;
+         if from != base {
+            return None;
+         }
+         let written = (at + 1..anchor).any(|between| code.steps[between].writes & 1 << reg != 0);
+         let stored = (anchor + 1..code.steps.len().min(anchor + NEAR)).any(|after| {
+            matches!(store(&code.steps[after]), Some((value, _, 16)) if value == reg)
+         });
+         (!written && stored).then(|| Some((at, code.stack(at, from, offset)?))).flatten()
+      })
+      .ok_or("voice user id slot not found")?;
+   let end = code.steps.len().min(anchor + VOICE_REACH);
+   let call = (anchor + 1..end)
+      .find(|&at| {
+         callee(&code.steps[at]).is_some_and(|target| is_child(ix, target))
+            && code.stack(at, element, 0).is_some_and(|child| {
+               returned_into(ix, &code, anchor, at, child, false).is_some()
+            })
+            && code.stack(at, this, 0).is_some_and(|div| {
+               returned_into(ix, &code, anchor, at, div, false).is_none()
+                  && returned_into(ix, &code, 0, anchor, div, false).is_some()
+            })
+      })
+      .ok_or("voice user name box child call not found")?;
+   let step = &code.steps[call];
+   if !(row.start..row.end).contains(&step.at) {
+      return Err("voice user name box child call is outlined".to_owned());
+   }
+   // The detour reads the id from the frame at the call: nothing between its read and the call
+   // may store to the slot or take its address (a callee could write through it).
+   let touched = (read + 1..call).find(|&at| writes_or_lends(ix, &code, at, slot));
+   if let Some(at) = touched {
+      return Err(format!("voice user id slot is written or lent at {:#x}", code.steps[at].at));
+   }
+   // The island puts the frame in the fourth argument register. `Div::child`
+   // takes two arguments past its return slot (which `pushes` lets the runtime
+   // confirm); a callee seen reading the fourth before writing it is refused.
+   let island = ix.isa.arg(3).ok_or("no fourth argument register")?;
+   let target = callee(step).ok_or("voice user name box child call has no callee")?;
+   if reads_arg(ix, target, island) {
+      return Err(format!("{target:#x} reads the register the island uses"));
+   }
+   let pushes = landings(ix, target)?;
+   if !hookable(ix, step) {
+      return Err("voice user name box child call cannot be hooked".to_owned());
+   }
+   // The detour reads the slot from the frame the island hands it: `rsp`
+   // at the call, or Win64's `rbp`.
+   let from = code.stack(call, base, 0).ok_or("voice user frame not tracked")?;
+   let id = usize::try_from(slot - from).map_err(|_| "voice user id slot below the frame".to_owned())?;
+   Ok(VoiceUserRow {
+      func: row.start,
+      site: step.at,
+      frame,
+      id,
+      pushes,
+   })
+}
+
+/// Whether the step at `at` may write any byte of the 8-byte frame slot at
+/// `slot` (any memory write the decoder reports, a `rep` string write starting
+/// below its end), or take the address of a byte inside it.
+fn writes_or_lends(ix: &Index<'_>, code: &Code, at: usize, slot: isize) -> bool {
+   use iced_x86::{
+      InstructionInfoFactory,
+      OpAccess,
+   };
+   let step = &code.steps[at];
+   if let Op::Offset { base, offset, .. } = step.op
+      && code.stack(at, base, offset).is_some_and(|addr| (slot..slot + 8).contains(&addr))
+   {
+      return true;
+   }
+   let Some(insn) = decode(ix, step) else {
+      return true;
+   };
+   let stack_of = |register: Register| -> Option<isize> {
+      let reg = Reg::try_from(register.full_register().number()).ok()?;
+      code.stack(at, reg, 0)
+   };
+   let mut factory = InstructionInfoFactory::new();
+   let repeated = insn.has_rep_prefix() || insn.has_repne_prefix();
+   factory.info(&insn).used_memory().iter().any(|used| {
+      if !matches!(
+         used.access(),
+         OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite
+      ) {
+         return false;
+      }
+      if used.index() != Register::None || used.base() == Register::None || used.base() == Register::RIP {
+         // Not a frame address the walk knows; a frame slot is always `[rsp/rbp + n]` or a
+         // register copy of one.
+         return false;
+      }
+      let Some(start) = stack_of(used.base()).map(|base| base + used.displacement() as isize) else {
+         return false;
+      };
+      if repeated {
+         // A string write runs upward for a length the walk doesn't track.
+         return start < slot + 8;
+      }
+      let size = used.memory_size().size().max(1) as isize;
+      start < slot + 8 && slot < start + size
+   })
+}
+
+/// Where the calls of `func`, a function of at most 256 bytes, land after
+/// tail-jump thunks, with what the thunks add to the first argument.
+fn landings(ix: &Index<'_>, func: usize) -> Found<Vec<(usize, isize)>> {
+   let arg0 = ix.isa.arg(0).ok_or("no first argument register")?;
+   let body = ix.func(func)?;
+   if body.end - body.start > 0x100 {
+      return Err(format!("{func:#x} is too large for Div::child"));
+   }
+   Ok(body
+      .calls_at()
+      .into_iter()
+      .map(|(_, mut target)| {
+         let mut moved = 0;
+         for _ in 0..4 {
+            let Ok(thunk) = ix.func(target) else { break };
+            match thunk.head(2).as_slice() {
+               [Step { op: Op::Jump(next), .. }, ..] => target = *next,
+               [
+                  Step {
+                     op: Op::Offset { reg, base, offset },
+                     ..
+                  },
+                  Step { op: Op::Jump(next), .. },
+               ] if *reg == arg0 && *base == arg0 => {
+                  moved += offset;
+                  target = *next;
+               },
+               _ => break,
+            }
+         }
+         (target, moved)
+      })
+      .collect())
+}
+
+/// Whether x86 function `func` reads argument register `reg` before writing it,
+/// walking its head straight to its first call, return or branch. Only a full
+/// 64- or 32-bit write (which clears the upper half) counts as writing it. A
+/// call, return or branch ends the walk unknown, as false: the caller relies
+/// on the callee being `Div::child`, whose arguments it knows.
+fn reads_arg(ix: &Index<'_>, func: usize, reg: Reg) -> bool {
+   use iced_x86::{
+      InstructionInfoFactory,
+      OpAccess,
+   };
+   let Ok(func) = ix.func(func) else {
+      return true;
+   };
+   let mut factory = InstructionInfoFactory::new();
+   for step in func.head(64) {
+      if matches!(step.op, Op::Call(_) | Op::Ret | Op::Branch(_) | Op::Jump(_)) {
+         return false;
+      }
+      let Some(insn) = decode(ix, &step) else {
+         return true;
+      };
+      let mut wrote = false;
+      for used in factory.info(&insn).used_registers() {
+         let register = used.register();
+         if !register.full_register().is_gpr64() || Reg::try_from(register.full_register().number()).ok() != Some(reg) {
+            continue;
+         }
+         match used.access() {
+            OpAccess::Read | OpAccess::CondRead | OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+               return true;
+            },
+            OpAccess::Write if register.is_gpr64() || register.is_gpr32() => wrote = true,
+            _ => {},
+         }
+      }
+      if wrote {
+         return false;
+      }
+   }
+   false
+}

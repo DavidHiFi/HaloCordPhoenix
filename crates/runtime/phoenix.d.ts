@@ -1656,6 +1656,13 @@ declare namespace Phoenix {
       side?: "start" | "leading" | "end";
       render(ctx: { channelId: string }): Rendered;
     }): Remover;
+    /// Text or icons after the name of someone in a voice channel in the channel list, drawn on
+    /// Desktop Phoenix for x86-64 Linux and absent on runtimes from before it. Like
+    /// `addMemberDecoration`, it runs once per user and the result is kept until `update(userId)`.
+    addVoiceUserDecoration?(options: {
+      priority?: number;
+      render(ctx: { userId: string }): Rendered;
+    }): Remover;
     /// Icons right after the author's name in message headers. Absent on runtimes from before it.
     /// Only `icons` are drawn, except on Desktop Phoenix for Windows and x86-64 Linux, which draw
     /// `text` in `color` for a result without icons. Like `addMemberDecoration`, it runs once per

@@ -2053,6 +2053,13 @@ fn rc_u64(sym: &GpuiSymbols, value: u64) -> *mut RcInner {
    }
 }
 
+/// `div_push_any`'s address and the offset of a `Div`'s children, which a
+/// `Div::child` pushes onto: hooks use them to confirm a call is one.
+pub fn div_push() -> Option<(usize, usize)> {
+   let sym = SYMBOLS.get()?;
+   Some((sym.div_push_any? as usize, sym.layout.div.children))
+}
+
 /// Whether `div_push_any` resolved, which every native modal needs to take
 /// Discord's own `Modal` element as a child.
 #[must_use]

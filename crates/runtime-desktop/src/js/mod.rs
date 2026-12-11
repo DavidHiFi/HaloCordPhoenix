@@ -58,6 +58,8 @@ pub struct Desktop<'js> {
    pub server_tooltips:  RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addChannelDecoration` callbacks.
    pub channels:         RefCell<Vec<DesktopMember<'js>>>,
+   /// `phoenix.ui.addVoiceUserDecoration` callbacks.
+   pub voice_users:      RefCell<Vec<DesktopMember<'js>>>,
    /// `phoenix.ui.addMessageAction` callbacks.
    pub actions:          RefCell<Vec<DesktopAction<'js>>>,
    /// Active `phoenix.ui.openPage` button callbacks, keyed by button ID.
@@ -94,6 +96,7 @@ impl<'js> Desktop<'js> {
          Place::Members => &self.members,
          Place::Headers => &self.headers,
          Place::Channels => &self.channels,
+         Place::Voice => &self.voice_users,
       }
    }
 }
@@ -136,7 +139,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
 
    unload_server_tooltips(&registry, name);
 
-   for place in [Place::Members, Place::Headers, Place::Channels] {
+   for place in Place::ALL {
       let mut decorations = registry.decorations(place).borrow_mut();
       let before = decorations.len();
       decorations.retain(|entry| entry.plugin != name);

@@ -123,6 +123,8 @@ mod version_info;
 mod views;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
+#[cfg(x86_desktop)]
+mod voice_users;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 
 use std::{
@@ -515,6 +517,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("accessories", || accessories::install(&image, &ix));
    feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("voice_users", || voice_users::install(&image, &ix));
    feature("channels", || channels::install(&image, &ix));
    if let Some(header) = header {
       feature("headers", || headers::install(&image, header));
@@ -1877,7 +1881,8 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       Decoration::MemberName
       | Decoration::AuthorName
       | Decoration::ChannelStart
-      | Decoration::ChannelEnd => {
+      | Decoration::ChannelEnd
+      | Decoration::VoiceUser => {
          if let Some(place) = members::Place::of(decoration) {
             place.decorations().redecorate(id);
          }

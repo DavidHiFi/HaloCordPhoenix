@@ -631,6 +631,17 @@ pub fn wasm_on_send(text: String, channel: Option<&str>) -> Option<String> {
    wasm::imports::on_send(text, channel)
 }
 
+/// Lets wasm plugins decorate at [`Decoration::VoiceUser`], once the platform draws it.
+pub fn set_voice_user_drawn() {
+   wasm::decorations::set_voice_user_drawn();
+}
+
+/// Whether the platform draws [`Decoration::VoiceUser`].
+#[must_use]
+pub fn voice_user_drawn() -> bool {
+   wasm::decorations::voice_user_drawn()
+}
+
 /// Whether a wasm plugin draws at `decoration`.
 #[must_use]
 pub fn wasm_decorates(decoration: Decoration) -> bool {

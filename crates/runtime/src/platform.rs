@@ -239,6 +239,9 @@ pub enum Decoration {
    /// Under a message's content like [`Self::MessageContent`], its text
    /// taken as Discord markup in the message's server and channel.
    MessageContentMarkup,
+   /// After the name of someone in a voice channel in the channel list, by
+   /// user id.
+   VoiceUser,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show

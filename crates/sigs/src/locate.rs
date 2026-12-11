@@ -1107,6 +1107,17 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "voice user row",
+      families: DESKTOP,
+      run:      |ix| {
+         if !matches!(ix.isa, crate::index::Isa::X86_64 { .. }) {
+            return Ok("not used on this platform".to_owned());
+         }
+         rows::voice_user_row(ix).map(|row| format!("{row:x?}"))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "message row",
       families: DESKTOP,
       run:      |ix| message::message_row(ix).map(|row| format!("{row:x?}")),

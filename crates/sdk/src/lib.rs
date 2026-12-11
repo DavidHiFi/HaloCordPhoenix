@@ -263,6 +263,9 @@ names! {
       ChannelEnd = "channel-end",
       /// A row at the bottom of a server's tooltip, on Desktop. The id is the server's.
       ServerTooltip = "server-tooltip",
+      /// After the name of someone in a voice channel in the channel list, on Desktop. The id
+      /// is the user's. Hosts from before it refuse it as `not-found-in-this-build`.
+      VoiceUser = "voice-user",
    }
 }
 

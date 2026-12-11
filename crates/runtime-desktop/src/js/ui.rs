@@ -435,6 +435,7 @@ const fn api_name(place: Place) -> &'static str {
       Place::Members => "addMemberDecoration",
       Place::Headers => "addMessageHeaderDecoration",
       Place::Channels => "addChannelDecoration",
+      Place::Voice => "addVoiceUserDecoration",
    }
 }
 
@@ -2632,7 +2633,11 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
 
-   for place in [Place::Members, Place::Headers, Place::Channels] {
+   for place in Place::ALL {
+      // Absent where the voice row hook isn't in, so a plugin can tell.
+      if place == Place::Voice && !phoenix_runtime::voice_user_drawn() {
+         continue;
+      }
       let owner = plugin.to_owned();
       ui.set(
          api_name(place),
