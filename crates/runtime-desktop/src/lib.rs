@@ -1125,6 +1125,7 @@ impl Platform for Desktop {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
+         Tweak::CommandsInRuntime => Hold::CommandsInRuntime,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

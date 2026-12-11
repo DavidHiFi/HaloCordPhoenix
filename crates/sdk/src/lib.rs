@@ -179,6 +179,9 @@ names! {
       /// Streamer Mode stays on while held, and goes back to what it was after. Halo's
       /// private build, Linux x86-64.
       StreamerMode = "streamer-mode",
+      /// Changes nothing; taking it succeeds only where Discord's commands run inside its
+      /// runtime, so a plugin can tell a network command is safe to run.
+      CommandsInRuntime = "commands-in-runtime",
    }
 }
 

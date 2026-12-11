@@ -327,7 +327,8 @@ impl Platform for Mobile {
          | Tweak::NoAnimationMessageFade
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
-         | Tweak::StreamerMode => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::StreamerMode
+         | Tweak::CommandsInRuntime => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 

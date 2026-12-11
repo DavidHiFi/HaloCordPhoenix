@@ -62,6 +62,7 @@ pub enum Hold {
    CtrlEnterSend,
    GifPaste,
    StreamerMode,
+   CommandsInRuntime,
 }
 
 struct Held {
@@ -97,6 +98,7 @@ impl Hold {
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
          Self::StreamerMode => "Streamer Mode",
+         Self::CommandsInRuntime => "command compat layer",
       }
    }
 }
@@ -163,6 +165,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::StreamerMode => crate::streamer_mode::ready(),
       #[cfg(not(all(target_os = "linux", x86_desktop)))]
       Hold::StreamerMode => false,
+      Hold::CommandsInRuntime => crate::compat::in_runtime(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       Hold::HiddenGift => composer::hide_gift(true),
@@ -240,6 +243,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::CtrlEnterSend
          | Hold::GifPaste
          | Hold::StreamerMode
+         | Hold::CommandsInRuntime
          | Hold::StreamQuality
          | Hold::SuperReactions
          | Hold::HiddenCalls

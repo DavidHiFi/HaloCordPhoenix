@@ -14,3 +14,10 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
       message: "not in this Discord build (it has no command layer)".to_owned(),
    })
 }
+
+/// Whether commands are safe to run here: every command runs through this
+/// layer, which answers it without Discord's runner or fails, and never
+/// leaves a task half started.
+pub const fn in_runtime() -> bool {
+   true
+}
