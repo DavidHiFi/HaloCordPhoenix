@@ -348,6 +348,15 @@ impl DesktopHost for Host {
 
    /// `SUNBIRD` names a launcher a distribution package installed.
    fn launcher() -> Option<PathBuf> {
+      // A private build's own launcher exports its path here, so Sunbird's
+      // restarts come back through it instead of the installed one, which
+      // would preload the installed loader.
+      if let Some(own) = env::var_os("SUNBIRD_LAUNCHER")
+         .map(PathBuf::from)
+         .filter(|own| own.is_absolute() && own.is_file())
+      {
+         return Some(own);
+      }
       env::var_os("SUNBIRD")
          .map(PathBuf::from)
          .into_iter()
