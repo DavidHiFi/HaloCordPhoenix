@@ -262,32 +262,35 @@ fn readings(rest: &str) -> BTreeSet<UrlHost> {
    found
 }
 
-/// Steam's own links, only the two forms that open a page: `steam://openurl/`
-/// with an `https://` page, and `steam://store/<app id>`. Others, like
-/// `steam://run/<id>//<arguments>`, can hand arguments to a game and stay
-/// refused.
+/// Steam's store pages, `steam://store/<app id>`, which reach no host.
 #[must_use]
-pub fn steam_link(url: &str) -> bool {
-   let Some(rest) = url
-      .get(..8)
-      .filter(|start| start.eq_ignore_ascii_case("steam://"))
-      .map(|_| &url[8..])
-   else {
-      return false;
-   };
-   if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-      return false;
-   }
-   if let Some(page) = rest.strip_prefix("openurl/") {
-      return page.len() > "https://".len()
-         && page.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"));
-   }
-   rest.strip_prefix("store/").is_some_and(|id| {
+pub fn steam_store(url: &str) -> bool {
+   steam_rest(url).and_then(|rest| rest.strip_prefix("store/")).is_some_and(|id| {
       let id = id.strip_suffix('/').unwrap_or(id);
       !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit())
    })
 }
 
+/// The `https://` page a `steam://openurl/<page>` link opens in Steam, which
+/// [`Permissions::link`] checks like the page itself. Other `steam://` forms,
+/// like `steam://run/<id>//<arguments>`, can hand arguments to a game and are
+/// never allowed.
+#[must_use]
+pub fn steam_page(url: &str) -> Option<&str> {
+   let page = steam_rest(url)?.strip_prefix("openurl/")?;
+   (page.len() > "https://".len()
+      && page.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://")))
+   .then_some(page)
+}
+
+fn steam_rest(url: &str) -> Option<&str> {
+   if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+      return None;
+   }
+   url.get(..8)
+      .filter(|start| start.eq_ignore_ascii_case("steam://"))
+      .map(|_| &url[8..])
+}
 
 /// Music apps' own links, which open the app that handles them and reach no
 /// host: `phoenix_ui_desktop::APP_SCHEMES`.
@@ -297,7 +300,7 @@ const APP_SCHEMES: [&str; 5] = ["spotify:", "music:", "itms:", "tidal:", "deezer
 /// like Discord's own.
 #[must_use]
 pub fn app_link(url: &str) -> bool {
-   steam_link(url) || APP_SCHEMES.iter().any(|scheme| {
+   APP_SCHEMES.iter().any(|scheme| {
       url.get(..scheme.len())
          .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
          && url.len() > scheme.len()
@@ -556,6 +559,13 @@ impl Permissions {
       url.starts_with("discord://")
          || app_link(url)
          || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
+         // Steam's links, desktop only: a store page by id, or a web page opened in Steam,
+         // which needs the same permission as opening that page.
+         || (cfg!(not(any(target_os = "android", target_os = "ios")))
+            && (steam_store(url)
+               || steam_page(url).is_some_and(|page| {
+                  url_hosts(page).is_some_and(|found| self.refused(&found).is_none())
+               })))
    }
 
    /// The first host a URL in `after` reaches that the plugin may not point
@@ -620,6 +630,22 @@ mod tests {
       assert!(!none.link("file:///C:/Windows/notepad.exe"));
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       assert!(http.link("https://lens.google.com/uploadbyurl?url=x"));
+   }
+
+   #[test]
+   fn steam_links_need_the_page_permission() {
+      let none = Permissions::Declared(BTreeSet::new());
+      let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
+      assert!(none.link("steam://store/620"));
+      assert!(!none.link("steam://openurl/https://store.steampowered.com/app/620/"));
+      assert!(http.link("steam://openurl/https://store.steampowered.com/app/620/"));
+      assert!(!http.link("steam://openurl/http://store.steampowered.com/app/620/"));
+      assert!(!http.link("steam://openurl/https://"));
+      assert!(!http.link("steam://run/620//+exec x"));
+      assert!(!http.link("steam://rungameid/620"));
+      assert!(!http.link("steam://store/620x"));
+      assert!(!http.link("steam://openurl/https://a.example/ x"));
+      assert!(!app_link("steam://store/620"));
    }
 
    #[test]
