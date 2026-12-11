@@ -1,45 +1,106 @@
-//! Streamer Mode's own setter and getter, for the `streamer-mode` tweak.
+//! Streamer Mode's own setter, getter and "turned on automatically" flag, for
+//! the `streamer-mode` tweak.
 //!
 //! Streamer Mode is a local setting of the desktop app (a GPUI global saved
 //! under `desktop.streamer_mode`), not one of the synced user settings, so no
 //! libdiscord command changes it. Every change goes through one app-level
 //! setter, `set(enabled: bool, automatic: bool, cx: &mut App)`: the Toggle
 //! Streamer Mode key calls it as `set(!get(cx), false, cx)`, and Auto Streamer
-//! Mode as `set(on, true, cx)`. The setter reads the old value, stores the new
-//! one, shows the notice, saves it and ends by reporting the
-//! `streamer_mode_toggle` analytics event through a small wrapper. A window
-//! variant of the setter reports through the same wrapper and is called by
-//! the setter itself, which tells the two apart.
+//! Mode marks a flag, `*auto(cx) = 1`, then calls `set(on, true, cx)`. A manual
+//! call (`automatic = false`) clears that flag first, `*auto(cx) = 0`, so the
+//! flag tells whether the current Streamer Mode is still the automatic one. The
+//! setter reads the old value, stores the new one, shows the notice, saves it
+//! and ends by reporting the `streamer_mode_toggle` analytics event through a
+//! small wrapper. A window variant of the setter reports through the same
+//! wrapper and is called by the setter itself, which tells the two apart.
+//!
+//! x86-64 only: the getter and flag are read from the exact instructions
+//! around their calls.
+
+use iced_x86::{
+   Decoder,
+   DecoderOptions,
+   Instruction,
+   Mnemonic,
+   OpKind,
+   Register,
+};
 
 use crate::{
    Found,
    index::{
       Index,
       op::{
-         Native,
          Op,
          Step,
       },
    },
 };
 
-/// `rax` and `rdi` as bits of [`Step::writes`] (iced's register numbers).
-const RAX: u32 = 1 << 0;
+/// Streamer Mode's app-level setter, getter and automatic flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StreamerMode {
+   /// `set(enabled, automatic, cx)`.
+   pub set:  usize,
+   /// `get(cx) -> bool`.
+   pub get:  usize,
+   /// `auto(cx) -> &mut bool`: set when Auto Streamer Mode turned it on, cleared
+   /// by any manual change.
+   pub auto: usize,
+}
+
+/// `rdi` as a bit of [`Step::writes`] (iced's register number 7).
 const RDI: u32 = 1 << 7;
 
-/// Whether `steps` from `at` are `call get; xor al, 1; movzx edi, al` and then, with no branch
-/// or other call between, the call to `setter`: the key's `set(!get(cx), false, cx)`, the getter's
-/// bool flowing negated into the setter's first argument.
-fn negated_into_setter(steps: &[Step], at: usize, setter: usize) -> bool {
+fn decode(ix: &Index<'_>, step: &Step) -> Option<Instruction> {
+   let code = ix.image.read(step.at, usize::from(step.len))?;
+   let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
+   (!insn.is_invalid()).then_some(insn)
+}
+
+/// `xor al, 1`: the returned bool, negated.
+fn negates_al(insn: &Instruction) -> bool {
+   insn.mnemonic() == Mnemonic::Xor
+      && insn.op0_kind() == OpKind::Register
+      && insn.op0_register() == Register::AL
+      && matches!(insn.op1_kind(), OpKind::Immediate8 | OpKind::Immediate8to32)
+      && insn.immediate(1) == 1
+}
+
+/// `movzx edi, al` (or `mov edi, eax`): that bool as the first argument.
+fn al_into_edi(insn: &Instruction) -> bool {
+   insn.op0_kind() == OpKind::Register
+      && matches!(insn.op0_register(), Register::EDI | Register::RDI)
+      && insn.op1_kind() == OpKind::Register
+      && match insn.mnemonic() {
+         Mnemonic::Movzx => insn.op1_register() == Register::AL,
+         Mnemonic::Mov => insn.op1_register() == Register::EAX,
+         _ => false,
+      }
+}
+
+/// `mov byte ptr [rax], value`: a write through the pointer a call returned.
+fn stores_byte_through_rax(insn: &Instruction, value: u64) -> bool {
+   insn.mnemonic() == Mnemonic::Mov
+      && insn.op0_kind() == OpKind::Memory
+      && insn.memory_base() == Register::RAX
+      && insn.memory_index() == Register::None
+      && insn.memory_displacement64() == 0
+      && insn.memory_size().size() == 1
+      && insn.op1_kind() == OpKind::Immediate8
+      && u64::from(insn.immediate8()) == value
+}
+
+/// Whether `steps` from `at` are `call get; xor al, 1; movzx edi, al`, then, with
+/// no branch, other call or other write to `rdi` between, the call to `setter`:
+/// the key's `set(!get(cx), false, cx)`, the getter's bool flowing negated into
+/// the setter's first argument.
+fn negated_into_setter(ix: &Index<'_>, steps: &[Step], at: usize, setter: usize) -> bool {
    let [_, negate, into_edi, ..] = &steps[at..] else {
       return false;
    };
-   let x86 = |step: &Step, mnemonic: iced_x86::Mnemonic| matches!(step.native, Native::X86(found) if found == mnemonic);
-   if !x86(negate, iced_x86::Mnemonic::Xor) || negate.writes != RAX {
-      return false;
-   }
-   if !(x86(into_edi, iced_x86::Mnemonic::Movzx) || x86(into_edi, iced_x86::Mnemonic::Mov))
-      || into_edi.writes != RDI
+   if !decode(ix, negate).is_some_and(|insn| negates_al(&insn))
+      || !decode(ix, into_edi).is_some_and(|insn| al_into_edi(&insn))
    {
       return false;
    }
@@ -47,23 +108,33 @@ fn negated_into_setter(steps: &[Step], at: usize, setter: usize) -> bool {
       match later.op {
          Op::Call(callee) => return callee == setter,
          Op::Jump(_) | Op::Branch(_) | Op::Ret => return false,
+         _ if later.writes & RDI != 0 => return false,
          _ => {},
       }
    }
    false
 }
 
-/// Streamer Mode's app-level setter and getter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct StreamerMode {
-   /// `set(enabled, automatic, cx)`.
-   pub set: usize,
-   /// `get(cx) -> bool`.
-   pub get: usize,
+/// The callees in `steps` that are followed at once by
+/// `mov byte ptr [rax], value`.
+fn calls_storing(ix: &Index<'_>, steps: &[Step], value: u64) -> Vec<usize> {
+   steps
+      .windows(2)
+      .filter_map(|pair| {
+         let Op::Call(callee) = pair[0].op else {
+            return None;
+         };
+         decode(ix, &pair[1])
+            .is_some_and(|insn| stores_byte_through_rax(&insn, value))
+            .then_some(callee)
+      })
+      .collect()
 }
 
-/// Finds the setter through the analytics event it reports, and the getter
-/// through the Toggle Streamer Mode key's `set(!get(cx), ..)`.
+/// Finds the setter through the analytics event it reports, the getter through
+/// the Toggle Streamer Mode key's `set(!get(cx), ..)`, and the automatic flag
+/// through the setter's `*auto(cx) = 0` and Auto Streamer Mode's
+/// `*auto(cx) = 1`.
 pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
    let event = ix
       .literal(b"streamer_mode_toggle")
@@ -90,14 +161,11 @@ pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
          starts.len()
       ));
    };
+   let setter_steps = setter.steps();
    let setter_calls = setter.calls();
-   // The getter: the Toggle Streamer Mode key calls it, negates its bool into
-   // the setter's first argument and calls the setter next,
-   // `set(!get(cx), false, cx)`; the setter calls it too, to read the old value.
-   // (Auto Streamer Mode calls a flag accessor just before the setter instead,
-   // whose pointer it writes through.)
+   let callers = ix.funcs(ix.call_sites(setter.start));
    let mut getters = Vec::new();
-   for caller in ix.funcs(ix.call_sites(setter.start)).iter() {
+   for caller in callers.iter() {
       let steps = caller.steps();
       for (at, step) in steps.iter().enumerate() {
          let Op::Call(candidate) = step.op else {
@@ -106,7 +174,7 @@ pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
          if candidate == setter.start || !setter_calls.contains(&candidate) {
             continue;
          }
-         if negated_into_setter(&steps, at, setter.start) && !getters.contains(&candidate) {
+         if negated_into_setter(ix, &steps, at, setter.start) && !getters.contains(&candidate) {
             getters.push(candidate);
          }
       }
@@ -123,8 +191,27 @@ pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
    if getter.end - getter.start > 0x200 {
       return Err(format!("{get:#x} is too large to be Streamer Mode's getter"));
    }
+   // The flag: the setter clears it through the pointer a call returns, and
+   // another caller of the setter (Auto Streamer Mode) sets it the same way.
+   let cleared = calls_storing(ix, &setter_steps, 0);
+   let mut autos = Vec::new();
+   for caller in callers.iter() {
+      for candidate in calls_storing(ix, &caller.steps(), 1) {
+         if cleared.contains(&candidate) && !autos.contains(&candidate) {
+            autos.push(candidate);
+         }
+      }
+   }
+   let [auto] = autos[..] else {
+      return Err(format!(
+         "{:#x}: {} candidate Auto Streamer Mode flags",
+         setter.start,
+         autos.len()
+      ));
+   };
    Ok(StreamerMode {
       set: setter.start,
       get,
+      auto,
    })
 }

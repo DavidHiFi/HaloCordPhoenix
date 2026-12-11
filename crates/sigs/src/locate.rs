@@ -1652,7 +1652,7 @@ pub const LOCATORS: &[Locator] = &[
             return Ok("not used on this platform".to_owned());
          }
          streamer_mode::streamer_mode(ix)
-            .map(|found| format!("set {:#x}, get {:#x}", found.set, found.get))
+            .map(|found| format!("set {:#x}, get {:#x}, auto {:#x}", found.set, found.get, found.auto))
       },
    },
    #[cfg(desktop_locators)]

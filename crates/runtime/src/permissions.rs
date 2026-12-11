@@ -636,9 +636,10 @@ mod tests {
    fn steam_links_need_the_page_permission() {
       let none = Permissions::Declared(BTreeSet::new());
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
-      assert!(none.link("steam://store/620"));
+      let desktop = cfg!(not(any(target_os = "android", target_os = "ios")));
+      assert_eq!(none.link("steam://store/620"), desktop);
       assert!(!none.link("steam://openurl/https://store.steampowered.com/app/620/"));
-      assert!(http.link("steam://openurl/https://store.steampowered.com/app/620/"));
+      assert_eq!(http.link("steam://openurl/https://store.steampowered.com/app/620/"), desktop);
       assert!(!http.link("steam://openurl/http://store.steampowered.com/app/620/"));
       assert!(!http.link("steam://openurl/https://"));
       assert!(!http.link("steam://run/620//+exec x"));
