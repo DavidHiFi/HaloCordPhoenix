@@ -1717,7 +1717,9 @@ fn account_session(
    if !clients::kept() {
       return Err(DiscordError::NoSession);
    }
-   let held = clients::credentials_of(user);
+   // Only the account's login Discord still holds: one signed out never
+   // lends its credential.
+   let held = clients::signed_in_credentials_of(user);
    if held.is_empty() {
       return Err(DiscordError::NoSession);
    }

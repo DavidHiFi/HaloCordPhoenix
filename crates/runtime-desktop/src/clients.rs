@@ -33,7 +33,9 @@ struct ClientPoll {
 const CLIENT_OK: usize = 0;
 
 static ORIG_CLIENT_POLL: OnceLock<ClientPollFn> = OnceLock::new();
-/// Every client seen, each holding one strong count.
+/// Every client seen, oldest first, each holding one strong count. A login
+/// signed out stays here (nothing is ever freed), so who is signed in is read
+/// from [`held_by_discord`] and the newest login of an account wins.
 static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -104,15 +106,61 @@ const MAX_CREDENTIAL: usize = 0x400;
 /// after it. Nothing assumes where the pair sits, and a build that splits it
 /// pairs no credential, so plugin requests get no session rather than another
 /// account's.
+///
+/// Only the account's current login counts: its newest client Discord still
+/// holds, else (for the account in front, whose requests must keep working
+/// if Discord's own count can't be told) its newest client. A login signed
+/// out and replaced never lends its credential.
 pub fn credentials_of(user: &str) -> Vec<Vec<u8>> {
    let Ok(user) = user.parse::<u64>() else {
       return Vec::new();
    };
    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
-   kept
-      .into_iter()
-      .flat_map(|arc| credentials_in(arc, user))
-      .collect()
+   newest_of(&kept, held_by_discord, |arc| credentials_in(arc, user))
+      .or_else(|| newest_of(&kept, |_| true, |arc| credentials_in(arc, user)))
+      .unwrap_or_default()
+}
+
+/// The credentials of `user`'s login that Discord still holds, and none when
+/// that account has none signed in: for acting as a chosen account, where a
+/// login signed out must never be used.
+pub fn signed_in_credentials_of(user: &str) -> Vec<Vec<u8>> {
+   let Ok(user) = user.parse::<u64>() else {
+      return Vec::new();
+   };
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   newest_of(&kept, held_by_discord, |arc| credentials_in(arc, user)).unwrap_or_default()
+}
+
+/// Whether Discord itself still holds the client `arc`: its strong count is
+/// above the one [`keep`] added. A login signed out is dropped by Discord, and
+/// only that count is left.
+fn held_by_discord(arc: usize) -> bool {
+   // SAFETY: `arc` is in `KEPT`, whose strong count keeps its `ArcInner`
+   // alive; the strong count is its first word.
+   let strong = unsafe { (*(arc as *const AtomicUsize)).load(Ordering::Acquire) };
+   held_beyond_ours(strong)
+}
+
+const fn held_beyond_ours(strong: usize) -> bool {
+   strong > 1
+}
+
+/// What `of` reads from the newest client in `kept` (oldest first) that
+/// passes `live` and has any: a client is one account's login, and only a
+/// login of that account holds its credential beside its user id. Clients
+/// `live` refuses are never read.
+fn newest_of(
+   kept: &[usize],
+   live: impl Fn(usize) -> bool,
+   of: impl Fn(usize) -> Vec<Vec<u8>>,
+) -> Option<Vec<Vec<u8>>> {
+   kept.iter()
+      .rev()
+      .copied()
+      .filter(|&arc| live(arc))
+      .map(of)
+      .find(|found| !found.is_empty())
 }
 
 /// The `Arc<String>` beside `user` in the client `arc`, which [`keep`] holds
@@ -176,5 +224,33 @@ mod tests {
       assert_eq!(credentials_in(arc, 43), vec![b"a-1".to_vec()]);
       assert_eq!(credentials_in(arc, 7), Vec::<Vec<u8>>::new());
       assert_eq!(credentials_in(arc, 1), Vec::<Vec<u8>>::new());
+   }
+
+   #[test]
+   fn an_account_acts_only_through_its_newest_login_discord_holds() {
+      // Logins oldest first: 1 and 3 are one account's, 2 another's.
+      let kept = [1, 2, 3];
+      let of = |user: &'static str| {
+         move |arc: usize| {
+            let account = if arc == 2 { "b" } else { "a" };
+            if account == user { vec![vec![arc as u8]] } else { Vec::new() }
+         }
+      };
+      let held = |live: &'static [usize]| move |arc: usize| live.contains(&arc);
+      assert_eq!(newest_of(&kept, held(&[1, 2, 3]), of("a")), Some(vec![vec![3]]));
+      assert_eq!(newest_of(&kept, held(&[1, 2]), of("a")), Some(vec![vec![1]]));
+      assert_eq!(newest_of(&kept, held(&[2]), of("a")), None);
+      assert_eq!(newest_of(&kept, held(&[1, 3]), of("b")), None);
+      assert_eq!(newest_of(&kept, held(&[1, 2, 3]), of("c")), None);
+      // A client Discord let go is never read.
+      let read = std::cell::RefCell::new(Vec::new());
+      let reading = |arc: usize| {
+         read.borrow_mut().push(arc);
+         of("b")(arc)
+      };
+      assert_eq!(newest_of(&kept, held(&[2]), reading), Some(vec![vec![2]]));
+      assert_eq!(*read.borrow(), vec![2]);
+      assert!(!held_beyond_ours(1));
+      assert!(held_beyond_ours(2));
    }
 }
