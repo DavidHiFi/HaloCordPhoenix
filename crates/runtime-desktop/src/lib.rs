@@ -55,6 +55,8 @@ mod gpui_theme;
 mod headers;
 mod health;
 mod links;
+#[cfg(any(x86_desktop, arm64_desktop))]
+mod place_watch;
 mod holds;
 mod icons;
 mod js;
@@ -499,6 +501,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("clients", || clients::install(&image, &ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("mark_read", || read_state::install(&ix));
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   feature("place_watch", place_watch::start);
    feature("builtin_commands", || builtins::install(&image, &ix));
    let header = X86_CODE.then(|| headers::locate(&image, &ix));
    feature("accessories", || accessories::install(&image, &ix));
