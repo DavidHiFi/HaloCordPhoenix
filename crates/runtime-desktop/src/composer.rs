@@ -129,7 +129,10 @@ pub mod buttons {
          Mutex,
          OnceLock,
          PoisonError,
-         atomic::Ordering,
+         atomic::{
+            AtomicBool,
+            Ordering,
+         },
          mpsc,
       },
    };
@@ -234,6 +237,35 @@ pub mod buttons {
    /// `Div::id`.
    pub fn account_hooked() -> bool {
       ORIG_ID.get().is_some() && crate::user_panel::hooked()
+   }
+
+   /// Whether the account buttons go in a row of their own above the account
+   /// row (the "all top" layout of Halo's old client), so the row keeps the
+   /// name and status.
+   static ABOVE: AtomicBool = AtomicBool::new(true);
+   /// What turns [`ABOVE`] off, in Sunbird's home: a line `above=0`.
+   const LAYOUT_FILE: &str = "account-buttons.conf";
+
+   /// Reads where the account buttons go, from [`crate::prepare`]. Above the
+   /// account row unless [`LAYOUT_FILE`] says `above=0`.
+   pub fn read_layout(home: &std::path::Path) {
+      let off = std::fs::read_to_string(home.join(LAYOUT_FILE))
+         .is_ok_and(|text| text.lines().any(|line| line.trim() == "above=0"));
+      ABOVE.store(!off, Ordering::Release);
+      log::info!(
+         "account buttons: {}",
+         if off { "in the account row" } else { "in a row above the account row" }
+      );
+   }
+
+   /// Whether this frame draws the account buttons in a row above the account
+   /// row: the layout says so and a plugin has one.
+   pub fn above() -> bool {
+      ABOVE.load(Ordering::Acquire)
+         && !ACCOUNT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
    }
 
    /// Stops drawing the buttons `ids`, wherever they are.
@@ -475,17 +507,35 @@ pub mod buttons {
    /// Puts the account buttons first in the microphone pair, so they sit
    /// ahead of Mute, in boxes the size of the row's own buttons.
    fn join_account(pair: *mut RawDiv) {
-      let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
-      if buttons.is_empty() {
+      // The user panel stack draws them above the row instead.
+      if ABOVE.load(Ordering::Acquire) && crate::user_panel::hooked() {
          return;
       }
-      let Some(mut ours) = h_row(0.0, false) else {
+      let Some(ours) = account_row() else {
          return;
       };
-      // Apart from each other and from Mute, so a boxed button reads as its own.
+      // Apart from Mute, so a boxed button reads as its own.
+      let mut ours = ours;
+      style_div(&mut ours, |s| {
+         s.length(s.at.padding[1], gpui_rems(ACCOUNT_GAP_REMS));
+      });
+      // SAFETY: `pair` holds the div `Div::id` just returned, and gets back the
+      // div it becomes.
+      let div = unsafe { ptr::read(pair) };
+      // SAFETY: as above.
+      unsafe { ptr::write(pair, push_div(div, ours)) };
+   }
+
+   /// The account buttons in a row, apart from each other, in boxes the size
+   /// of the account row's own buttons; none without any.
+   pub fn account_row() -> Option<RawDiv> {
+      let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      if buttons.is_empty() {
+         return None;
+      }
+      let mut ours = h_row(0.0, false)?;
       style_div(&mut ours, |s| {
          s.lengths(&s.at.gap, gpui_rems(ACCOUNT_GAP_REMS));
-         s.length(s.at.padding[1], gpui_rems(ACCOUNT_GAP_REMS));
       });
       for button in buttons.iter() {
          if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
@@ -493,11 +543,7 @@ pub mod buttons {
          }
       }
       drop(buttons);
-      // SAFETY: `pair` holds the div `Div::id` just returned, and gets back the
-      // div it becomes.
-      let div = unsafe { ptr::read(pair) };
-      // SAFETY: as above.
-      unsafe { ptr::write(pair, push_div(div, ours)) };
+      Some(ours)
    }
 
    /// `row` with `cell` added, inside a tooltip of `button`'s label when
