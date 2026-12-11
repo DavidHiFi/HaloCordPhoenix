@@ -1295,6 +1295,25 @@ impl discord_write::Host for Guest {
    }
 }
 
+/// How long a command may take from a blocking hook, which one of Discord's
+/// own threads waits out: answers from the cache come in well under it.
+const HOOK_COMMAND_WAIT: Duration = Duration::from_millis(250);
+
+/// Whether `accessor`'s plugin is in a blocking hook, which one of Discord's
+/// own threads waits on.
+fn blocking<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> bool {
+   accessor.with(|mut access| access.get().blocking)
+}
+
+const fn write_method(method: discord_write::WriteMethod) -> &'static str {
+   match method {
+      discord_write::WriteMethod::Post => "POST",
+      discord_write::WriteMethod::Put => "PUT",
+      discord_write::WriteMethod::Patch => "PATCH",
+      discord_write::WriteMethod::Delete => "DELETE",
+   }
+}
+
 /// The plugin whose store `accessor` reaches.
 pub(crate) fn owner<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> Arc<Shared> {
    accessor.with(|mut access| Arc::clone(&access.get().plugin))
@@ -1302,6 +1321,17 @@ pub(crate) fn owner<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> Arc<Shared> {
 
 async fn api(
    plugin: &Arc<Shared>,
+   method: &'static str,
+   path: String,
+   body: Option<String>,
+) -> Result<discord::Response, discord::RequestError> {
+   api_as(plugin, None, method, path, body).await
+}
+
+/// [`api`] as the signed-in account `account`, or the one in front.
+async fn api_as(
+   plugin: &Arc<Shared>,
+   account: Option<u64>,
    method: &'static str,
    path: String,
    body: Option<String>,
@@ -1316,8 +1346,11 @@ async fn api(
          .then(|| ("Content-Type".to_owned(), "application/json".to_owned()))
          .into_iter()
          .collect();
-      platform
-         .discord(method, &path, headers, body.map_or_default(String::into_bytes))
+      let body = body.map_or_default(String::into_bytes);
+      match account {
+         Some(account) => platform.discord_as(&account.to_string(), method, &path, headers, body),
+         None => platform.discord(method, &path, headers, body),
+      }
          .map_err(|err| {
             match err {
                crate::discord::DiscordError::NoSession => discord::RequestError::NoSessionYet,
@@ -1385,12 +1418,7 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       request: discord_write::Write,
    ) -> Result<discord::Response, discord::RequestError> {
-      let method = match request.method {
-         discord_write::WriteMethod::Post => "POST",
-         discord_write::WriteMethod::Put => "PUT",
-         discord_write::WriteMethod::Patch => "PATCH",
-         discord_write::WriteMethod::Delete => "DELETE",
-      };
+      let method = write_method(request.method);
       api(&owner(accessor), method, request.path, request.body).await
    }
 
@@ -1400,6 +1428,55 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
             .ok_or(crate::discord::DiscordError::NotStarted)
             .and_then(|platform| platform.mark_read(&guilds))
             .map_err(|err| err.to_string())
+      })
+      .await
+      .ok_or("no thread")?
+   }
+
+   async fn command(
+      accessor: &Accessor<T, Self>,
+      name: String,
+      args: String,
+   ) -> Result<String, String> {
+      let hooked = blocking(accessor);
+      off_thread(&owner(accessor), move || {
+         let run = || crate::discord::command(&name, &args).map_err(|err| err.to_string());
+         if hooked {
+            crate::discord::with_command_wait(HOOK_COMMAND_WAIT, run)
+         } else {
+            run()
+         }
+      })
+      .await
+      .ok_or("no thread")?
+   }
+
+   async fn send_as(
+      accessor: &Accessor<T, Self>,
+      account: u64,
+      request: discord_write::Write,
+   ) -> Result<discord::Response, discord::RequestError> {
+      let method = write_method(request.method);
+      api_as(&owner(accessor), Some(account), method, request.path, request.body).await
+   }
+
+   async fn command_as(
+      accessor: &Accessor<T, Self>,
+      account: u64,
+      name: String,
+      args: String,
+   ) -> Result<String, String> {
+      let hooked = blocking(accessor);
+      off_thread(&owner(accessor), move || {
+         let run = || {
+            crate::discord::command_as(&account.to_string(), &name, &args)
+               .map_err(|err| err.to_string())
+         };
+         if hooked {
+            crate::discord::with_command_wait(HOOK_COMMAND_WAIT, run)
+         } else {
+            run()
+         }
       })
       .await
       .ok_or("no thread")?

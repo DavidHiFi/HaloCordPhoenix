@@ -16,6 +16,7 @@ mod channel_gate;
 mod channels;
 mod clients;
 mod commands;
+mod compat;
 mod completions;
 mod composer;
 mod config;
@@ -815,6 +816,25 @@ impl Platform for Desktop {
    #[cfg(any(x86_desktop, target_os = "macos"))]
    fn mark_read(&self, guilds: &[u64]) -> Result<(), DiscordError> {
       read_state::mark_read(guilds)
+   }
+
+   fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
+      compat::run(None, name, request)
+   }
+
+   fn command_as(&self, account: &str, name: &str, request: &str) -> Result<String, DiscordError> {
+      compat::run(Some(account), name, request)
+   }
+
+   fn discord_as(
+      &self,
+      account: &str,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      discord::send_as(account, method, path, headers, body)
    }
 
    fn front_account(&self) -> FrontAccount {

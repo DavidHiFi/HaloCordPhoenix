@@ -746,6 +746,33 @@ pub trait Platform: Sync {
       Err(DiscordError::NotOnThisPlatform)
    }
 
+   /// Runs the client command `name` (`request` is `{"type": name, ...args}`)
+   /// and returns its JSON reply (`{"ok": ..}` or `{"error": ..}`). Discord
+   /// 2.0.101321 has no command layer, so desktop answers the commands it can
+   /// from the cache, the gateway and Discord's own UI actions instead.
+   fn command(&self, _name: &str, _request: &str) -> Result<String, DiscordError> {
+      Err(DiscordError::NoCommands)
+   }
+
+   /// [`Self::discord`] as the signed-in account `account` (a user id), and
+   /// never as another.
+   fn discord_as(
+      &self,
+      _account: &str,
+      _method: &str,
+      _path: &str,
+      _headers: Vec<(String, String)>,
+      _body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      Err(DiscordError::NoSession)
+   }
+
+   /// [`Self::command`] on the client of the signed-in account `account`, and
+   /// never another's.
+   fn command_as(&self, _account: &str, _name: &str, _request: &str) -> Result<String, DiscordError> {
+      Err(DiscordError::NoCommands)
+   }
+
    /// The account in front, on a platform that keeps several signed in at
    /// once. Plugin hooks ask from Discord's own threads, so it reads only
    /// what the platform already holds and never calls into Discord.

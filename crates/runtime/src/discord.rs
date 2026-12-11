@@ -79,6 +79,74 @@ pub enum DiscordError {
    NoWindow,
    #[error("{path}: Discord did not send it")]
    NotSent { path: &'static str },
+   #[error("this client has no command layer, or no account has signed in yet")]
+   NoCommands,
+   #[error("{name} waits on Discord's async runtime, which plugins cannot run yet")]
+   CommandPending { name: String },
+   #[error("{name}: {message}")]
+   Command { name: String, message: String },
+}
+
+thread_local! {
+   /// How long commands this thread runs may wait for an answer, when a
+   /// caller set less than [`TIMEOUT`].
+   static COMMAND_WAIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` with every command it runs on this thread given at most `wait`
+/// to answer: for a plugin hook that one of Discord's own threads waits on.
+pub fn with_command_wait<R>(wait: Duration, work: impl FnOnce() -> R) -> R {
+   let before = COMMAND_WAIT.replace(Some(wait));
+   let result = work();
+   COMMAND_WAIT.set(before);
+   result
+}
+
+/// The wait [`with_command_wait`] set on this thread, if any.
+#[must_use]
+pub fn command_wait() -> Option<Duration> {
+   COMMAND_WAIT.get()
+}
+
+/// libdiscord's named command `name` with `args` (a JSON object), through
+/// the client's own command runner. Returns the command's `ok` value as JSON.
+pub fn command(name: &str, args: &str) -> Result<String, DiscordError> {
+   run_command(None, name, args)
+}
+
+/// [`command`] on the client of the signed-in account `account` (a user id),
+/// and never another's.
+pub fn command_as(account: &str, name: &str, args: &str) -> Result<String, DiscordError> {
+   run_command(Some(account), name, args)
+}
+
+fn run_command(account: Option<&str>, name: &str, args: &str) -> Result<String, DiscordError> {
+   #[derive(serde::Deserialize)]
+   #[serde(untagged)]
+   enum Reply {
+      Ok { ok: serde_json::Value },
+      Err { error: String },
+   }
+   let failed = |message: String| {
+      DiscordError::Command {
+         name: name.to_owned(),
+         message,
+      }
+   };
+   let mut request = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args)
+      .map_err(|err| failed(format!("arguments are not a JSON object: {err}")))?;
+   request.insert("type".to_owned(), name.into());
+   let platform = crate::platform().ok_or(DiscordError::NotStarted)?;
+   let request = serde_json::Value::Object(request).to_string();
+   let reply = match account {
+      Some(account) => platform.command_as(account, name, &request)?,
+      None => platform.command(name, &request)?,
+   };
+   match serde_json::from_str::<Reply>(&reply) {
+      Ok(Reply::Ok { ok }) => Ok(ok.to_string()),
+      Ok(Reply::Err { error }) => Err(failed(error)),
+      Err(_) => Err(failed("the reply has neither ok nor error".to_owned())),
+   }
 }
 
 /// Rust-side filter for `phoenix.discord.onRequest` and `onResponse` so
