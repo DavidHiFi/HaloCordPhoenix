@@ -1417,6 +1417,14 @@ mod linux {
       fn primary_held() -> Option<bool> {
          None
       }
+
+      fn play_sound(wav: Option<Vec<u8>>) -> Result<(), phoenix_runtime::UiRefusal> {
+         crate::halo_linux::play_sound(wav)
+      }
+
+      fn save_path(name: &str) -> Result<Option<std::path::PathBuf>, phoenix_runtime::UiRefusal> {
+         crate::halo_linux::save_path(name)
+      }
    }
 }
 
