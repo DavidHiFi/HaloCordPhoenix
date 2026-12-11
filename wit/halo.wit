@@ -16,10 +16,8 @@ interface halo {
    /// including ones Discord's cache never stored. Answers at once from memory, so a decorator's
    /// `render` may call it. Needs the `gateway` grant; none without it.
    drawn-message: func(id: u64) -> option<drawn>;
-   /// Writes `bytes` (at most 256 MiB) into the user's downloads folder as `name` (its last path
-   /// part, without control or reserved characters), never over a file already there: a taken
-   /// name gets ` (1)`, ` (2)` and on before its extension. The saved file's name, or why not.
-   /// Refused from a blocking hook.
+   /// `halo-downloads.save`, refused unless the plugin also imports `halo-downloads` (the
+   /// `downloads` grant). Kept for plugins built before that interface.
    save-download: async func(name: string, bytes: list<u8>) -> result<string, string>;
    /// Marks message `id` in `channel` as made on this device only. Until `unmark-local` or Discord
    /// quits, Sunbird drops every request other than a read that Discord itself would send naming
@@ -27,4 +25,13 @@ interface halo {
    /// Needs the `rewrite` grant. False without it, for id 0, or past 2000 marks.
    mark-local: func(channel: u64, id: u64) -> bool;
    unmark-local: func(id: u64);
+}
+
+/// Halo's private build only. Needs the `downloads` grant, which importing this interface asks for.
+interface halo-downloads {
+   /// Writes `bytes` (at most 256 MiB) into the user's downloads folder as `name` (its last path
+   /// part, without control or reserved characters), never over a file already there: a taken
+   /// name gets ` (1)`, ` (2)` and on before its extension. The saved file's name, or why not.
+   /// Refused from a blocking hook.
+   save: async func(name: string, bytes: list<u8>) -> result<string, string>;
 }

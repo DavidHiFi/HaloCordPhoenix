@@ -11,7 +11,10 @@ use crate::{
    permissions::Permission,
    wasm::{
       Guest,
-      bindings::sunbird::plugin::halo,
+      bindings::sunbird::plugin::{
+         halo,
+         halo_downloads,
+      },
       imports::{
          SAVE_MOST,
          owner,
@@ -74,25 +77,45 @@ impl<T: Send> halo::HostWithStore<T> for HasSelf<Guest> {
       name: String,
       bytes: Vec<u8>,
    ) -> Result<String, String> {
-      if accessor.with(|mut access| access.get().blocking) {
-         return Err("not from a blocking hook".to_owned());
-      }
-      let name = save_name(&name).ok_or_else(|| "no file name left".to_owned())?;
-      if bytes.len() > SAVE_MOST {
-         return Err("more than 256 MiB".to_owned());
-      }
-      let plugin = owner(accessor);
-      let who = plugin.name.clone();
-      off_thread(&plugin, move || {
-         let dir = crate::halo_files::downloads().ok_or_else(|| "no downloads folder".to_owned())?;
-         crate::halo_files::save_unique(&dir, &name, &bytes).map_err(|err| {
-            log::warn!("[{who}] save-download: {}", err.kind());
-            format!("couldn't save: {}", err.kind())
-         })
-      })
-      .await
-      .unwrap_or_else(|| Err("Discord is busy".to_owned()))
+      save(accessor, name, bytes).await
    }
+}
+
+impl halo_downloads::Host for Guest {}
+
+impl<T: Send> halo_downloads::HostWithStore<T> for HasSelf<Guest> {
+   async fn save(accessor: &Accessor<T, Self>, name: String, bytes: Vec<u8>) -> Result<String, String> {
+      save(accessor, name, bytes).await
+   }
+}
+
+/// Saves into the downloads folder for a plugin holding the `downloads` grant.
+async fn save<T: Send>(
+   accessor: &Accessor<T, HasSelf<Guest>>,
+   name: String,
+   bytes: Vec<u8>,
+) -> Result<String, String> {
+   if !owner(accessor).permissions.allows(Permission::Downloads) {
+      return Err("needs the downloads grant (import halo-downloads)".to_owned());
+   }
+   if accessor.with(|mut access| access.get().blocking) {
+      return Err("not from a blocking hook".to_owned());
+   }
+   let name = save_name(&name).ok_or_else(|| "no file name left".to_owned())?;
+   if bytes.len() > SAVE_MOST {
+      return Err("more than 256 MiB".to_owned());
+   }
+   let plugin = owner(accessor);
+   let who = plugin.name.clone();
+   off_thread(&plugin, move || {
+      let dir = crate::halo_files::downloads().ok_or_else(|| "no downloads folder".to_owned())?;
+      crate::halo_files::save_unique(&dir, &name, &bytes).map_err(|err| {
+         log::warn!("[{who}] save-download: {}", err.kind());
+         format!("couldn't save: {}", err.kind())
+      })
+   })
+   .await
+   .unwrap_or_else(|| Err("Discord is busy".to_owned()))
 }
 
 #[cfg(test)]

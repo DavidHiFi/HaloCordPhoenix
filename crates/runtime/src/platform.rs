@@ -985,7 +985,7 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// The clipboard's text, for a plugin with the `messages` grant.
+   /// The clipboard's text, for a plugin with the `clipboard` grant.
    fn paste(&self) -> Result<String, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }

@@ -1776,17 +1776,32 @@ pub fn pick_files() -> Option<Vec<Attachment>> {
       .ok()
 }
 
+/// A regular file the user picked, read through one handle and never past
+/// [`MAX_FILE`], so a pipe, device or a file that grows meanwhile can't make
+/// it read forever.
 fn read_file(path: &std::path::Path) -> Result<Attachment, String> {
+   use std::io::Read as _;
    let filename = path
       .file_name()
       .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-   let size = std::fs::metadata(path)
-      .map_err(|err| format!("{filename}: {err}"))?
-      .len();
-   if size > MAX_FILE {
-      return Err(format!("{filename} is over {} MB", MAX_FILE >> 20));
+   let file = std::fs::File::open(path).map_err(|err| format!("{filename}: {err}"))?;
+   let meta = file
+      .metadata()
+      .map_err(|err| format!("{filename}: {err}"))?;
+   if !meta.is_file() {
+      return Err(format!("{filename} is not a regular file"));
    }
-   let bytes = std::fs::read(path).map_err(|err| format!("{filename}: {err}"))?;
+   let over = || format!("{filename} is over {} MB", MAX_FILE >> 20);
+   if meta.len() > MAX_FILE {
+      return Err(over());
+   }
+   let mut bytes = Vec::new();
+   file.take(MAX_FILE + 1)
+      .read_to_end(&mut bytes)
+      .map_err(|err| format!("{filename}: {err}"))?;
+   if bytes.len() as u64 > MAX_FILE {
+      return Err(over());
+   }
    Ok(Attachment {
       content_type: content_type(&filename).to_owned(),
       filename,

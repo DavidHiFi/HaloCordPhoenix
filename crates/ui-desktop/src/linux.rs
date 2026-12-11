@@ -269,12 +269,16 @@ fn pipe_to(mut command: Command, text: &str) -> bool {
 
 /// Most text a paste returns.
 const MOST_PASTE: usize = 1 << 20;
-/// How long a clipboard tool may take, waiting on the clipboard's owner.
+/// How long a paste may take in all, every clipboard tool it tries together,
+/// waiting on the clipboard's owner.
 const PASTE_WAIT: Duration = Duration::from_secs(2);
 
 /// What `command` prints when it succeeds with UTF-8 text of at most
-/// [`MOST_PASTE`] bytes within [`PASTE_WAIT`]; it is killed after that.
-fn read_from(mut command: Command) -> Option<String> {
+/// [`MOST_PASTE`] bytes before `deadline`; it is killed then.
+fn read_from(mut command: Command, deadline: Instant) -> Option<String> {
+   if Instant::now() >= deadline {
+      return None;
+   }
    let mut child = command
       .stdin(Stdio::null())
       .stdout(Stdio::piped())
@@ -290,7 +294,6 @@ fn read_from(mut command: Command) -> Option<String> {
             .read_to_end(&mut bytes)
             .map(|_| bytes)
       });
-   let deadline = Instant::now() + PASTE_WAIT;
    let status = loop {
       match child.try_wait() {
          Ok(Some(status)) => break Some(status),
@@ -308,6 +311,83 @@ fn read_from(mut command: Command) -> Option<String> {
       return None;
    }
    String::from_utf8(bytes).ok()
+}
+
+/// 128 bits from the OS's random keys, as hex.
+fn nonce() -> String {
+   use std::hash::{
+      BuildHasher as _,
+      Hasher as _,
+      RandomState,
+   };
+   let word = || RandomState::new().build_hasher().finish();
+   format!("{:016x}{:016x}", word(), word())
+}
+
+/// zenity's absolute paths, split on `separator` (its last line break is its
+/// own), or none when one isn't absolute.
+fn zenity_paths(stdout: &[u8], separator: &str) -> Option<Vec<PathBuf>> {
+   use std::os::unix::ffi::OsStrExt as _;
+   let text = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+   if text.is_empty() {
+      return Some(Vec::new());
+   }
+   split_on(text, separator.as_bytes())
+      .into_iter()
+      .map(|path| {
+         path.starts_with(b"/")
+            .then(|| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+      })
+      .collect()
+}
+
+fn split_on<'text>(mut text: &'text [u8], separator: &[u8]) -> Vec<&'text [u8]> {
+   let mut pieces = Vec::new();
+   while let Some(at) = text
+      .windows(separator.len())
+      .position(|window| window == separator)
+   {
+      pieces.push(&text[..at]);
+      text = &text[at + separator.len()..];
+   }
+   pieces.push(text);
+   pieces
+}
+
+/// kdialog's `file://` URLs, one a line, as paths, or none when one is
+/// anything else.
+fn kdialog_paths(stdout: &[u8]) -> Option<Vec<PathBuf>> {
+   use std::os::unix::ffi::OsStringExt as _;
+   stdout
+      .split(|&byte| byte == b'\n')
+      .filter(|line| !line.is_empty())
+      .map(|line| {
+         let path = percent_decoded(line.strip_prefix(b"file://")?)?;
+         path.starts_with(b"/")
+            .then(|| PathBuf::from(std::ffi::OsString::from_vec(path)))
+      })
+      .collect()
+}
+
+/// `%XX` escapes decoded, or none for a broken one or a NUL.
+fn percent_decoded(text: &[u8]) -> Option<Vec<u8>> {
+   let mut out = Vec::with_capacity(text.len());
+   let mut at = 0;
+   while at < text.len() {
+      let byte = if text[at] == b'%' {
+         let hex = std::str::from_utf8(text.get(at + 1..at + 3)?).ok()?;
+         at += 3;
+         u8::from_str_radix(hex, 16).ok()?
+      } else {
+         at += 1;
+         text[at - 1]
+      };
+      if byte == 0 {
+         return None;
+      }
+      out.push(byte);
+   }
+   Some(out)
 }
 
 /// Spawns `command` and waits for it on a background thread, so it never
@@ -470,7 +550,11 @@ impl DesktopHost for Host {
       let mut xsel = Command::new("xsel");
       xsel.args(["--clipboard", "--output"]);
       tools.extend([xclip, xsel]);
-      tools.into_iter().find_map(read_from).ok_or_else(|| {
+      let deadline = Instant::now() + PASTE_WAIT;
+      tools
+         .into_iter()
+         .find_map(|tool| read_from(tool, deadline))
+         .ok_or_else(|| {
          Error::Platform {
             message: "no clipboard tool gave text (wl-paste, xclip, xsel)".to_owned(),
          }
@@ -518,11 +602,15 @@ impl DesktopHost for Host {
 
    fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
       let patterns = pick.patterns().join(" ");
+      // A file name can hold any byte but `/` and NUL, a line break too, so
+      // zenity's paths are split on a separator no file named before this
+      // call can hold, and kdialog's come as URLs, which escape line breaks.
+      let separator = format!("\n{}\n", nonce());
       let mut zenity = Command::new("zenity");
       zenity.args([
          "--file-selection".to_owned(),
          "--multiple".to_owned(),
-         "--separator=\n".to_owned(),
+         format!("--separator={separator}"),
          format!("--title={}", pick.title),
       ]);
       if !pick.extensions.is_empty() {
@@ -535,21 +623,23 @@ impl DesktopHost for Host {
          pick.title,
          "--multiple",
          "--separate-output",
-         "--getopenfilename",
+         "--getopenurl",
          ".",
          &format!("{patterns}|{}", pick.label),
       ]);
       // The first dialog that starts decides; a cancel there is final.
-      let output = [zenity, kdialog]
+      let (output, kde) = [(zenity, false), (kdialog, true)]
          .into_iter()
-         .find_map(|mut dialog| dialog.stderr(Stdio::null()).output().ok())?;
-      let paths = String::from_utf8(output.stdout).ok()?;
-      let paths = paths
-         .lines()
-         .filter(|line| !line.is_empty())
-         .map(PathBuf::from)
-         .collect::<Vec<_>>();
-      (output.status.success() && !paths.is_empty()).then_some(paths)
+         .find_map(|(mut dialog, kde)| Some((dialog.stderr(Stdio::null()).output().ok()?, kde)))?;
+      if !output.status.success() {
+         return None;
+      }
+      let paths = if kde {
+         kdialog_paths(&output.stdout)?
+      } else {
+         zenity_paths(&output.stdout, &separator)?
+      };
+      (!paths.is_empty()).then_some(paths)
    }
 
    fn notify(title: &str, body: &str) {
@@ -672,4 +762,34 @@ fn start_indicator() -> Result<(), Error> {
             message: format!("tray thread: {err}"),
          }
       })
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn a_line_break_in_a_picked_path_never_splits_it() {
+      let separator = format!("\n{}\n", nonce());
+      let tricky = "/tmp/evil\n/home/user/.ssh/id_ed25519";
+      let out = format!("{tricky}{separator}/tmp/b.png\n");
+      assert_eq!(
+         zenity_paths(out.as_bytes(), &separator),
+         Some(vec![PathBuf::from(tricky), PathBuf::from("/tmp/b.png")])
+      );
+      assert_eq!(zenity_paths(b"relative\n", &separator), None);
+      assert_eq!(zenity_paths(b"", &separator), Some(Vec::new()));
+      assert_ne!(nonce(), nonce());
+   }
+
+   #[test]
+   fn kdialog_urls_decode_to_the_paths_they_name() {
+      assert_eq!(
+         kdialog_paths(b"file:///tmp/evil%0A/home/a\nfile:///tmp/b%20c.png\n"),
+         Some(vec![PathBuf::from("/tmp/evil\n/home/a"), PathBuf::from("/tmp/b c.png")])
+      );
+      assert_eq!(kdialog_paths(b"https://example.com/a\n"), None);
+      assert_eq!(kdialog_paths(b"file:///tmp/a%00b\n"), None);
+      assert_eq!(kdialog_paths(b"file:///tmp/a%4\n"), None);
+   }
 }

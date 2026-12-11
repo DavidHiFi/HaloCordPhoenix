@@ -1865,7 +1865,7 @@ declare namespace Phoenix {
     patchView?(name: string, patch: ViewPatch): ViewPatchHandle;
     /// Copies `text` to the device clipboard.
     copy(text: string): void;
-    /// The device clipboard's text. Needs `messages`. Desktop on Linux only for now (Halo's
+    /// The device clipboard's text. Needs `clipboard`. Desktop on Linux only for now (Halo's
     /// build); it waits up to two seconds for the clipboard's owner, and rejects when there is
     /// no text.
     paste?(): Promise<string>;

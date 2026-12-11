@@ -1348,8 +1348,13 @@ impl Platform for Desktop {
 
    fn paste(&self) -> Result<String, UiRefusal> {
       phoenix_ui_desktop::paste().map_err(|err| {
-         log::warn!("paste: {err}");
-         UiRefusal::Failed
+         match err {
+            phoenix_ui_desktop::Error::Unsupported => UiRefusal::NotOnThisPlatform,
+            phoenix_ui_desktop::Error::Platform { .. } => {
+               log::warn!("paste: {err}");
+               UiRefusal::Failed
+            },
+         }
       })
    }
 

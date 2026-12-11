@@ -162,7 +162,7 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 25] = [
+const GRANTED: [(&str, Option<Permission>); 27] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -185,8 +185,10 @@ const GRANTED: [(&str, Option<Permission>); 25] = [
    ("native", Some(Permission::Native)),
    ("gateway-send", Some(Permission::GatewaySend)),
    ("voice", Some(Permission::Voice)),
+   ("clipboard", Some(Permission::Clipboard)),
    // Halo's private build; each call checks its own grant.
    ("halo", None),
+   ("halo-downloads", Some(Permission::Downloads)),
    ("lifecycle", None),
    ("settings-handler", None),
 ];

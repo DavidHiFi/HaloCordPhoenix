@@ -93,6 +93,7 @@ use crate::{
             ui_handler::Event as UiEvent,
          },
          sunbird::plugin::{
+            clipboard,
             commands,
             discord,
             discord_write,
@@ -1179,7 +1180,7 @@ impl Drop for SendHook {
    }
 }
 
-impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
+impl<T: Send> clipboard::HostWithStore<T> for HasSelf<Guest> {
    async fn paste(accessor: &Accessor<T, Self>) -> Result<String, ui::UiError> {
       // One of Discord's own threads waits out a blocking hook.
       if blocking(accessor) {
@@ -1195,6 +1196,8 @@ impl<T: Send> messages::HostWithStore<T> for HasSelf<Guest> {
       .ok_or(ui::UiError::Failed)?
    }
 }
+
+impl clipboard::Host for Guest {}
 
 impl messages::Host for Guest {
    fn hook_send(&mut self, tag: u32) -> wasmtime::Result<Resource<SendHook>> {
@@ -1672,6 +1675,11 @@ impl<T: Send> discord::HostWithStore<T> for HasSelf<Guest> {
 
 impl<T: Send> commands::HostWithStore<T> for HasSelf<Guest> {
    async fn pick_files(accessor: &Accessor<T, Self>) -> Option<Vec<commands::File>> {
+      // One of Discord's own threads waits out a blocking hook, and a picker
+      // waits on the user.
+      if blocking(accessor) {
+         return None;
+      }
       off_thread(&owner(accessor), || crate::platform()?.pick_files())
          .await
          .flatten()

@@ -2536,11 +2536,11 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       "paste",
       Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
          if !granted(&ctx, &paste_owner)
-            .is_some_and(|permissions| permissions.allows(Permission::Messages))
+            .is_some_and(|permissions| permissions.allows(Permission::Clipboard))
          {
             return Err(Exception::throw_message(
                &ctx,
-               "paste: add messages to the plugin's // @permissions line",
+               "paste: add clipboard to the plugin's // @permissions line",
             ));
          }
          // A promise, read on its own thread: the engine's thread may be Discord's UI thread.
