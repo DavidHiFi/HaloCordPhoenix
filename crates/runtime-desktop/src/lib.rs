@@ -100,6 +100,8 @@ mod shortcuts;
 mod sidebar;
 mod sound_volume;
 mod spotify;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod streamer_mode;
 mod staff;
 mod sticker;
 mod stream;
@@ -559,6 +561,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("streamer_mode", || streamer_mode::install(&ix));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
@@ -1097,6 +1101,7 @@ impl Platform for Desktop {
          Tweak::NoAnimationMessageFade if cfg!(x86_desktop) => Hold::NoMessageFade,
          Tweak::CtrlEnterSend if cfg!(any(x86_desktop, target_os = "macos")) => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
+         Tweak::StreamerMode if cfg!(all(target_os = "linux", x86_desktop)) => Hold::StreamerMode,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
          },
@@ -1106,7 +1111,8 @@ impl Platform for Desktop {
          | Tweak::WheelLineHeight
          | Tweak::NativeTitlebar
          | Tweak::NoAnimationMessageFade
-         | Tweak::CtrlEnterSend => {
+         | Tweak::CtrlEnterSend
+         | Tweak::StreamerMode => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
