@@ -506,11 +506,18 @@ pub fn send(
       .map(|_| InFlight)
       .map_err(|_| failed("too many plugin requests are already waiting on Discord"))?;
    let (reply, answer) = mpsc::sync_channel(1);
+   // One deadline for both sides: the request thread never sends a request
+   // past it, so nothing goes out after its caller was told it timed out.
+   let deadline = Instant::now() + TIMEOUT;
    worker()
       .map_err(|why| failed(&why))?
-      .send(Message::Request(Box::new(Job { request, reply })))
+      .send(Message::Request(Box::new(Job {
+         request,
+         reply,
+         deadline,
+      })))
       .map_err(|_| failed("the request thread is gone"))?;
-   match answer.recv_timeout(TIMEOUT + Duration::from_secs(5)) {
+   match answer.recv_timeout(deadline.saturating_duration_since(Instant::now()) + Duration::from_secs(5)) {
       Ok(Ok(response)) => Ok(response),
       Ok(Err(Failure::Timeout)) | Err(RecvTimeoutError::Timeout) => {
          Err(DiscordError::Timeout { path })
@@ -982,8 +989,10 @@ enum Failure {
 }
 
 struct Job {
-   request: Outgoing,
-   reply:   mpsc::SyncSender<Result<Response, Failure>>,
+   request:  Outgoing,
+   reply:    mpsc::SyncSender<Result<Response, Failure>>,
+   /// Past it the request is never sent, and is dropped if it is in flight.
+   deadline: Instant,
 }
 
 enum Message {
@@ -1038,6 +1047,7 @@ struct Flight {
    _transport: ArcRef,
    reply:      mpsc::SyncSender<Result<Response, Failure>>,
    started:    Instant,
+   deadline:   Instant,
    logged:     Option<u64>,
 }
 
@@ -1065,7 +1075,7 @@ fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
    loop {
       let wait = flights
          .iter()
-         .map(|flight| (flight.started + TIMEOUT).saturating_duration_since(Instant::now()))
+         .map(|flight| flight.deadline.saturating_duration_since(Instant::now()))
          .min()
          .unwrap_or(Duration::from_secs(3600));
       match (receiver.recv_timeout(wait), &entered) {
@@ -1081,7 +1091,7 @@ fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
       };
       // Polling a future that wasn't woken is allowed, and there are at most `MOST_IN_FLIGHT`.
       flights.retain_mut(|flight| {
-         let answer = if flight.started.elapsed() >= TIMEOUT {
+         let answer = if Instant::now() >= flight.deadline {
             Some(Err(Failure::Timeout))
          } else {
             advance(runtime, flight, &waker)
@@ -1097,7 +1107,16 @@ fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
 
 /// Lays `job`'s request out and hands it to Discord's `send`.
 fn start(runtime: &Runtime, job: Job) -> Option<Flight> {
-   let Job { mut request, reply } = job;
+   let Job {
+      mut request,
+      reply,
+      deadline,
+   } = job;
+   // Its caller has given up, or is about to: never send it.
+   if Instant::now() >= deadline {
+      let _ = reply.send(Err(Failure::Timeout));
+      return None;
+   }
    let mut raw = match request.lay_out(runtime) {
       Ok(raw) => raw,
       Err(why) => {
@@ -1127,6 +1146,7 @@ fn start(runtime: &Runtime, job: Job) -> Option<Flight> {
       _transport: request.transport,
       reply,
       started: Instant::now(),
+      deadline,
       logged,
    })
 }
