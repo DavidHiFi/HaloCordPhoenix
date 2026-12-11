@@ -74,6 +74,7 @@ mod message_fade;
 mod modal;
 mod navigate;
 #[cfg(target_os = "linux")] mod halo_linux;
+mod here_guild;
 mod notices;
 mod observers;
 mod onboarding;
@@ -1175,13 +1176,20 @@ impl Platform for Desktop {
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       let drawn = None::<u64>;
       let meta = |key| store::meta(&database, key).ok().flatten();
+      let channel = drawn.map(|channel| channel.to_string()).or_else(|| {
+         meta("selected")
+            .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
+            .map(|selected| selected.channel_id)
+      });
+      // Halo's private build: the server from the channel's cache row.
+      let guild = channel
+         .as_deref()
+         .and_then(|channel| channel.parse::<u64>().ok())
+         .and_then(|channel| here_guild::guild(&database, channel))
+         .map(|guild| guild.to_string());
       Here {
-         channel: drawn.map(|channel| channel.to_string()).or_else(|| {
-            meta("selected")
-               .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
-               .map(|selected| selected.channel_id)
-         }),
-         guild:   None,
+         channel,
+         guild,
          me:      meta("me")
             .and_then(|raw| serde_json::from_str::<Me>(&raw).ok())
             .map(|me| me.id),
