@@ -14,6 +14,8 @@
 //!   and exits 1 if any misses, so a new Discord build can be vetted before
 //!   shipping against it. With `out`, it also writes `events` to `out.events`.
 //! - `events`: the gateway registry's event names, one per line.
+//! - `media`: `check` for Discord's media engine library, where the voice
+//!   encoder lives.
 //! - `dis <addr> [count]`: the bounds of the function holding `addr`, and
 //!   `count` instructions from `addr` to that function's end.
 //! - `ops <addr> [count]`: `count` decoded index ops from `addr`.
@@ -121,6 +123,8 @@ enum Command {
    },
    /// print the gateway registry's event names, one per line
    Events,
+   /// run the locators for Discord's media engine library, exiting 1 on a miss
+   Media,
    /// find where text sits, the code that loads it, and its functions
    Strings { text: String },
    /// find where a byte pattern like `48 8D ?? 05` matches in code
@@ -207,6 +211,7 @@ impl FromStr for Explained {
    }
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per command")]
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
 
@@ -243,6 +248,7 @@ fn scan(cli: Cli) -> misstep::Result<()> {
    };
    match command {
       Command::Events => events(image, &mut io::stdout().lock()),
+      Command::Media => media(&index()),
       Command::Check { out, only } => check_build(&parsed, out.as_deref(), &only),
       Command::Ops { addr, count } => {
          ops(image, &index(), addr.resolve(base), count);
@@ -971,6 +977,22 @@ fn fits(ix: &Index<'_>, found: &ColorTables) -> Found<String> {
 /// table. Channels are their `f32` bits in hex, so the reader rounds them
 /// itself.
 ///
+/// Runs the locators for Discord's media engine library
+/// (`libdiscord_media_core.so`, `discord_media_core.dll`), which `check` on
+/// the main program can't reach, and exits 1 on a miss.
+fn media(ix: &Index<'_>) -> misstep::Result<()> {
+   let found = locate::opus::encoder(ix).map_err(misstep::Report::msg)?;
+   println!(
+      "ok    {:<20} new {:#x}, create {:#x}, ctl {:#x}, encode_float {:#x}",
+      "opus encoder", found.new, found.create, found.ctl, found.encode_float
+   );
+   if ix.image.format == Format::Elf {
+      let slot = locate::opus::encode_slot(ix, found.encode_float).map_err(misstep::Report::msg)?;
+      println!("ok    {:<20} {slot:#x}", "opus encode slot");
+   }
+   Ok(())
+}
+
 /// Last comes `fits yes <detail>` or `fits no <why>`, the verdict of `check`'s
 /// `color slot list` row.
 fn colors(ix: &Index<'_>) -> misstep::Result<()> {
