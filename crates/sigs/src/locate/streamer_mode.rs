@@ -23,9 +23,34 @@ use crate::{
    },
 };
 
-/// Whether `step` is the `xor` that negates a bool a call returned.
-fn negates(step: &Step) -> bool {
-   matches!(step.native, Native::X86(iced_x86::Mnemonic::Xor))
+/// `rax` and `rdi` as bits of [`Step::writes`] (iced's register numbers).
+const RAX: u32 = 1 << 0;
+const RDI: u32 = 1 << 7;
+
+/// Whether `steps` from `at` are `call get; xor al, 1; movzx edi, al` and then, with no branch
+/// or other call between, the call to `setter`: the key's `set(!get(cx), false, cx)`, the getter's
+/// bool flowing negated into the setter's first argument.
+fn negated_into_setter(steps: &[Step], at: usize, setter: usize) -> bool {
+   let [_, negate, into_edi, ..] = &steps[at..] else {
+      return false;
+   };
+   let x86 = |step: &Step, mnemonic: iced_x86::Mnemonic| matches!(step.native, Native::X86(found) if found == mnemonic);
+   if !x86(negate, iced_x86::Mnemonic::Xor) || negate.writes != RAX {
+      return false;
+   }
+   if !(x86(into_edi, iced_x86::Mnemonic::Movzx) || x86(into_edi, iced_x86::Mnemonic::Mov))
+      || into_edi.writes != RDI
+   {
+      return false;
+   }
+   for later in &steps[at + 3..] {
+      match later.op {
+         Op::Call(callee) => return callee == setter,
+         Op::Jump(_) | Op::Branch(_) | Op::Ret => return false,
+         _ => {},
+      }
+   }
+   false
 }
 
 /// Streamer Mode's app-level setter and getter.
@@ -66,11 +91,11 @@ pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
       ));
    };
    let setter_calls = setter.calls();
-   // The getter: the Toggle Streamer Mode key calls it, negates its bool
-   // (`xor al, 1`) and calls the setter next, `set(!get(cx), false, cx)`; the
-   // setter calls it too, to read the old value. (Auto Streamer Mode calls a
-   // flag accessor just before the setter instead, whose pointer it writes
-   // through rather than negates.)
+   // The getter: the Toggle Streamer Mode key calls it, negates its bool into
+   // the setter's first argument and calls the setter next,
+   // `set(!get(cx), false, cx)`; the setter calls it too, to read the old value.
+   // (Auto Streamer Mode calls a flag accessor just before the setter instead,
+   // whose pointer it writes through.)
    let mut getters = Vec::new();
    for caller in ix.funcs(ix.call_sites(setter.start)).iter() {
       let steps = caller.steps();
@@ -81,14 +106,7 @@ pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
          if candidate == setter.start || !setter_calls.contains(&candidate) {
             continue;
          }
-         let negated = steps
-            .get(at + 1)
-            .is_some_and(|next| negates(next));
-         let then_set = steps[at + 1..]
-            .iter()
-            .find_map(|later| if let Op::Call(callee) = later.op { Some(callee) } else { None })
-            == Some(setter.start);
-         if negated && then_set && !getters.contains(&candidate) {
+         if negated_into_setter(&steps, at, setter.start) && !getters.contains(&candidate) {
             getters.push(candidate);
          }
       }

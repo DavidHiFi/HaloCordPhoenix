@@ -562,7 +562,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
-   feature("streamer_mode", || streamer_mode::install(&ix));
+   feature("streamer_mode", || streamer_mode::install(&ix, home));
    feature("gpui_font", || gpui_font::install(&image, &ix));
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
