@@ -273,25 +273,71 @@ const MOST_PASTE: usize = 1 << 20;
 /// waiting on the clipboard's owner.
 const PASTE_WAIT: Duration = Duration::from_secs(2);
 
+/// Paste readers still running: one stays only while a tool's child keeps
+/// its stdout open after the whole group was killed. Past this many, pastes
+/// are refused rather than leave more threads behind.
+static READERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MOST_READERS: usize = 4;
+
+/// Kills the process group `pgid` (the tool and any child it started).
+fn kill_group(pgid: u32) {
+   let _ = Command::new("kill")
+      .args(["-KILL", "--", &format!("-{pgid}")])
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
+      .status();
+}
+
 /// What `command` prints when it succeeds with UTF-8 text of at most
-/// [`MOST_PASTE`] bytes before `deadline`; it is killed then.
+/// [`MOST_PASTE`] bytes before `deadline`. It runs in a process group of its
+/// own, killed whole (before it is reaped) at the deadline, so no child of it
+/// keeps the pipe, and its reader, open.
 fn read_from(mut command: Command, deadline: Instant) -> Option<String> {
+   use std::{
+      os::unix::process::CommandExt as _,
+      sync::atomic::Ordering,
+   };
    if Instant::now() >= deadline {
       return None;
    }
-   let mut child = command
+   if READERS
+      .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+         (count < MOST_READERS).then_some(count + 1)
+      })
+      .is_err()
+   {
+      return None;
+   }
+   struct Counted;
+   impl Drop for Counted {
+      fn drop(&mut self) {
+         READERS.fetch_sub(1, Ordering::AcqRel);
+      }
+   }
+   let counted = Counted;
+   let Ok(mut child) = command
       .stdin(Stdio::null())
       .stdout(Stdio::piped())
       .stderr(Stdio::null())
+      .process_group(0)
       .spawn()
-      .ok()?;
-   let out = child.stdout.take()?;
-   // The reader answers through a channel waited on only until the deadline:
-   // a tool's child can keep its stdout open after the tool ends.
+   else {
+      return None;
+   };
+   let pgid = child.id();
+   let Some(out) = child.stdout.take() else {
+      kill_group(pgid);
+      let _ = child.wait();
+      return None;
+   };
+   // The reader answers through a channel waited on only until the deadline,
+   // and holds the count until it ends.
    let (sent, read) = std::sync::mpsc::sync_channel(1);
    let reader = thread::Builder::new()
       .name("sunbird-paste".to_owned())
       .spawn(move || {
+         let _counted = counted;
          let mut bytes = Vec::new();
          let _ = sent.send(
             out.take(MOST_PASTE as u64 + 1)
@@ -303,13 +349,15 @@ fn read_from(mut command: Command, deadline: Instant) -> Option<String> {
       match child.try_wait() {
          Ok(Some(status)) => break Some(status),
          Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-         _ => {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-         },
+         _ => break None,
       }
    };
+   if status.is_none() {
+      kill_group(pgid);
+      let _ = child.wait();
+   }
+   // A tool that ended by itself is reaped, so its group id may be free and is
+   // never signalled; a child it left holding the pipe keeps one counted reader.
    reader.ok()?;
    let bytes = read
       .recv_timeout(deadline.saturating_duration_since(Instant::now()))
