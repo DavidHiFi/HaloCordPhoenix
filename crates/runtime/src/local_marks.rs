@@ -16,9 +16,6 @@ use std::{
 
 /// The most marks one Discord process keeps.
 pub const MOST: usize = 2000;
-/// Bodies longer than this are not searched for marked ids; Discord's
-/// requests that act on a message are far smaller.
-const BODY_MOST: usize = 1 << 20;
 
 /// Marked message id to its channel.
 static MARKS: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
@@ -63,7 +60,8 @@ pub fn names_marked(method: &str, path: &str, body: &[u8]) -> bool {
    {
       return true;
    }
-   body.len() <= BODY_MOST && numbers(body).any(|number| marks.contains_key(&number))
+   // The whole body, attachments included: a reply's payload_json may sit after a large file.
+   numbers(body).any(|number| marks.contains_key(&number))
 }
 
 /// Every run of ASCII digits in `bytes` that fits a `u64`.
@@ -94,6 +92,10 @@ mod tests {
       let reply = format!(r#"{{"content":"hi","message_reference":{{"message_id":"{fake}"}}}}"#);
       assert!(names_marked("POST", "/channels/22/messages", reply.as_bytes()));
       assert!(names_marked("POST", "/x", format!("[{fake}]").as_bytes()));
+      // Also after a large attachment in a multipart body.
+      let mut multipart = vec![0xAB_u8; 3 << 20];
+      multipart.extend_from_slice(format!("\r\n{{\"message_reference\":{{\"message_id\":\"{fake}\"}}}}").as_bytes());
+      assert!(names_marked("POST", "/channels/22/messages", &multipart));
       // Reads still go out, so history pages around it load.
       assert!(!names_marked("GET", &format!("/channels/22/messages?before={fake}"), b""));
       // Other ids, and longer numbers that merely contain it, pass.
