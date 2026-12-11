@@ -427,6 +427,33 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
+/// Steam's own links, only the two forms that open a page: `steam://openurl/`
+/// with an `https://` page, and `steam://store/<app id>`. Others, like
+/// `steam://run/<id>//<arguments>`, can hand arguments to a game and stay
+/// refused.
+#[must_use]
+pub fn steam_link(url: &str) -> bool {
+   let Some(rest) = url
+      .get(..8)
+      .filter(|start| start.eq_ignore_ascii_case("steam://"))
+      .map(|_| &url[8..])
+   else {
+      return false;
+   };
+   if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+      return false;
+   }
+   if let Some(page) = rest.strip_prefix("openurl/") {
+      return page.len() > "https://".len()
+         && page.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"));
+   }
+   rest.strip_prefix("store/").is_some_and(|id| {
+      let id = id.strip_suffix('/').unwrap_or(id);
+      !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit())
+   })
+}
+
+
 /// Music apps' own links (Spotify, Apple Music, TIDAL, Deezer), which the OS
 /// opens in the app that handles them. `phoenix_runtime::permissions` keeps
 /// the same list.
@@ -436,7 +463,7 @@ const APP_SCHEMES: [&str; 5] = ["spotify:", "music:", "itms:", "tidal:", "deezer
 /// resource with no spaces or control characters.
 #[must_use]
 pub fn app_link(url: &str) -> bool {
-   APP_SCHEMES.iter().any(|scheme| {
+   steam_link(url) || APP_SCHEMES.iter().any(|scheme| {
       url.get(..scheme.len())
          .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
          && url.len() > scheme.len()
@@ -600,6 +627,21 @@ mod tests {
       assert!(!app_link("spotify:track:1\n"));
       assert!(!app_link("itms-services://?action=download-manifest"));
       assert!(!app_link("file:///etc/passwd"));
+   }
+
+   #[test]
+   fn steam_links_count_only_for_pages() {
+      assert!(app_link("steam://openurl/https://store.steampowered.com/app/620/Portal_2/"));
+      assert!(app_link("STEAM://store/620"));
+      assert!(app_link("steam://store/620/"));
+      assert!(!app_link("steam://openurl/http://example.com"));
+      assert!(!app_link("steam://openurl/https://"));
+      assert!(!app_link("steam://run/620//+exec evil"));
+      assert!(!app_link("steam://rungameid/620"));
+      assert!(!app_link("steam://store/620abc"));
+      assert!(!app_link("steam:store/620"));
+      assert!(!app_link("steam://openurl/https://a.example/ x"));
+      assert!(open_url("steam://run/620//-x").is_err());
    }
 
    #[test]

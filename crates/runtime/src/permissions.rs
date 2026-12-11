@@ -262,6 +262,33 @@ fn readings(rest: &str) -> BTreeSet<UrlHost> {
    found
 }
 
+/// Steam's own links, only the two forms that open a page: `steam://openurl/`
+/// with an `https://` page, and `steam://store/<app id>`. Others, like
+/// `steam://run/<id>//<arguments>`, can hand arguments to a game and stay
+/// refused.
+#[must_use]
+pub fn steam_link(url: &str) -> bool {
+   let Some(rest) = url
+      .get(..8)
+      .filter(|start| start.eq_ignore_ascii_case("steam://"))
+      .map(|_| &url[8..])
+   else {
+      return false;
+   };
+   if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+      return false;
+   }
+   if let Some(page) = rest.strip_prefix("openurl/") {
+      return page.len() > "https://".len()
+         && page.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"));
+   }
+   rest.strip_prefix("store/").is_some_and(|id| {
+      let id = id.strip_suffix('/').unwrap_or(id);
+      !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit())
+   })
+}
+
+
 /// Music apps' own links, which open the app that handles them and reach no
 /// host: `phoenix_ui_desktop::APP_SCHEMES`.
 const APP_SCHEMES: [&str; 5] = ["spotify:", "music:", "itms:", "tidal:", "deezer:"];
@@ -270,7 +297,7 @@ const APP_SCHEMES: [&str; 5] = ["spotify:", "music:", "itms:", "tidal:", "deezer
 /// like Discord's own.
 #[must_use]
 pub fn app_link(url: &str) -> bool {
-   APP_SCHEMES.iter().any(|scheme| {
+   steam_link(url) || APP_SCHEMES.iter().any(|scheme| {
       url.get(..scheme.len())
          .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
          && url.len() > scheme.len()
