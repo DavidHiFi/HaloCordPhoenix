@@ -1,6 +1,6 @@
 //! Halo's private build: Linux versions of desktop calls that Sunbird (and
 //! David's fork) has on Windows only. The save dialog behind `ui.save-file`,
-//! the player behind `ui.play-sound`, and the downloads folder.
+//! and the player behind `ui.play-sound`.
 
 use std::{
    path::PathBuf,
@@ -17,36 +17,10 @@ use std::{
 
 use phoenix_runtime::UiRefusal;
 
-/// The user's downloads folder: `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`,
-/// else `~/Downloads`.
-pub fn downloads() -> Option<PathBuf> {
-   let home = PathBuf::from(std::env::var_os("HOME")?);
-   let config = std::env::var_os("XDG_CONFIG_HOME")
-      .map(PathBuf::from)
-      .filter(|dir| dir.is_absolute())
-      .unwrap_or_else(|| home.join(".config"));
-   let named = std::fs::read_to_string(config.join("user-dirs.dirs"))
-      .ok()
-      .and_then(|text| download_dir_of(&text, &home));
-   Some(named.unwrap_or_else(|| home.join("Downloads")))
-}
-
-/// `XDG_DOWNLOAD_DIR` in a `user-dirs.dirs` file's `text`.
-fn download_dir_of(text: &str, home: &std::path::Path) -> Option<PathBuf> {
-   text.lines().find_map(|line| {
-      let value = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=")?.trim_matches('"');
-      let path = match value.strip_prefix("$HOME") {
-         Some(rest) => home.join(rest.trim_start_matches('/')),
-         None => PathBuf::from(value),
-      };
-      (path.is_absolute() && path != home).then_some(path)
-   })
-}
-
 /// Asks where to save a file with zenity (else kdialog), suggesting `name`
 /// in the downloads folder. `None` when the user cancels.
 pub fn save_path(name: &str) -> Result<Option<PathBuf>, UiRefusal> {
-   let suggested = downloads().map_or_else(|| PathBuf::from(name), |dir| dir.join(name));
+   let suggested = phoenix_runtime::halo_files::downloads().map_or_else(|| PathBuf::from(name), |dir| dir.join(name));
    let suggested = suggested.to_string_lossy().into_owned();
    let mut zenity = Command::new("zenity");
    zenity
@@ -138,24 +112,4 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
       .mode(0o600)
       .open(path)?;
    file.write_all(bytes)
-}
-
-#[cfg(test)]
-mod tests {
-   use std::path::Path;
-
-   use super::download_dir_of;
-
-   #[test]
-   fn the_download_folder_comes_from_user_dirs() {
-      let home = Path::new("/home/a");
-      let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Down\"\n";
-      assert_eq!(download_dir_of(text, home), Some(Path::new("/home/a/Down").to_path_buf()));
-      let text = "XDG_DOWNLOAD_DIR=\"/data/dl\"\n";
-      assert_eq!(download_dir_of(text, home), Some(Path::new("/data/dl").to_path_buf()));
-      // Unset folders point at $HOME itself, which is no downloads folder.
-      assert_eq!(download_dir_of("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home), None);
-      assert_eq!(download_dir_of("XDG_DOWNLOAD_DIR=\"rel\"\n", home), None);
-      assert_eq!(download_dir_of("", home), None);
-   }
 }

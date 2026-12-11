@@ -65,6 +65,11 @@ world with-voice {
    import voice;
 }
 
+/// Halo's private build only (`halo.wit`).
+world with-halo {
+   import halo;
+}
+
 /// Everything a plugin can import or export. A plugin's own world exports only the handlers it
 /// implements; the host takes each one but `lifecycle` as optional.
 world plugin {
@@ -76,6 +81,7 @@ world plugin {
    include with-native;
    include with-gateway-send;
    include with-voice;
+   include with-halo;
    export settings-handler;
    export ui-handler;
    export menu-handler;

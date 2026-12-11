@@ -20,6 +20,7 @@ pub mod commands;
 pub mod decorations;
 pub mod endpoint;
 pub mod entities;
+pub mod halo;
 pub mod imports;
 pub mod json;
 pub mod pages;
@@ -161,7 +162,7 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 24] = [
+const GRANTED: [(&str, Option<Permission>); 25] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -184,6 +185,8 @@ const GRANTED: [(&str, Option<Permission>); 24] = [
    ("native", Some(Permission::Native)),
    ("gateway-send", Some(Permission::GatewaySend)),
    ("voice", Some(Permission::Voice)),
+   // Halo's private build; each call checks its own grant.
+   ("halo", None),
    ("lifecycle", None),
    ("settings-handler", None),
 ];
