@@ -1126,6 +1126,7 @@ impl Platform for Desktop {
          },
          Tweak::NoF1 => Hold::NoF1,
          Tweak::CommandsInRuntime => Hold::CommandsInRuntime,
+         Tweak::AppLinks => Hold::AppLinks,
       };
       holds::take(plugin, hold)
          .map(Holding::Tweak)

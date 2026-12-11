@@ -182,6 +182,9 @@ names! {
       /// Changes nothing; taking it succeeds only where Discord's commands run inside its
       /// runtime, so a plugin can tell a network command is safe to run.
       CommandsInRuntime = "commands-in-runtime",
+      /// Changes nothing; taking it succeeds only where `open-url` takes music app and Steam
+      /// store links and opens `discord.com/channels` links in Discord.
+      AppLinks = "app-links",
    }
 }
 
