@@ -404,12 +404,33 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
+/// Music apps' own links (Spotify, Apple Music, TIDAL, Deezer), which the OS
+/// opens in the app that handles them. `phoenix_runtime::permissions` keeps
+/// the same list.
+const APP_SCHEMES: [&str; 5] = ["spotify:", "music:", "itms:", "tidal:", "deezer:"];
+
+/// Whether `url` is a music app's link: one of [`APP_SCHEMES`], then a
+/// resource with no spaces or control characters.
+#[must_use]
+pub fn app_link(url: &str) -> bool {
+   APP_SCHEMES.iter().any(|scheme| {
+      url.get(..scheme.len())
+         .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+         && url.len() > scheme.len()
+   }) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Opens `url` in the system's default browser / handler.
 pub fn open_url(url: &str) -> Result<(), Error> {
-   if !url.starts_with("https://") && !url.starts_with("http://") && !url.starts_with("discord://")
+   if !url.starts_with("https://")
+      && !url.starts_with("http://")
+      && !url.starts_with("discord://")
+      && !app_link(url)
    {
       return Err(Error::Platform {
-         message: format!("refusing to open non-web URL: {url}"),
+         message: "refusing to open a link that is not http, https, discord:// or a music \
+                   app's"
+            .to_owned(),
       });
    }
    Os::open(url)
@@ -541,6 +562,21 @@ mod tests {
    fn rejects_unsafe_url_schemes() {
       assert!(open_url("file:///C:/Windows/notepad.exe").is_err());
       assert!(open_url("javascript:alert(1)").is_err());
+   }
+
+   #[test]
+   fn music_app_links_count_only_with_a_resource() {
+      assert!(app_link("spotify:track:4uLU6hMCjMI75M1A2tKUQC"));
+      assert!(app_link("Spotify:album:1"));
+      assert!(app_link("music://music.apple.com/us/album/1"));
+      assert!(app_link("itms://itunes.apple.com/album/1"));
+      assert!(app_link("tidal://track/1"));
+      assert!(app_link("deezer://www.deezer.com/track/1"));
+      assert!(!app_link("spotify:"));
+      assert!(!app_link("spotify:track:1 --help"));
+      assert!(!app_link("spotify:track:1\n"));
+      assert!(!app_link("itms-services://?action=download-manifest"));
+      assert!(!app_link("file:///etc/passwd"));
    }
 
    #[test]

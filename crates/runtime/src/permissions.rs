@@ -254,6 +254,21 @@ fn readings(rest: &str) -> BTreeSet<UrlHost> {
    found
 }
 
+/// Music apps' own links, which open the app that handles them and reach no
+/// host: `phoenix_ui_desktop::APP_SCHEMES`.
+const APP_SCHEMES: [&str; 5] = ["spotify:", "music:", "itms:", "tidal:", "deezer:"];
+
+/// Whether `url` is a music app's link, which [`Permissions::link`] allows
+/// like Discord's own.
+#[must_use]
+pub fn app_link(url: &str) -> bool {
+   APP_SCHEMES.iter().any(|scheme| {
+      url.get(..scheme.len())
+         .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+         && url.len() > scheme.len()
+   }) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// The hosts `url` reaches when it is an `http(s)` URL.
 #[must_use]
 pub fn url_hosts(url: &str) -> Option<BTreeSet<UrlHost>> {
@@ -504,6 +519,7 @@ impl Permissions {
    #[must_use]
    pub fn link(&self, url: &str) -> bool {
       url.starts_with("discord://")
+         || app_link(url)
          || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
    }
 
