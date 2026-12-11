@@ -1756,6 +1756,26 @@ fn attach(name: &str, files: &[Parameter], mut arguments: Vec<Argument>) -> Opti
    Some(arguments)
 }
 
+/// Most files one pick returns, as many as one message takes.
+const MOST_FILES: usize = 10;
+
+/// Files the user picks, each read as a command's file option is; none when
+/// the user cancels, picks more than [`MOST_FILES`], or one can't be read
+/// (said in a toast).
+pub fn pick_files() -> Option<Vec<Attachment>> {
+   let paths = phoenix_ui_desktop::pick_paths(&phoenix_ui_desktop::Pick::ANY)?;
+   if paths.len() > MOST_FILES {
+      phoenix_runtime::toast(&format!("Pick at most {MOST_FILES} files at once"));
+      return None;
+   }
+   paths
+      .iter()
+      .map(|path| read_file(path))
+      .collect::<Result<Vec<_>, _>>()
+      .inspect_err(|why| phoenix_runtime::toast(why))
+      .ok()
+}
+
 fn read_file(path: &std::path::Path) -> Result<Attachment, String> {
    let filename = path
       .file_name()

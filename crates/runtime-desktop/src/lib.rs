@@ -1294,6 +1294,10 @@ impl Platform for Desktop {
       })
    }
 
+   fn pick_files(&self) -> Option<Vec<phoenix_runtime::arguments::Attachment>> {
+      builtins::pick_files()
+   }
+
    fn paste(&self) -> Result<String, UiRefusal> {
       phoenix_ui_desktop::paste().map_err(|err| {
          log::warn!("paste: {err}");

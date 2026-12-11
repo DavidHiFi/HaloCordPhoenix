@@ -516,6 +516,42 @@ impl DesktopHost for Host {
       (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
    }
 
+   fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
+      let patterns = pick.patterns().join(" ");
+      let mut zenity = Command::new("zenity");
+      zenity.args([
+         "--file-selection".to_owned(),
+         "--multiple".to_owned(),
+         "--separator=\n".to_owned(),
+         format!("--title={}", pick.title),
+      ]);
+      if !pick.extensions.is_empty() {
+         zenity.arg(format!("--file-filter={} | {patterns}", pick.label));
+      }
+      zenity.arg("--file-filter=All Files | *");
+      let mut kdialog = Command::new("kdialog");
+      kdialog.args([
+         "--title",
+         pick.title,
+         "--multiple",
+         "--separate-output",
+         "--getopenfilename",
+         ".",
+         &format!("{patterns}|{}", pick.label),
+      ]);
+      // The first dialog that starts decides; a cancel there is final.
+      let output = [zenity, kdialog]
+         .into_iter()
+         .find_map(|mut dialog| dialog.stderr(Stdio::null()).output().ok())?;
+      let paths = String::from_utf8(output.stdout).ok()?;
+      let paths = paths
+         .lines()
+         .filter(|line| !line.is_empty())
+         .map(PathBuf::from)
+         .collect::<Vec<_>>();
+      (output.status.success() && !paths.is_empty()).then_some(paths)
+   }
+
    fn notify(title: &str, body: &str) {
       let mut send = Command::new("notify-send");
       send.args(["--app-name=Sunbird", "--", title, body]);
