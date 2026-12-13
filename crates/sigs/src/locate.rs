@@ -117,6 +117,8 @@ pub mod user_volume;
 #[cfg(desktop_locators)]
 pub mod video;
 #[cfg(desktop_locators)]
+pub mod viewer_wheel;
+#[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
 pub mod titlebar;
@@ -1163,6 +1165,18 @@ pub const LOCATORS: &[Locator] = &[
                "name at {:#x}, id at {:#x}, remove at {:#x}",
                found.name, found.id, found.remove
             ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "viewer wheel",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            hookable(ix, viewer_wheel::viewer_wheel(ix)?)
          } else {
             Ok("Windows x86-64 only".to_owned())
          }

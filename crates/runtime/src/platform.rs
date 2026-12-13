@@ -183,6 +183,9 @@ pub enum Tweak {
    /// A click on the message bar's plus button opens the file picker, and a
    /// right click opens its menu. Windows only.
    UploadButton,
+   /// The mouse wheel zooms the picture in the media viewer, and Ctrl with the
+   /// wheel pans it. Windows only.
+   ViewerWheelZoom,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -237,6 +240,7 @@ impl FromStr for Tweak {
          "original-images" => Self::OriginalImages,
          "advanced-permissions" => Self::AdvancedPermissions,
          "upload-button" => Self::UploadButton,
+         "viewer-wheel-zoom" => Self::ViewerWheelZoom,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {

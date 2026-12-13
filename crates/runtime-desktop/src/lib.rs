@@ -132,6 +132,8 @@ mod channel;
 #[cfg(windows)]
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
+#[cfg(all(windows, x86_desktop))]
+mod viewer_wheel;
 mod views;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 mod window;
@@ -587,6 +589,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("advanced_permissions", || advanced_permissions::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("upload_button", || upload_button::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("viewer_wheel", || viewer_wheel::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("role_click", || role_click::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
@@ -1145,6 +1149,7 @@ impl Platform for Desktop {
             Hold::AdvancedPermissions
          },
          Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
+         Tweak::ViewerWheelZoom if cfg!(all(windows, x86_desktop)) => Hold::ViewerWheelZoom,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1169,7 +1174,8 @@ impl Platform for Desktop {
          | Tweak::AlwaysTrust
          | Tweak::OriginalImages
          | Tweak::AdvancedPermissions
-         | Tweak::UploadButton => {
+         | Tweak::UploadButton
+         | Tweak::ViewerWheelZoom => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
