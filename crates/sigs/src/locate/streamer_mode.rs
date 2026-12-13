@@ -61,6 +61,37 @@ pub struct StreamerMode {
    pub auto: usize,
 }
 
+/// From 2.0.101321 the event's name is only its analytics `name()`, held in
+/// the event's vtable, and the one function that reports the event loads that
+/// vtable: the wrapper the reporters call (through the GOT, which the index
+/// resolves). The vtable is told by its header (a drop function or none, a
+/// small size, a power-of-two alignment) at most four words before the slot.
+fn event_reporter<'ix>(ix: &'ix Index<'_>, name: usize) -> Found<crate::index::Func<'ix>> {
+   let mut sites = Vec::new();
+   for slot in ix.image.pointers_to(name) {
+      for words in 3..=4 {
+         let Some(vtable) = slot.checked_sub(words * 8) else {
+            continue;
+         };
+         let (Some(drop_fn), Some(size), Some(align)) = (
+            ix.image.read_usize(vtable),
+            ix.image.read_usize(vtable + 8),
+            ix.image.read_usize(vtable + 16),
+         ) else {
+            continue;
+         };
+         let header = (drop_fn == 0 || ix.image.is_function(drop_fn))
+            && size <= 0x1000
+            && align.is_power_of_two()
+            && align <= 16;
+         if header {
+            sites.extend(ix.loads_of(vtable..vtable + 1).into_iter().map(|(site, _)| site));
+         }
+      }
+   }
+   ix.funcs(sites).one("the function loading the streamer_mode_toggle event's vtable")
+}
+
 /// `rdi` as a bit of [`Step::writes`] (iced's register number 7).
 const RDI: u32 = 1 << 7;
 
@@ -330,9 +361,12 @@ pub fn streamer_mode(ix: &Index<'_>) -> Found<StreamerMode> {
    let event = ix
       .literal(b"streamer_mode_toggle")
       .one("the streamer_mode_toggle event")?;
-   let wrapper = event
-      .callers()
-      .one("the streamer_mode_toggle event's caller")?;
+   let wrapper = match event.callers().one("the streamer_mode_toggle event's caller") {
+      Ok(wrapper) => wrapper,
+      Err(direct) => {
+         event_reporter(ix, event.start).map_err(|by_vtable| format!("{direct}; {by_vtable}"))?
+      },
+   };
    let reporters = wrapper.callers();
    let starts = reporters.iter().map(|func| func.start).collect::<Vec<_>>();
    // The app-level setter calls the window variant; the variant calls neither.
