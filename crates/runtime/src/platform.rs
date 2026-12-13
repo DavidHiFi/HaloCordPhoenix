@@ -1036,6 +1036,18 @@ pub trait Platform: Sync {
 
    fn remove_global_shortcut(&self, _id: u64) {}
 
+   /// Takes `shortcut`'s release from everywhere for wasm shortcut `id`. A
+   /// release reaches [`crate::wasm_shortcut_released`].
+   fn add_global_shortcut_up(
+      &self,
+      _id: u64,
+      _shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_global_shortcut_up(&self, _id: u64) {}
+
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
@@ -1105,6 +1117,18 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Starts `program` (an absolute `.exe` path) with `arg` as its only
+   /// argument and no console window, returning once it has started.
+   fn launch_program(&self, _program: &str, _arg: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whole seconds since the keyboard or mouse was last used anywhere on
+   /// this machine.
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Shows `channel` in `guild`, or in the DM list without one, at `message`
    /// when given.
    fn navigate(
@@ -1165,7 +1189,8 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Turns left clicks on profile roles on or off. On, each reaches [`crate::wasm_role_press`].
+   /// Turns left clicks on profile roles and the member list's role headings on or off. On, each
+   /// reaches [`crate::wasm_role_press`].
    fn role_presses(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }

@@ -328,7 +328,32 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
    Ok((item, menu))
 }
 
-/// `GifItem`'s fields from its serializer, and its clone from the tile render.
+/// The picker GIF's field offsets from its `GifItem` serializer, as
+/// `(url, src, gif_src, width, height)`.
+///
+/// 2.0.101321 drops that serializer (the name `GifItem` is gone from the
+/// binary), so [`gif_item`] falls back to [`clone_layout`] there.
+fn gif_fields(ix: &Index<'_>) -> Found<(usize, usize, usize, usize, usize)> {
+   let names: [&[u8]; 6] = [b"url", b"src", b"gif_src", b"width", b"height", b"video"];
+   let fields = serde_layout::serializer(ix, b"GifItem", &names)?.steps();
+   let field = |name: &[u8]| serde_layout::offset(ix, &fields, name);
+   let string = serde_layout::field_serializer(ix, &fields, b"url")?;
+   if serde_layout::field_serializer(ix, &fields, b"src")? != string
+      || serde_layout::field_serializer(ix, &fields, b"gif_src")? != string
+      || !serde_layout::serializes_string(ix, string)?
+   {
+      return Err("GifItem's url, src and gif_src are not one String layout".to_owned());
+   }
+   Ok((
+      field(b"url")?,
+      field(b"src")?,
+      field(b"gif_src")?,
+      field(b"width")?,
+      field(b"height")?,
+   ))
+}
+
+/// The picker GIF's fields ([`gif_fields`]) and its clone from the tile render.
 ///
 /// The render hangs the menu on each GIF. It clones the GIF into a local, then
 /// clones that local's url for the menu just before naming it:
@@ -342,24 +367,18 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
 /// From build 100825 the render borrows the GIF as its fourth argument, and
 /// each caller clones it into a local and moves that into the slot it passes.
 pub fn gif_item(ix: &Index<'_>) -> Found<GifItem> {
+   gif_fields(ix).map_or_else(
+      |_| gif_item_clone_layout(ix),
+      |fields| gif_item_serialized(ix, fields),
+   )
+}
+
+/// [`gif_item`] on a build whose `GifItem` serializer names the fields.
+fn gif_item_serialized(
+   ix: &Index<'_>,
+   (url, src, gif_src, width, height): (usize, usize, usize, usize, usize),
+) -> Found<GifItem> {
    let [out, first, _, fourth] = args(ix)?;
-   let names: [&[u8]; 6] = [b"url", b"src", b"gif_src", b"width", b"height", b"video"];
-   let fields = serde_layout::serializer(ix, b"GifItem", &names)?.steps();
-   let field = |name: &[u8]| serde_layout::offset(ix, &fields, name);
-   let (url, src, gif_src, width, height) = (
-      field(b"url")?,
-      field(b"src")?,
-      field(b"gif_src")?,
-      field(b"width")?,
-      field(b"height")?,
-   );
-   let string = serde_layout::field_serializer(ix, &fields, b"url")?;
-   if serde_layout::field_serializer(ix, &fields, b"src")? != string
-      || serde_layout::field_serializer(ix, &fields, b"gif_src")? != string
-      || !serde_layout::serializes_string(ix, string)?
-   {
-      return Err("GifItem's url, src and gif_src are not one String layout".to_owned());
-   }
 
    let (menu_name, render) = loaded_once(ix, RESULT_MENU, "GIF tile render")?;
    let steps = seeded_steps(ix, ix.func(render)?.flat_steps(), &[(fourth, 0)]);
@@ -401,6 +420,158 @@ pub fn gif_item(ix: &Index<'_>) -> Found<GifItem> {
       width,
       height,
    })
+}
+
+/// [`gif_item`] on 2.0.101321, where the serializer is gone but the item
+/// and its clone are unchanged: the render's callers clone the item into a
+/// local and pass it as the render's fourth argument, and that clone's own
+/// shape ([`clone_layout`]) fixes every field offset. Anything else fails
+/// closed as a miss.
+fn gif_item_clone_layout(ix: &Index<'_>) -> Found<GifItem> {
+   let (_, render) = loaded_once(ix, RESULT_MENU, "GIF tile render")?;
+   let clone = caller_clone_wide(ix, render, |callee| {
+      Ok(clone_layout(ix, callee).is_ok())
+   })?;
+   let (url, src, gif_src, width, height) = clone_layout(ix, clone)?;
+   if !copies_size(ix, clone, width, height)? {
+      return Err(format!(
+         "GifItem clone {clone:#x} does not copy width and height"
+      ));
+   }
+   Ok(GifItem {
+      clone,
+      url,
+      src,
+      gif_src,
+      width,
+      height,
+   })
+}
+
+/// The field layout a clone makes of the picker GIF, as
+/// `(url, src, gif_src, width, height)`.
+///
+/// The clone clones five Strings through one helper, from the item at
+/// `0x00, 0x18, 0x30, 0x48, 0x60`, then stores the `u32` width and height
+/// and the `video` byte into the copy. `url`, `src` and `gif_src` are the
+/// second, third and fourth Strings, the order the serializer proves on
+/// builds that still have it; the first and fifth Strings are never
+/// serialized. Any other shape is not this clone.
+fn clone_layout(
+   ix: &Index<'_>,
+   clone: usize,
+) -> Found<(usize, usize, usize, usize, usize)> {
+   let [out, first, _, _] = args(ix)?;
+   let steps = seeded_steps(ix, ix.func(clone)?.flat_steps(), &[(out, 0), (first, 0)]);
+   let regs = regs_of(ix, &steps);
+   let mut helper: Option<(usize, Vec<isize>)> = None;
+   for (at, callee) in calls(&steps) {
+      let off = arg_offset(unspilled(&steps, &regs, at, val(&regs[at], first)))
+         .ok_or("GIF clone layout: a string clone's source is not the item")?;
+      match &mut helper {
+         None => helper = Some((callee, vec![off])),
+         Some((known, offs)) if *known == callee => offs.push(off),
+         Some(_) => {
+            return Err(
+               "GIF clone layout: clone calls more than one string helper".to_owned(),
+            );
+         },
+      }
+   }
+   let (_, mut strings) = helper.ok_or("GIF clone layout: clone makes no string clones")?;
+   strings.sort_unstable();
+   if strings != [0, 0x18, 0x30, 0x48, 0x60] {
+      return Err(format!("GIF clone layout: string fields are {strings:?}"));
+   }
+   let mut words: Vec<isize> = Vec::new();
+   let mut bytes: Vec<isize> = Vec::new();
+   for (step, regs) in steps.iter().zip(&regs) {
+      let Op::Store {
+         base, offset, size, ..
+      } = step.op
+      else {
+         continue;
+      };
+      if arg_offset(val(regs, base)) != Some(0) {
+         continue;
+      }
+      match size {
+         4 => words.push(offset),
+         1 => bytes.push(offset),
+         _ => {},
+      }
+   }
+   words.sort_unstable();
+   words.dedup();
+   bytes.sort_unstable();
+   bytes.dedup();
+   if words != [0x78, 0x7c] || bytes != [0x80] {
+      return Err(format!(
+         "GIF clone layout: word fields {words:?}, byte fields {bytes:?}"
+      ));
+   }
+   Ok((0x18, 0x30, 0x48, 0x78, 0x7c))
+}
+
+/// The clone each caller of the tile render makes of the GIF it lends it,
+/// as in [`borrowed_clone`], but following copies transitively: a caller
+/// may clone into one local and copy that local through others into the
+/// slot it passes as the render's fourth argument.
+fn caller_clone_wide(
+   ix: &Index<'_>,
+   render: usize,
+   is_clone: impl Fn(usize) -> Found<bool>,
+) -> Found<usize> {
+   let [out, _, _, fourth] = args(ix)?;
+   let mut found = Vec::new();
+   for site in ix.call_sites(render) {
+      let Some(caller) = ix.function(site) else {
+         continue;
+      };
+      let steps = caller.flat_steps();
+      let regs = regs_of(ix, &steps);
+      let Some(call) = steps.iter().position(|step| step.at == site) else {
+         continue;
+      };
+      let Some(lent) = slot(unspilled(&steps, &regs, call, val(&regs[call], fourth))) else {
+         continue;
+      };
+      let copied = copies(ix, &steps[..call], &regs[..call]);
+      let mut ranges: Vec<(isize, isize)> = vec![(lent, lent + 1)];
+      loop {
+         let mut grew = false;
+         for copy in &copied {
+            let (Some(dest), Some(src)) = (slot(copy.dest), slot(copy.src)) else {
+               continue;
+            };
+            let len = isize::try_from(copy.len).unwrap_or(isize::MAX);
+            let into = src.saturating_add(len);
+            if ranges.iter().any(|&(a, b)| dest < b && a < dest.saturating_add(len))
+               && !ranges.contains(&(src, into))
+            {
+               ranges.push((src, into));
+               grew = true;
+            }
+         }
+         if !grew {
+            break;
+         }
+      }
+      let span = ranges.iter().map(|&(a, b)| b - a).max().unwrap_or(1);
+      for (at, callee) in calls(&steps[..call]).into_iter().rev() {
+         let Some(out_at) = slot(val(&regs[at], out)) else {
+            continue;
+         };
+         let cand = (out_at, out_at.saturating_add(span));
+         if ranges.iter().any(|&(a, b)| cand.0 < b && a < cand.1) && is_clone(callee)? {
+            found.push(callee);
+            break;
+         }
+      }
+   }
+   found.sort_unstable();
+   found.dedup();
+   only(found, "GIF tile render callers' GifItem clone")
 }
 
 /// `value` at `steps[at]`, following each reload of a spilled word back to

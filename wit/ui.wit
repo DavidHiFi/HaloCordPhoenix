@@ -417,8 +417,9 @@ interface ui {
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
-   /// Sends each left click on a role in someone's profile to `role-handler.on-role-press`. A click
-   /// on the button that takes the role away is left alone. Desktop on Windows only.
+   /// Sends each left click on a role in someone's profile, or on a role's heading in the member
+   /// list, to `role-handler.on-role-press`. A click on the button that takes the role away is left
+   /// alone. Desktop on Windows only.
    hook-role-presses: func(tag: u32) -> result<role-hook, ui-error>;
    /// Rows in the message box's `:` autocomplete, matched by name. Desktop only.
    /// Up to 1024 rows per plugin, with nonempty names of at most 256 bytes and inserts
@@ -490,6 +491,11 @@ interface ui {
    /// focused. It needs Ctrl or Alt, or a key from F13 to F24 alone. `failed` when another
    /// program already holds it. Desktop on Windows only.
    add-global-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
+   /// Sends `shortcut-released` to `tag` when `shortcut` is let go anywhere, for as long as
+   /// this is held: the release half of a hold-to-talk key. The shortcut must be one
+   /// `add-global-shortcut` takes, and its modifiers are the ones held when the key went
+   /// down. Desktop on Windows only.
+   add-global-shortcut-up: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
    /// Asks `ui-handler.double-tapped` on each double tap on a message (double click on Desktop).
    add-double-tap: func(tag: u32) -> result<mounted, ui-error>;
    enum tap-modifier { ctrl, shift }
@@ -517,6 +523,15 @@ interface ui {
    /// icon, when the plugin may load images from its host. Phones show the banner without it.
    notify-picture: func(title: string, body: option<string>, sticky: bool, url: string, shape: picture-shape);
    copy: func(text: string);
+   /// Starts `program`, an absolute path to a `.exe` that exists, with `arg` as its only
+   /// argument and no console window, and returns once it has started. No shell is involved,
+   /// so `arg` reaches the program as one argument however it is spelled. Desktop on Windows
+   /// only.
+   launch-program: func(program: string, arg: string) -> result<_, ui-error>;
+   /// Whole seconds since the keyboard or mouse was last used anywhere on this
+   /// machine, for idle checks like "restart after an hour untouched". `failed`
+   /// where the host cannot tell. Desktop on Windows only for now.
+   seconds-since-input: func() -> result<u64, ui-error>;
    /// Opens `url` through the OS: `https`, `http` (on a host the plugin may reach) and
    /// `discord://`. On desktop also a `https://discord.com/channels/...` link, in Discord itself;
    /// `spotify:`, `music:`, `itms:`, `tidal:` and `deezer:` links; and Steam's
@@ -535,6 +550,11 @@ interface role-handler {
    use types.{snowflake};
 
    on-role-press: async func(tag: u32, role: snowflake);
+}
+
+interface shortcut-handler {
+   /// A global shortcut from `ui.add-global-shortcut-up` was let go.
+   on-shortcut-released: async func(tag: u32);
 }
 
 interface ui-handler {

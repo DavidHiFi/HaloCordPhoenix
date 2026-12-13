@@ -1,9 +1,12 @@
-//! Pictures in place of a collapsed server folder's icons. The detour has
-//! Discord draw the tile with no servers, which also drops the voice badge,
-//! then pushes one image layer. Until a link loads, the layer keeps the image
-//! it drew last, or the first server's icon.
+//! Pictures in place of a collapsed server folder's icons. The grid's detour
+//! has Discord draw the tile with no servers, which also drops the voice
+//! badge. The grid hands back a finished element no layer fits in, so a second
+//! detour pushes the image layer into the mask the grid starts from. Until a
+//! link loads, the layer keeps the image it drew last, or the first server's
+//! icon.
 
 use std::{
+   cell::Cell,
    ffi::c_void,
    panic::{
       self,
@@ -35,7 +38,10 @@ use phoenix_sigs::{
    },
 };
 
-use crate::server_list;
+use crate::{
+   gpui::RawAnyElement,
+   server_list,
+};
 
 /// The tile's mask rounds the picture.
 const TILE: u16 = 48;
@@ -69,7 +75,7 @@ const _: () = assert!(
 
 /// Win64 passes the slide in the stack slot after the badge, so it sits
 /// there. Hooked plainly, since `crate::hook_sret` would take `cx` in `x7`.
-type GridFn<const N: usize> = unsafe extern "C" fn(
+type GridFn = unsafe extern "C" fn(
    *const u8,
    *const u8,
    *const usize,
@@ -79,10 +85,10 @@ type GridFn<const N: usize> = unsafe extern "C" fn(
    usize,
    usize,
    *mut c_void,
-) -> Mask<N>;
+) -> RawAnyElement;
 /// [`GridFn`] where the grid takes the badge's element id as a `&str` before
 /// `cx`.
-type NamedGridFn<const N: usize> = unsafe extern "C" fn(
+type NamedGridFn = unsafe extern "C" fn(
    *const u8,
    *const u8,
    *const usize,
@@ -94,7 +100,10 @@ type NamedGridFn<const N: usize> = unsafe extern "C" fn(
    *const u8,
    usize,
    *mut c_void,
-) -> Mask<N>;
+) -> RawAnyElement;
+/// The 12-byte shape after the id comes by pointer or in two registers, by
+/// ABI, and is only forwarded.
+type MaskFn<const N: usize> = unsafe extern "C" fn(*const u8, usize, usize) -> Mask<N>;
 type LayerFn<const N: usize> = unsafe extern "C" fn(*mut Mask<N>, *mut Layer) -> Mask<N>;
 type SourceFn = unsafe extern "C" fn(*const u8, usize) -> Source;
 type FolderIdFn = unsafe extern "C" fn(*const u8, usize, u64) -> Id;
@@ -105,9 +114,19 @@ static ICONS: RwLock<Vec<(u64, u64, Arc<str>)>> = RwLock::new(Vec::new());
 /// Read before every grid draws.
 static ANY: AtomicBool = AtomicBool::new(false);
 static HOOKED: OnceLock<Hooked> = OnceLock::new();
+/// The trampoline of the hooked [`MaskFn`]. Apart from [`HOOKED`], since masks
+/// outside folders start here too, also when the grid's hook fails.
+static MASK_NEW: OnceLock<usize> = OnceLock::new();
 
-/// `original` and `layer` are a [`GridFn`] (or [`NamedGridFn`] for
-/// [`grid_named`]) and a [`LayerFn`] for the mask size whose detour is hooked.
+thread_local! {
+   /// The picture of the folder whose grid runs on this thread, until the
+   /// grid starts its mask.
+   static PENDING: Cell<Option<(Arc<str>, Layer)>> = const { Cell::new(None) };
+}
+
+/// `original` is a [`GridFn`] for [`grid`] and a [`NamedGridFn`] for
+/// [`grid_named`], and `layer` a [`LayerFn`] for the mask size whose [`mask`]
+/// is hooked.
 struct Hooked {
    original:  usize,
    layer:     usize,
@@ -132,12 +151,14 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   let Some(mask_new) = found.mask_new else {
+      log::warn!("folder icons: the grid builds its mask inline, no folder pictures");
+      return;
+   };
    let size = MASK_SIZES.iter().position(|&size| size == found.mask_size);
-   let detour = match (size, found.takes_name) {
-      (Some(0), false) => grid::<{ MASK_SIZES[0] }> as *const () as usize,
-      (Some(1), false) => grid::<{ MASK_SIZES[1] }> as *const () as usize,
-      (Some(0), true) => grid_named::<{ MASK_SIZES[0] }> as *const () as usize,
-      (Some(1), true) => grid_named::<{ MASK_SIZES[1] }> as *const () as usize,
+   let mask_detour = match size {
+      Some(0) => mask::<{ MASK_SIZES[0] }> as *const () as usize,
+      Some(1) => mask::<{ MASK_SIZES[1] }> as *const () as usize,
       _ => {
          log::warn!(
             "folder icons: no buffer for a {:#x} byte mask",
@@ -145,6 +166,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          );
          return;
       },
+   };
+   let grid_detour = if found.takes_name {
+      grid_named as *const () as usize
+   } else {
+      grid as *const () as usize
    };
    // SAFETY: the locator found these with these signatures on this build,
    // and `check` matched the sizes they return by value.
@@ -154,10 +180,18 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          std::mem::transmute::<usize, FolderIdFn>(found.folder_id),
       )
    };
-   // SAFETY: runs before Discord's threads, and `grid` has the grid's native
-   // ABI.
+   // SAFETY: runs before Discord's threads, and `mask` has the constructor's
+   // native ABI.
+   let Some(new) =
+      (unsafe { crate::hook::<usize>(image, mask_new, mask_detour, "folder icons mask") })
+   else {
+      return;
+   };
+   let _ = MASK_NEW.set(new);
+   // SAFETY: runs before Discord's threads, and the detour has the grid's
+   // native ABI.
    let Some(original) =
-      (unsafe { crate::hook::<usize>(image, found.grid, detour, "folder icons") })
+      (unsafe { crate::hook::<usize>(image, found.grid, grid_detour, "folder icons") })
    else {
       return;
    };
@@ -170,7 +204,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       image: found.layout.image,
       gap: found.layout.fields - SOURCE_BYTES,
    });
-   log::info!("folder icons: hooked the folder grid @ {:#x}", found.grid);
+   log::info!(
+      "folder icons: hooked the folder grid @ {:#x} and its mask @ {mask_new:#x}",
+      found.grid
+   );
 }
 
 /// False when the grid is not hooked.
@@ -254,8 +291,8 @@ fn layer(image: u16, gap: usize, slide: f32) -> Layer {
 }
 
 /// Calls Discord's grid once either way, since nothing located could drop a
-/// second mask.
-unsafe extern "C" fn grid<const N: usize>(
+/// second element.
+unsafe extern "C" fn grid(
    id: *const u8,
    color: *const u8,
    guilds: *const usize,
@@ -265,12 +302,12 @@ unsafe extern "C" fn grid<const N: usize>(
    a5: usize,
    a6: usize,
    cx: *mut c_void,
-) -> Mask<N> {
+) -> RawAnyElement {
    // The jump is written just before `HOOKED` is set, all before Discord
    // runs.
    let hooked = HOOKED.wait();
    // SAFETY: `install` hooked this detour for a grid without the name.
-   let original = unsafe { std::mem::transmute::<usize, GridFn<N>>(hooked.original) };
+   let original = unsafe { std::mem::transmute::<usize, GridFn>(hooked.original) };
    draw(hooked, id, slide, count, |count| {
       // SAFETY: the trampoline runs the grid with Discord's own arguments,
       // the server count aside.
@@ -279,7 +316,7 @@ unsafe extern "C" fn grid<const N: usize>(
 }
 
 /// [`grid`] for grids taking the badge's element id.
-unsafe extern "C" fn grid_named<const N: usize>(
+unsafe extern "C" fn grid_named(
    id: *const u8,
    color: *const u8,
    guilds: *const usize,
@@ -291,10 +328,10 @@ unsafe extern "C" fn grid_named<const N: usize>(
    name: *const u8,
    name_len: usize,
    cx: *mut c_void,
-) -> Mask<N> {
+) -> RawAnyElement {
    let hooked = HOOKED.wait();
    // SAFETY: `install` hooked this detour for a grid taking the name.
-   let original = unsafe { std::mem::transmute::<usize, NamedGridFn<N>>(hooked.original) };
+   let original = unsafe { std::mem::transmute::<usize, NamedGridFn>(hooked.original) };
    draw(hooked, id, slide, count, |count| {
       // SAFETY: as in `grid`.
       unsafe {
@@ -305,20 +342,31 @@ unsafe extern "C" fn grid_named<const N: usize>(
    })
 }
 
-/// Draws the folder through `original` with its servers, or with none and
-/// the picked image pushed on top.
-fn draw<const N: usize>(
+/// Starts a mask as Discord does, with the picture on it when a folder's grid
+/// left one for this thread.
+unsafe extern "C" fn mask<const N: usize>(id: *const u8, a1: usize, a2: usize) -> Mask<N> {
+   // SAFETY: `install` hooked the instantiation for the located mask size,
+   // and set its trampoline before Discord runs.
+   let new = unsafe { std::mem::transmute::<usize, MaskFn<N>>(*MASK_NEW.wait()) };
+   // SAFETY: the trampoline runs the constructor with Discord's own arguments.
+   let started = unsafe { new(id, a1, a2) };
+   match PENDING.try_with(Cell::take) {
+      // Only a grid detour leaves one, which waited for `HOOKED`.
+      Ok(Some((url, layer))) => pushed(HOOKED.wait(), started, &url, layer),
+      _ => started,
+   }
+}
+
+/// Draws the folder through `original` with its servers, or with none and its
+/// picture left for [`mask`].
+fn draw(
    hooked: &Hooked,
    id: *const u8,
    slide: f32,
    count: usize,
-   original: impl Fn(usize) -> Mask<N>,
-) -> Mask<N> {
-   // SAFETY: `install` hooked the instantiation for the located mask size.
-   let push = unsafe { std::mem::transmute::<usize, LayerFn<N>>(hooked.layer) };
-   // An empty tile's mask has no element buffer for the push to write into:
-   // it writes the new element past a null buffer and crashes the client.
-   // So a picture waits until the tile holds a server, whatever plugin set it.
+   original: impl Fn(usize) -> RawAnyElement,
+) -> RawAnyElement {
+   // An empty folder keeps Discord's own tile.
    let picked = if count > 0 && ANY.load(Ordering::Acquire) && !id.is_null() {
       panic::catch_unwind(AssertUnwindSafe(|| hooked.picked(id, slide)))
          .ok()
@@ -326,91 +374,224 @@ fn draw<const N: usize>(
    } else {
       None
    };
-   let Some((url, mut layer)) = picked else {
+   if picked.is_none() {
       return original(count);
-   };
-   let mut mask = original(0);
+   }
+   PENDING.set(picked);
+   let tile = original(0);
+   // A grid that started no mask must not leave its picture to the next mask
+   // of this thread.
+   PENDING.set(None);
+   tile
+}
+
+/// `mask` with the picture at `url` pushed on it as `layer`.
+fn pushed<const N: usize>(
+   hooked: &Hooked,
+   mut mask: Mask<N>,
+   url: &str,
+   mut layer: Layer,
+) -> Mask<N> {
+   // SAFETY: `install` hooked the `mask` for the located mask size.
+   let push = unsafe { std::mem::transmute::<usize, LayerFn<N>>(hooked.layer) };
    // SAFETY: `url` is live UTF-8 for the call, and the source copies it.
    layer.source = unsafe { (hooked.source)(url.as_ptr(), url.len()) };
-   // SAFETY: `mask` is the grid's own, `layer` holds a source and the fields
-   // the push reads at their located offsets, and the push moves both out of
-   // these buffers, which are not touched again.
+   // SAFETY: the constructor filled `mask`, `layer` holds a source and the
+   // fields the push reads at their located offsets, and the push moves both
+   // out of these buffers, which are not touched again.
    unsafe { push(&raw mut mask, &raw mut layer) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
    use std::{
       cell::RefCell,
-      sync::atomic::AtomicUsize,
+      ptr,
    };
 
    use super::*;
 
-   static PUSHES: AtomicUsize = AtomicUsize::new(0);
+   const N: usize = MASK_SIZES[0];
+   const PICTURE: u8 = 0xAB;
 
-   /// Stands in for Discord's layer push: marks the mask and counts calls.
-   unsafe extern "C" fn fake_push(mask: *mut Mask<24>, _layer: *mut Layer) -> Mask<24> {
-      PUSHES.fetch_add(1, Ordering::SeqCst);
-      // SAFETY: `draw` hands over its own mask buffer, live for the call.
-      unsafe {
-         (*mask).0[0] = 0xAB;
-         Mask((*mask).0)
+   thread_local! {
+      /// Masks started and pushed, in order.
+      static EVENTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+      /// How many masks the stand-in grid starts.
+      static STARTS: Cell<usize> = const { Cell::new(1) };
+   }
+
+   unsafe extern "C" fn fake_new(_id: *const u8, a1: usize, a2: usize) -> Mask<N> {
+      EVENTS.with_borrow_mut(|events| events.push("new"));
+      assert_eq!((a1, a2), (11, 12));
+      Mask([0; N])
+   }
+
+   /// Marks the mask where [`fake_grid`] reads whether it has a picture.
+   unsafe extern "C" fn fake_push(mask: *mut Mask<N>, layer: *mut Layer) -> Mask<N> {
+      EVENTS.with_borrow_mut(|events| events.push("push"));
+      // SAFETY: `pushed` hands over its own buffers, live for the call.
+      let (mut out, layer) = unsafe { (Mask((*mask).0), &*layer) };
+      assert_eq!(layer.source.0[0], PICTURE);
+      out.0[0] = PICTURE;
+      out
+   }
+
+   unsafe extern "C" fn fake_source(url: *const u8, len: usize) -> Source {
+      // SAFETY: `pushed` hands over a live `&str`.
+      let url = unsafe { std::slice::from_raw_parts(url, len) };
+      assert!(url.starts_with(b"https://"));
+      Source([PICTURE; SOURCE_BYTES])
+   }
+
+   unsafe extern "C" fn fake_folder_id(_name: *const u8, _len: usize, folder: u64) -> Id {
+      let mut id = Id([0; ID_BYTES]);
+      id.0[0] = 7;
+      id.0[8..16].copy_from_slice(&folder.to_ne_bytes());
+      id
+   }
+
+   /// An element as wide as Discord's, holding the server count and whether
+   /// the mask it was made from has the picture.
+   fn element(count: usize, mask: u8) -> RawAnyElement {
+      let words = [count, usize::from(mask), 0, 0];
+      // SAFETY: both are 32 plain bytes.
+      unsafe { std::mem::transmute::<[usize; 4], RawAnyElement>(words) }
+   }
+
+   /// Starts its mask through the hooked constructor and returns the tile as
+   /// an element, like Discord's grid.
+   unsafe extern "C" fn fake_grid(
+      id: *const u8,
+      _color: *const u8,
+      _guilds: *const usize,
+      count: usize,
+      _badge: *const u8,
+      _slide: f32,
+      a5: usize,
+      a6: usize,
+      _cx: *mut c_void,
+   ) -> RawAnyElement {
+      let mut first = 0;
+      for nth in 0..STARTS.get() {
+         // SAFETY: the stand-in constructor reads no memory.
+         let started = unsafe { mask::<N>(id, a5, a6) };
+         if nth == 0 {
+            first = started.0[0];
+         }
       }
+      element(count, first)
    }
 
-   unsafe extern "C" fn fake_source(_url: *const u8, _len: usize) -> Source {
-      Source([0; SOURCE_BYTES])
+   /// [`GridFn`] with its return slot spelled out, which the x86-64 ABIs take
+   /// as the first argument.
+   type SlotGridFn = unsafe extern "C" fn(
+      *mut usize,
+      *const u8,
+      *const u8,
+      *const usize,
+      usize,
+      *const u8,
+      f32,
+      usize,
+      usize,
+      *mut c_void,
+   ) -> *mut usize;
+
+   /// Draws folder `folder` through the detours into a slot of exactly one
+   /// element, as Discord does, and returns the count and mask byte its tile
+   /// was made from.
+   fn tile(folder: u64, count: usize) -> (usize, usize) {
+      const CANARY: usize = 0x5A5A_5A5A_5A5A_5A5A;
+      const WORDS: usize = phoenix_sigs::layout::ANY_ELEMENT / 8;
+      let _ = MASK_NEW.set(fake_new as *const () as usize);
+      let _ = HOOKED.set(Hooked {
+         original:  fake_grid as *const () as usize,
+         layer:     fake_push as *const () as usize,
+         source:    fake_source,
+         folder_id: fake_folder_id,
+         id:        IdLayout {
+            tag_at: 0,
+            tag:    7,
+            key_at: 8,
+         },
+         image:     1,
+         gap:       0,
+      });
+      // SAFETY: the stand-in reads no memory.
+      let id = unsafe { fake_folder_id(ptr::null(), 0, folder) };
+      // Past the element there is room for a whole mask, so a detour writing
+      // one fails the assertion rather than the test's own stack.
+      let mut slot = [CANARY; WORDS + N / 8];
+      // SAFETY: an x86-64 detour takes its return slot first.
+      let draw = unsafe { std::mem::transmute::<GridFn, SlotGridFn>(grid) };
+      // SAFETY: the slot has room for the element, and the stand-ins read
+      // only the id.
+      unsafe {
+         draw(
+            slot.as_mut_ptr(),
+            id.0.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            count,
+            ptr::null(),
+            0.0,
+            11,
+            12,
+            ptr::null_mut(),
+         )
+      };
+      assert!(
+         slot[WORDS..].iter().all(|&word| word == CANARY),
+         "wrote past the element's slot"
+      );
+      (slot[0], slot[1])
    }
 
-   unsafe extern "C" fn fake_folder_id(_name: *const u8, _len: usize, _folder: u64) -> Id {
-      Id([0; ID_BYTES])
+   fn picture(folder: u64) {
+      ICONS
+         .write()
+         .unwrap_or_else(PoisonError::into_inner)
+         .push((folder, folder, "https://example.com/x.png".into()));
+      ANY.store(true, Ordering::Release);
    }
 
    #[test]
-   fn empty_tile_gets_no_push() {
-      const KEY: u64 = 4242;
-      let mut id = [0_u8; 16];
-      id[0] = 7;
-      id[1..9].copy_from_slice(&KEY.to_ne_bytes());
-      {
-         let mut icons = ICONS.write().unwrap_or_else(PoisonError::into_inner);
-         icons.push((1, KEY, "https://example.com/x.png".into()));
-      }
-      let was_any = ANY.swap(true, Ordering::AcqRel);
-      let layer_fn: LayerFn<24> = fake_push;
-      let hooked = Hooked {
-         original: 0,
-         layer: layer_fn as *const () as usize,
-         source: fake_source,
-         folder_id: fake_folder_id,
-         id: IdLayout { tag_at: 0, tag: 7, key_at: 1 },
-         image: 5,
-         gap: 0,
-      };
-      let calls = RefCell::new(Vec::new());
-      let drawn = |count: usize| {
-         draw(&hooked, id.as_ptr(), 0.0, count, |n| {
-            calls.borrow_mut().push(n);
-            Mask([0; 24])
-         })
-      };
-      let empty = drawn(0);
-      let pushed = PUSHES.load(Ordering::SeqCst);
-      let full = drawn(3);
-      let pushed_after = PUSHES.load(Ordering::SeqCst);
-      let counts = calls.into_inner();
-      {
-         let mut icons = ICONS.write().unwrap_or_else(PoisonError::into_inner);
-         icons.retain(|&(held, ..)| held != 1);
-         ANY.store(was_any, Ordering::Release);
-      }
-      // No push into an empty tile's mask, and a tile with servers is drawn
-      // empty first so the picture replaces its icons.
-      assert_eq!(empty.0[0], 0);
-      assert_eq!(pushed, 0);
-      assert_eq!(full.0[0], 0xAB);
-      assert_eq!(pushed_after, 1);
-      assert_eq!(counts, vec![0, 0]);
+   fn a_picture_goes_on_the_mask_the_grid_starts() {
+      picture(1);
+      assert_eq!(tile(1, 3), (0, usize::from(PICTURE)));
+      assert_eq!(EVENTS.take(), ["new", "push"]);
+   }
+
+   #[test]
+   fn other_folders_keep_their_servers() {
+      picture(2);
+      assert_eq!(tile(3, 3), (3, 0));
+      assert_eq!(EVENTS.take(), ["new"]);
+   }
+
+   #[test]
+   fn an_empty_folder_gets_no_picture() {
+      picture(4);
+      assert_eq!(tile(4, 0), (0, 0));
+      assert_eq!(EVENTS.take(), ["new"]);
+   }
+
+   #[test]
+   fn only_the_first_mask_of_a_grid_gets_the_picture() {
+      picture(5);
+      STARTS.set(2);
+      assert_eq!(tile(5, 3), (0, usize::from(PICTURE)));
+      assert_eq!(EVENTS.take(), ["new", "push", "new"]);
+   }
+
+   #[test]
+   fn a_grid_that_starts_no_mask_leaves_no_picture_behind() {
+      picture(6);
+      STARTS.set(0);
+      assert_eq!(tile(6, 3), (0, 0));
+      STARTS.set(1);
+      assert_eq!(tile(7, 3), (3, 0));
+      assert_eq!(EVENTS.take(), ["new"]);
    }
 }

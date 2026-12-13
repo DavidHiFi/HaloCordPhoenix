@@ -458,6 +458,13 @@ pub fn event(name: &str) -> Option<EventId> {
    GATEWAY.get()?.registry.id(name)
 }
 
+/// Every event in the live registry, in [`GatewayRegistry::iter`] order.
+pub fn events() -> Vec<EventId> {
+   GATEWAY.get().map_or_else(Vec::new, |gateway| {
+      gateway.registry.iter().map(|(id, _)| id).collect()
+   })
+}
+
 /// The host's original handler address for gateway event `name`.
 pub fn original_handler(name: &str) -> Option<usize> {
    let gateway = GATEWAY.get()?;

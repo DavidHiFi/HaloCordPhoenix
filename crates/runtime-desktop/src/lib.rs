@@ -1029,6 +1029,14 @@ impl Platform for Desktop {
       Os::release_global_key(id);
    }
 
+   fn add_global_shortcut_up(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      Os::hold_global_key_up(id, &shortcut)
+   }
+
+   fn remove_global_shortcut_up(&self, id: u64) {
+      Os::release_global_key_up(id);
+   }
+
    fn user_panels(&self) -> Result<(), UiRefusal> {
       if user_panel::hooked() {
          Ok(())
@@ -1426,6 +1434,14 @@ impl Platform for Desktop {
          log::warn!("open a {scheme} link: {err}");
          UiRefusal::Failed
       })
+   }
+
+   fn launch_program(&self, program: &str, arg: &str) -> Result<(), UiRefusal> {
+      Os::launch_program(program, arg)
+   }
+
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
+      Os::seconds_since_input()
    }
 
    fn navigate(

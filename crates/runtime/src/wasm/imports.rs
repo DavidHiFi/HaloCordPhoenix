@@ -599,18 +599,51 @@ struct Hook {
 static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 
 pub struct Subscription {
-   id:    u64,
-   event: EventId,
+   id: u64,
 }
 
 impl Drop for Subscription {
    fn drop(&mut self) {
-      let mut hooks = lock(&HOOKS);
-      hooks.retain(|hook| hook.id != self.id);
-      if !hooks.iter().any(|hook| hook.event == self.event) {
-         crate::gateway::uninstall(self.event, Owner::Wasm);
+      remove_subscription(self.id);
+   }
+}
+
+/// Takes every hook registered under `id` out, and stops routing each event
+/// no other registration still hooks.
+fn remove_subscription(id: u64) {
+   let mut hooks = lock(&HOOKS);
+   let mut events: Vec<EventId> = Vec::new();
+   hooks.retain(|hook| {
+      if hook.id == id {
+         if !events.contains(&hook.event) {
+            events.push(hook.event);
+         }
+         false
+      } else {
+         true
+      }
+   });
+   for event in events {
+      if !hooks.iter().any(|hook| hook.event == event) {
+         crate::gateway::uninstall(event, Owner::Wasm);
       }
    }
+}
+
+/// The events a subscribe names: `*` every event in the live registry on the
+/// subscribe side only, the one `one` otherwise. `all` is the live registry in
+/// [`crate::gateway::events`] order, and an empty one refuses `*`.
+fn expand(
+   name: &str,
+   rewrite: bool,
+   one: Option<EventId>,
+   all: &[EventId],
+) -> Result<Vec<EventId>, gateway::GatewayError> {
+   if name == "*" && !rewrite && !all.is_empty() {
+      return Ok(all.to_vec());
+   }
+   one.map(|event| vec![event])
+      .ok_or(gateway::GatewayError::NotInThisBuild)
 }
 
 impl Guest {
@@ -621,21 +654,27 @@ impl Guest {
       filter: gateway::Filter,
       rewrite: bool,
    ) -> Result<Resource<Subscription>, gateway::GatewayError> {
-      let event = crate::gateway::event(name).ok_or(gateway::GatewayError::NotInThisBuild)?;
+      let all = crate::gateway::events();
+      let events = expand(name, rewrite, crate::gateway::event(name), &all)?;
       let id = next_id();
-      lock(&HOOKS).push(Hook {
+      lock(&HOOKS).extend(events.iter().map(|&event| Hook {
          id,
          session: self.session.clone(),
          tag,
          event,
          filter,
          rewrite,
-      });
-      crate::gateway::install(event, Owner::Wasm);
-      self
-         .table
-         .push(Subscription { id, event })
-         .map_err(|_| gateway::GatewayError::NotInThisBuild)
+      }));
+      for &event in &events {
+         crate::gateway::install(event, Owner::Wasm);
+      }
+      self.table.push(Subscription { id }).map_or_else(
+         |_| {
+            remove_subscription(id);
+            Err(gateway::GatewayError::NotInThisBuild)
+         },
+         Ok,
+      )
    }
 }
 
@@ -2404,6 +2443,7 @@ pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    GlobalShortcut(u64),
+   GlobalShortcutUp(u64),
    DoubleTap(u64),
    Page(u64),
    FolderIcon(u64),
@@ -2434,6 +2474,12 @@ impl Drop for Mounted {
             lock(&MOUNTS).remove(&id);
             if let Some(platform) = crate::platform() {
                platform.remove_global_shortcut(id);
+            }
+         },
+         Self::GlobalShortcutUp(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.remove_global_shortcut_up(id);
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
@@ -3183,6 +3229,37 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::Failed)
    }
 
+   fn add_global_shortcut_up(
+      &mut self,
+      tag: u32,
+      shortcut: ui::Shortcut,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if !self.shortcut_handler {
+         return Err(ui::UiError::Refused);
+      }
+      if !global_shortcut_ok(&shortcut) {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      platform
+         .add_global_shortcut_up(id, ShortcutSpec {
+            key: shortcut.key.into(),
+            ctrl: shortcut.ctrl,
+            shift: shortcut.shift,
+            alt: shortcut.alt,
+         })
+         .map_err(refusal)?;
+      lock(&MOUNTS).insert(id, Mount {
+         session: self.session.clone(),
+         tag,
+      });
+      self
+         .table
+         .push(Mounted::GlobalShortcutUp(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
    fn add_double_tap(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
       self.add_double_tap_with_modifier(tag, None)
    }
@@ -3493,6 +3570,28 @@ impl ui::Host for Guest {
          .open_url(&url)
          .map_err(refusal)
    }
+
+   fn launch_program(&mut self, program: String, arg: String) -> Result<(), ui::UiError> {
+      if program.is_empty()
+         || program.len() > 1024
+         || arg.len() > 8192
+         || program.chars().any(char::is_control)
+         || arg.chars().any(char::is_control)
+      {
+         return Err(ui::UiError::Invalid);
+      }
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .launch_program(&program, &arg)
+         .map_err(refusal)
+   }
+
+   fn seconds_since_input(&mut self) -> Result<u64, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .seconds_since_input()
+         .map_err(refusal)
+   }
 }
 
 pub(crate) fn place_here() -> Place {
@@ -3506,6 +3605,24 @@ pub(crate) fn place_here() -> Place {
 /// Sends a press to the plugin that mounted the button with platform id `id`.
 pub fn pressed(id: u64) {
    send_mounted(id, None, UiEvent::Press);
+}
+
+/// Sends a shortcut release to the plugin that took it up with platform id `id`.
+pub fn released(id: u64) {
+   let Some((session, tag)) = lock(&MOUNTS)
+      .get(&id)
+      .and_then(|mount| Some((mount.session.upgrade()?, mount.tag)))
+   else {
+      return;
+   };
+   session.run(Box::new(move |accessor, exports| {
+      Box::pin(async move {
+         match exports.shortcut.as_ref() {
+            Some(handler) => handler.call_on_shortcut_released(accessor, tag).await,
+            None => Ok(()),
+         }
+      })
+   }));
 }
 
 /// A press on the dropdown row of button `id` sending `toggled` to `tag`.
@@ -3551,10 +3668,42 @@ mod tests {
       Weak,
       button_ids,
       drawn_of,
+      expand,
       remember,
       thread_send,
       written,
    };
+
+   #[test]
+   fn star_subscribes_to_every_registry_event_but_intercept_refuses_it() {
+      use phoenix_sigs::registry::{
+         GatewayEntry,
+         GatewayRegistry,
+      };
+
+      let registry = GatewayRegistry::from_entries(vec![
+         GatewayEntry {
+            name:    "MESSAGE_CREATE".to_owned(),
+            slots:   vec![],
+            handler: 0,
+         },
+         GatewayEntry {
+            name:    "TYPING_START".to_owned(),
+            slots:   vec![],
+            handler: 0,
+         },
+      ]);
+      let all: Vec<_> = registry.iter().map(|(id, _)| id).collect();
+      let create = registry.id("MESSAGE_CREATE").unwrap();
+      assert_eq!(expand("*", false, None, &all).unwrap(), all);
+      assert_eq!(
+         expand("MESSAGE_CREATE", false, Some(create), &all).unwrap(),
+         vec![create]
+      );
+      assert!(expand("*", true, None, &all).is_err());
+      assert!(expand("*", false, None, &[]).is_err());
+      assert!(expand("NOPE", false, None, &all).is_err());
+   }
 
    #[test]
    fn drawn_messages_give_their_place_and_text() {
