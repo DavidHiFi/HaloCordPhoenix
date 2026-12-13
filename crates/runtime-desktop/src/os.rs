@@ -114,6 +114,15 @@ pub trait DesktopOs {
 
    /// Gives global shortcut release `id` back.
    fn release_global_key_up(_id: u64) {}
+
+   /// Starts `program` with `arg` as its only argument and no console
+   /// window, where the OS can.
+   fn launch_program(
+      _program: &str,
+      _arg: &str,
+   ) -> Result<(), phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
 }
 
 #[cfg(target_os = "linux")] pub use linux::Linux as Os;
@@ -450,6 +459,13 @@ mod windows {
 
       fn release_global_key_up(id: u64) {
          hotkeys::release_up(id);
+      }
+
+      fn launch_program(
+         program: &str,
+         arg: &str,
+      ) -> Result<(), phoenix_runtime::UiRefusal> {
+         launch::launch(program, arg)
       }
 
       fn save_path(name: &str) -> Result<Option<std::path::PathBuf>, phoenix_runtime::UiRefusal> {
@@ -1134,6 +1150,95 @@ mod windows {
             state.down(MOD_CONTROL, 0x4D);
             assert_eq!(state.up(0x4D), Vec::<u64>::new());
             assert!(state.want.iter().any(|(_, _, id)| *id == 11));
+         }
+      }
+   }
+
+   /// `ui.launch-program`: start one user-named program with one argument,
+   /// windowless, and return once it has started. No shell is involved, so
+   /// the argument reaches the program as one argument however it is spelled.
+   mod launch {
+      use std::{
+         path::{
+            Path,
+            PathBuf,
+         },
+         process::{
+            Command,
+            Stdio,
+         },
+      };
+
+      use phoenix_runtime::UiRefusal;
+
+      /// `CREATE_NO_WINDOW`: the started program gets no console of its own.
+      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+      /// The program `launch` will start: an absolute path to a `.exe`.
+      fn check(program: &str) -> Result<PathBuf, UiRefusal> {
+         let path = Path::new(program);
+         let exe = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+         if !path.is_absolute() || !exe {
+            return Err(UiRefusal::Failed);
+         }
+         Ok(path.to_path_buf())
+      }
+
+      pub fn launch(program: &str, arg: &str) -> Result<(), UiRefusal> {
+         use std::os::windows::process::CommandExt;
+
+         let program = check(program)?;
+         if !program.is_file() {
+            return Err(UiRefusal::Failed);
+         }
+         Command::new(&program)
+            .arg(arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| UiRefusal::Failed)
+      }
+
+      #[cfg(test)]
+      mod tests {
+         use super::{
+            UiRefusal,
+            check,
+            launch,
+         };
+
+         #[test]
+         fn absolute_exe_paths_pass() {
+            assert!(check(r"C:\Program Files\mpv\mpv.exe").is_ok());
+            assert!(check(r"C:\mpv\MPV.EXE").is_ok());
+         }
+
+         #[test]
+         fn anything_else_is_refused() {
+            for program in [
+               "",
+               "mpv.exe",
+               r".\mpv.exe",
+               r"mpv\mpv.exe",
+               r"C:\mpv\mpv.com",
+               r"C:\mpv\mpv",
+               r"C:\mpv\mpv.exe ",
+            ] {
+               assert!(matches!(check(program), Err(UiRefusal::Failed)), "{program:?}");
+            }
+         }
+
+         #[test]
+         fn a_missing_program_fails_without_starting_anything() {
+            assert!(matches!(
+               launch(r"C:\sunbird-no-such-folder\nope.exe", "x"),
+               Err(UiRefusal::Failed)
+            ));
          }
       }
    }

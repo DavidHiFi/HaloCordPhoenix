@@ -1117,6 +1117,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Starts `program` (an absolute `.exe` path) with `arg` as its only
+   /// argument and no console window, returning once it has started.
+   fn launch_program(&self, _program: &str, _arg: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Shows `channel` in `guild`, or in the DM list without one, at `message`
    /// when given.
    fn navigate(

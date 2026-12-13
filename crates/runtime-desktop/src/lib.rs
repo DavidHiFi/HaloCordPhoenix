@@ -1436,6 +1436,10 @@ impl Platform for Desktop {
       })
    }
 
+   fn launch_program(&self, program: &str, arg: &str) -> Result<(), UiRefusal> {
+      Os::launch_program(program, arg)
+   }
+
    fn navigate(
       &self,
       guild: Option<u64>,

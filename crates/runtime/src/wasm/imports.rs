@@ -3531,6 +3531,21 @@ impl ui::Host for Guest {
          .open_url(&url)
          .map_err(refusal)
    }
+
+   fn launch_program(&mut self, program: String, arg: String) -> Result<(), ui::UiError> {
+      if program.is_empty()
+         || program.len() > 1024
+         || arg.len() > 8192
+         || program.chars().any(char::is_control)
+         || arg.chars().any(char::is_control)
+      {
+         return Err(ui::UiError::Invalid);
+      }
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .launch_program(&program, &arg)
+         .map_err(refusal)
+   }
 }
 
 pub(crate) fn place_here() -> Place {

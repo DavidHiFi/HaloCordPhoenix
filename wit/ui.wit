@@ -522,6 +522,11 @@ interface ui {
    /// icon, when the plugin may load images from its host. Phones show the banner without it.
    notify-picture: func(title: string, body: option<string>, sticky: bool, url: string, shape: picture-shape);
    copy: func(text: string);
+   /// Starts `program`, an absolute path to a `.exe` that exists, with `arg` as its only
+   /// argument and no console window, and returns once it has started. No shell is involved,
+   /// so `arg` reaches the program as one argument however it is spelled. Desktop on Windows
+   /// only.
+   launch-program: func(program: string, arg: string) -> result<_, ui-error>;
    /// Opens `url` through the OS: `https`, `http` (on a host the plugin may reach) and
    /// `discord://`. On desktop also a `https://discord.com/channels/...` link, in Discord itself;
    /// `spotify:`, `music:`, `itms:`, `tidal:` and `deezer:` links; and Steam's
