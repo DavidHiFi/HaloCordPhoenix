@@ -95,3 +95,10 @@ pub fn online_friends() -> Option<u32> {
       u32::try_from(statuses.values().filter(|&&online| online).count()).unwrap_or(u32::MAX)
    })
 }
+
+/// Whether friend `id` is online, idle or busy; `None` before
+/// `READY_SUPPLEMENTAL` or for someone it did not list.
+#[must_use]
+pub fn friend_online(id: u64) -> Option<bool> {
+   friends().as_ref()?.get(&id).copied()
+}

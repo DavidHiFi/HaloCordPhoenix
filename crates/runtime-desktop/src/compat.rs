@@ -12,6 +12,23 @@
 //!   settings (any keys); without them these fail and say so.
 //! - `set_app_visible` has nothing left to do where the hidden-video patch
 //!   keeps video running.
+//! - `join_voice` and `join_call` run Discord's own join on its UI thread
+//!   ([`crate::voice_join::join`]).
+//! - `get_local_presence` is the presence the account last sent
+//!   ([`phoenix_runtime::own_presence`]); `publish_presence` shows the
+//!   application activity in it once through Discord's local RPC socket and
+//!   takes it down again, which has Discord send the presence twice.
+//! - Local volume and mute, the language and the game activity switch are
+//!   Discord's synced settings ([`settings`]); the Studio input profile is
+//!   Sunbird's voice filter switches.
+//! - The server list, unread channels, server mutes, friends and server
+//!   emoji come from the cache ([`cache`]); `ack_guilds` is the server
+//!   menu's own Mark As Read.
+//! - `open_dm` and `auth_sessions_view` go to Discord's API ([`rest`]).
+
+mod cache;
+mod rest;
+mod settings;
 
 use std::{
    process::{
@@ -60,7 +77,33 @@ const ANSWERED: &[&str] = &[
    "select_home",
    "set_main_window_visible",
    "set_app_visible",
+   "join_voice",
+   "join_call",
+   "get_local_presence",
+   "publish_presence",
+   "local_volume",
+   "set_local_volume",
+   "local_mute",
+   "set_local_mute",
+   "voice_input_profile",
+   "set_voice_input_profile",
+   "open_dm",
+   "auth_sessions_view",
+   "guild_emojis",
+   "list_guilds",
+   "list_unread_channels",
+   "ack_guilds",
+   "guild_mute_settings",
+   "get_locale",
+   "get_settings",
+   "set_setting",
+   "list_relationships",
 ];
+
+/// How long a join may take to show in the account's voice state.
+const JOINED: Duration = Duration::from_secs(5);
+/// How long an activity `publish_presence` shows stays up.
+const SHOWN: Duration = Duration::from_millis(1500);
 
 /// How long Discord's single-instance hand-off may take.
 const HANDED_OFF: Duration = Duration::from_secs(5);
@@ -126,9 +169,182 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
          voice_self::state_of(Some(acting)).reply()
       },
       "set_app_visible" if crate::hidden_video_on() => serde_json::Value::Null,
-      _ => return Err(failed("not in this Discord build (it has no command layer)")),
+      "join_voice" | "join_call" => {
+         let channel = snowflake(&args, "channel_id").ok_or_else(|| failed("needs channel_id"))?;
+         let acting = front().ok_or_else(|| failed("no account in front"))?;
+         if user.is_some_and(|user| user != acting) {
+            return Err(failed("only the account in front can join a call"));
+         }
+         join(acting, &channel).map_err(|err| failed(&err))?
+      },
+      "get_local_presence" => {
+         let acting = user.or_else(front).ok_or_else(|| failed("no account in front"))?;
+         phoenix_runtime::own_presence::of(acting)
+            .ok_or_else(|| failed("no presence seen yet"))?
+            .reply()
+      },
+      "publish_presence" => {
+         let acting = user.or_else(front).ok_or_else(|| failed("no account in front"))?;
+         publish(acting).map_err(|err| failed(&err))?
+      },
+      _ => {
+         return answer(account, user, name, &args)
+            .map_err(|err| failed(&err))
+            .map(|value| reply(&value));
+      },
    };
-   Ok(serde_json::json!({ "ok": value }).to_string())
+   Ok(reply(&value))
+}
+
+fn reply(value: &serde_json::Value) -> String {
+   serde_json::json!({ "ok": value }).to_string()
+}
+
+/// The commands answered from the cache, Discord's synced settings,
+/// Sunbird's switches and Discord's API, as `account` (the signed-in one asked
+/// for, or the one in front).
+fn answer(
+   account: Option<&str>,
+   user: Option<u64>,
+   name: &str,
+   args: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+   let acting = || user.or_else(front).ok_or_else(|| "no account in front".to_owned());
+   let id = |key: &str| {
+      snowflake(args, key)
+         .and_then(|id| id.parse::<u64>().ok())
+         .ok_or_else(|| format!("needs {key}"))
+   };
+   match name {
+      "local_volume" => settings::local_volume(acting()?, id("user_id")?, args),
+      "local_mute" => settings::local_mute(acting()?, id("user_id")?, args),
+      "set_local_volume" => {
+         let volume = settings::volume_of(args)?;
+         settings::set_local(account, acting()?, id("user_id")?, args, |audio| {
+            audio.volume = volume;
+            Ok(())
+         })
+      },
+      "set_local_mute" => {
+         let muted = settings::muted_of(args)?;
+         settings::set_local(account, acting()?, id("user_id")?, args, |audio| {
+            audio.muted = muted;
+            Ok(())
+         })
+      },
+      "voice_input_profile" => Ok(settings::voice_input_profile()),
+      "set_voice_input_profile" => settings::set_voice_input_profile(args),
+      "get_locale" => settings::get_locale(acting()?),
+      "get_settings" => settings::get_settings(acting()?),
+      "set_setting" => settings::set_setting(account, args),
+      "open_dm" => {
+         let person = id("user_id")?;
+         if user.is_some_and(|user| Some(user) != front()) {
+            return Err("only the account in front can open a DM in its window".to_owned());
+         }
+         let channel = rest::open_dm(account, person)?;
+         let link = format!("discord://-/channels/@me/{channel}");
+         let wait = phoenix_runtime::discord::command_wait().map_or(HANDED_OFF, |wait| wait.min(HANDED_OFF));
+         hand_off(Some(&link), Instant::now() + wait)?;
+         Ok(serde_json::json!({ "channel_id": channel }))
+      },
+      "auth_sessions_view" => rest::auth_sessions(account),
+      "guild_emojis" => cache::guild_emojis(acting()?, id("guild_id")?),
+      "list_guilds" => cache::list_guilds(acting()?),
+      "list_unread_channels" => cache::list_unread_channels(acting()?),
+      "guild_mute_settings" => cache::guild_mute_settings(acting()?, id("guild_id")?),
+      "list_relationships" => {
+         cache::list_relationships(acting()?, args.get("filter").and_then(serde_json::Value::as_str))
+      },
+      "ack_guilds" => {
+         if user.is_some_and(|user| Some(user) != front()) {
+            return Err("only the account in front can mark servers read".to_owned());
+         }
+         let guilds = args
+            .get("guild_ids")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("needs guild_ids")?
+            .iter()
+            .map(|guild| {
+               match guild {
+                  serde_json::Value::String(id) => id.parse::<u64>().ok(),
+                  serde_json::Value::Number(id) => id.as_u64(),
+                  _ => None,
+               }
+            })
+            .collect::<Option<Vec<u64>>>()
+            .ok_or("guild_ids holds ids only")?;
+         mark_read(&guilds)?;
+         Ok(serde_json::Value::Null)
+      },
+      _ => Err("not in this Discord build (it has no command layer)".to_owned()),
+   }
+}
+
+#[cfg(any(x86_desktop, target_os = "macos"))]
+fn mark_read(guilds: &[u64]) -> Result<(), String> {
+   if guilds.is_empty() {
+      return Ok(());
+   }
+   crate::read_state::mark_read(guilds).map_err(|err| err.to_string())
+}
+
+#[cfg(not(any(x86_desktop, target_os = "macos")))]
+fn mark_read(_guilds: &[u64]) -> Result<(), String> {
+   Err("not in this Discord build (it has no command layer)".to_owned())
+}
+
+/// Joins voice channel `channel` as `acting`, the account in front, and
+/// waits for the account's own voice state to show it; that state.
+#[cfg(all(target_os = "linux", x86_desktop))]
+fn join(acting: u64, channel: &str) -> Result<serde_json::Value, String> {
+   let id = channel.parse::<u64>().map_err(|_| "bad channel_id")?;
+   let wait = phoenix_runtime::discord::command_wait().map_or(JOINED, |wait| wait.min(JOINED));
+   let deadline = Instant::now() + wait;
+   if crate::voice_join::join(id, wait)? == crate::voice_join::Joined::Started {
+      let mut state = voice_self::state_of(Some(acting));
+      while state.channel_id.as_deref() != Some(channel) {
+         let Some(now) = voice_self::wait_user_change(acting, &state, deadline) else {
+            log::info!("compat: joining, the account's voice state does not show it yet");
+            break;
+         };
+         state = now;
+      }
+   }
+   Ok(voice_self::state_of(Some(acting)).reply())
+}
+
+#[cfg(not(all(target_os = "linux", x86_desktop)))]
+fn join(_acting: u64, _channel: &str) -> Result<serde_json::Value, String> {
+   Err("not in this Discord build (it has no command layer)".to_owned())
+}
+
+/// Shows `acting`'s last sent application activity once through Discord's
+/// local RPC socket, as that application, and takes it down again: Discord
+/// sends the account's presence for each change, and plugins that add to
+/// the presence as it goes out add to both.
+fn publish(acting: u64) -> Result<serde_json::Value, String> {
+   let (application, activity) = phoenix_runtime::own_presence::application_activity(acting)
+      .ok_or("no application activity in the presence sent last, so nothing to show again")?;
+   let shown = rpc_activity(&activity);
+   let holding = phoenix_runtime::activity::show("sunbird-compat", application, &shown.to_string())?;
+   std::thread::sleep(SHOWN);
+   drop(holding);
+   Ok(serde_json::Value::Null)
+}
+
+/// The fields of a gateway activity an RPC `SET_ACTIVITY` takes.
+fn rpc_activity(activity: &serde_json::Value) -> serde_json::Value {
+   let mut shown = serde_json::Map::new();
+   for key in ["details", "state", "timestamps", "assets", "party"] {
+      if let Some(value) = activity.get(key).filter(|value| !value.is_null()) {
+         shown.insert(key.to_owned(), value.clone());
+      }
+   }
+   if shown.is_empty() {
+      shown.insert("details".to_owned(), activity.get("name").cloned().unwrap_or_default());
+   }
+   serde_json::Value::Object(shown)
 }
 
 /// Whether commands are safe to run here: every command runs through this

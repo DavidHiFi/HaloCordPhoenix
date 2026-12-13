@@ -1,0 +1,218 @@
+//! Commands answered from Discord's own synced settings
+//! ([`phoenix_runtime::user_settings`]) and from Sunbird's voice filter
+//! switches: someone's local volume and mute, the language, the game
+//! activity switch and the Studio input profile.
+//!
+//! Local volume and mute are saved in the account's settings, which is where
+//! Discord's own slider and Mute item save them: a change is the partial
+//! settings Discord's pages send, and Discord sends the merged settings back
+//! to every session of the account, this client's included, which applies
+//! them. Reads come from the cached copy, so a change reads back once that
+//! copy is updated.
+
+use std::time::{
+   Duration,
+   Instant,
+   SystemTime,
+   UNIX_EPOCH,
+};
+
+use phoenix_runtime::user_settings::{
+   self,
+   Audio,
+   Context,
+};
+use serde_json::{
+   Value,
+   json,
+};
+
+/// How long a change may take to read back from the cache.
+const SAVED: Duration = Duration::from_secs(4);
+
+fn preloaded(user: u64) -> Result<Vec<u8>, String> {
+   let found = super::cache::rows(user, user_settings::QUERY, &[])?;
+   match found.rows.first().and_then(|row| row.first()) {
+      Some(phoenix_runtime::store::Cell::Blob(proto)) => Ok(proto.clone()),
+      _ => Err("no saved settings in the cache yet".to_owned()),
+   }
+}
+
+/// Which map `args` names: `context: "stream"`, `is_stream` or `stream`
+/// true for a Go Live stream's sound, else the voice.
+fn context(args: &Value) -> Context {
+   let flag = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
+   if args.get("context").and_then(Value::as_str) == Some("stream") || flag("is_stream") || flag("stream") {
+      Context::Stream
+   } else {
+      Context::Voice
+   }
+}
+
+fn saved_audio(user: u64, context: Context, person: u64) -> Result<Audio, String> {
+   user_settings::audio(&preloaded(user)?, context, person)
+      .ok_or_else(|| "the saved settings don't read".to_owned())
+      .map(|saved| saved.unwrap_or(Audio::DEFAULT))
+}
+
+/// `local_volume {user_id}`: `{user_id, volume}` in percent, 100 for someone
+/// with nothing saved.
+pub fn local_volume(user: u64, person: u64, args: &Value) -> Result<Value, String> {
+   let audio = saved_audio(user, context(args), person)?;
+   Ok(json!({ "user_id": person.to_string(), "volume": f64::from(audio.volume) }))
+}
+
+/// `local_mute {user_id}`: `{user_id, muted}`.
+pub fn local_mute(user: u64, person: u64, args: &Value) -> Result<Value, String> {
+   let audio = saved_audio(user, context(args), person)?;
+   Ok(json!({ "user_id": person.to_string(), "muted": audio.muted }))
+}
+
+/// `set_local_volume {user_id, volume}` (percent, 0 to 200, Discord's
+/// slider) and `set_local_mute {user_id, muted}`: saves the person's audio
+/// with the one field changed, as `account` (the account in front when
+/// `None`), then waits for the cached copy to say so.
+pub fn set_local(
+   account: Option<&str>,
+   user: u64,
+   person: u64,
+   args: &Value,
+   change: impl FnOnce(&mut Audio) -> Result<(), String>,
+) -> Result<Value, String> {
+   let context = context(args);
+   let mut audio = saved_audio(user, context, person)?;
+   change(&mut audio)?;
+   let now = SystemTime::now()
+      .duration_since(UNIX_EPOCH)
+      .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+   patch(account, user_settings::audio_patch(context, person, audio, now))?;
+   let deadline = Instant::now() + SAVED;
+   while Instant::now() < deadline {
+      if saved_audio(user, context, person).is_ok_and(|now| now == audio) {
+         return Ok(Value::Null);
+      }
+      std::thread::sleep(Duration::from_millis(100));
+   }
+   log::info!("compat: saved a local audio change; the cache has not shown it yet");
+   Ok(Value::Null)
+}
+
+/// The volume `args` asks for, in percent.
+pub fn volume_of(args: &Value) -> Result<f32, String> {
+   let volume = args
+      .get("volume")
+      .or_else(|| args.get("value"))
+      .and_then(Value::as_f64)
+      .ok_or("needs volume")?;
+   if !(0.0..=200.0).contains(&volume) {
+      return Err("volume is 0 to 200 (percent)".to_owned());
+   }
+   #[expect(clippy::cast_possible_truncation, reason = "checked to be 0 to 200")]
+   Ok(volume as f32)
+}
+
+/// The mute `args` asks for.
+pub fn muted_of(args: &Value) -> Result<bool, String> {
+   ["muted", "mute", "value"]
+      .iter()
+      .find_map(|key| args.get(key).and_then(Value::as_bool))
+      .ok_or_else(|| "needs muted".to_owned())
+}
+
+fn patch(account: Option<&str>, body: String) -> Result<(), String> {
+   let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+   let sent = match account {
+      Some(account) => {
+         crate::discord::send_as(account, "PATCH", user_settings::PATH, headers, body.into_bytes())
+      },
+      None => crate::discord::send("PATCH", user_settings::PATH, headers, body.into_bytes()),
+   }
+   .map_err(|err| err.to_string())?;
+   if (200..300).contains(&sent.status) {
+      Ok(())
+   } else {
+      Err(format!("Discord answered {}", sent.status))
+   }
+}
+
+/// `get_locale`: `{locale}`.
+pub fn get_locale(user: u64) -> Result<Value, String> {
+   let locale = user_settings::locale(&preloaded(user)?);
+   Ok(json!({ "locale": locale }))
+}
+
+/// `get_settings`: the settings plugins read, `{show_current_game, locale}`.
+pub fn get_settings(user: u64) -> Result<Value, String> {
+   let proto = preloaded(user)?;
+   Ok(json!({
+      "show_current_game": user_settings::shows_current_game(&proto),
+      "locale": user_settings::locale(&proto),
+   }))
+}
+
+/// `set_setting {key, value}`, for `status.show_current_game` only.
+pub fn set_setting(account: Option<&str>, args: &Value) -> Result<Value, String> {
+   match args.get("key").and_then(Value::as_str) {
+      Some("status.show_current_game") => {
+         let on = args
+            .get("value")
+            .and_then(Value::as_bool)
+            .ok_or("needs a true or false value")?;
+         patch(account, user_settings::show_current_game_patch(on))?;
+         Ok(Value::Null)
+      },
+      Some(other) => Err(format!("{other} is not one this build can set")),
+      None => Err("needs key".to_owned()),
+   }
+}
+
+/// The profiles answered and taken.
+const PROFILES: [&str; 2] = ["studio", "custom"];
+
+/// `voice_input_profile`: `{available, profile}`. `studio` while Sunbird
+/// keeps Discord's four voice filters off at each start (what Discord's
+/// Studio profile does), else the profile Discord saved.
+pub fn voice_input_profile() -> Value {
+   let filters = crate::stereo::current();
+   let studio = filters.manage_filters && !filters.echo && !filters.noise && !filters.krisp && !filters.agc;
+   let profile = if studio {
+      Some("studio".to_owned())
+   } else {
+      saved_profile()
+   };
+   json!({ "available": PROFILES, "profile": profile })
+}
+
+/// Discord's own saved input profile, from its device preferences.
+fn saved_profile() -> Option<String> {
+   let state = phoenix_runtime::state()?;
+   let prefs = std::fs::read(state.files_dir().join("device_prefs.json")).ok()?;
+   let prefs = serde_json::from_slice::<Value>(&prefs).ok()?;
+   let voice = serde_json::from_str::<Value>(prefs.get("libdiscord.voice.preferences")?.as_str()?).ok()?;
+   Some(voice.get("input_profile")?.as_str()?.to_owned())
+}
+
+/// `set_voice_input_profile {profile}`: `studio` has Sunbird keep Discord's
+/// echo cancelling, noise suppression, Krisp and automatic gain off at each
+/// start; `custom` hands them back to Discord's own settings. Discord reads
+/// them when it starts, so the change counts from the next start.
+pub fn set_voice_input_profile(args: &Value) -> Result<Value, String> {
+   let profile = args
+      .get("profile")
+      .and_then(Value::as_str)
+      .ok_or("needs profile")?;
+   let mut next = crate::stereo::current();
+   match profile {
+      "studio" => {
+         next.manage_filters = true;
+         next.echo = false;
+         next.noise = false;
+         next.krisp = false;
+         next.agc = false;
+      },
+      "custom" => next.manage_filters = false,
+      other => return Err(format!("{other}: this build takes studio or custom")),
+   }
+   crate::stereo::set(next);
+   Ok(Value::Null)
+}
