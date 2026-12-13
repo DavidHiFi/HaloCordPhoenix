@@ -192,6 +192,10 @@ const GRANTED: [(&str, Option<Permission>); 25] = [
 ];
 
 /// What a guest's store holds: the host side of every resource it created.
+#[expect(
+   clippy::struct_excessive_bools,
+   reason = "each flag says whether the plugin exports that handler"
+)]
 pub struct Guest {
    plugin:   Arc<Shared>,
    /// The session that owns this store, which registrations hold.
