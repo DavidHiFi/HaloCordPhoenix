@@ -427,7 +427,7 @@ fn socket_account(at: usize, text: &str) -> Option<u64> {
 }
 
 /// The accounts Phoenix lists as signed in (`accounts.json`).
-fn signed_in_accounts() -> Vec<u64> {
+pub fn signed_in_accounts() -> Vec<u64> {
    #[derive(serde::Deserialize)]
    struct Account {
       id: String,

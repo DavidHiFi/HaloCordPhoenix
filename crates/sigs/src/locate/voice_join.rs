@@ -255,8 +255,9 @@ pub fn join_call(ix: &Index<'_>, found: &VoiceJoin) -> Found<JoinCall> {
 
 /// Refuses a join whose code from `join + from` (past the window path) to
 /// its end reads `r12`, where the opening keeps the window, other than the
-/// epilogue's `pop r12`: such a join would read the window on the path a
-/// plugin's join runs, which passes none.
+/// epilogue's `pop r12`, branches back into the opening or the window path,
+/// or jumps somewhere it can't tell: such a join could read the window on the
+/// path a plugin's join runs, which passes none.
 fn reads_no_window_after(ix: &Index<'_>, join: usize, from: usize) -> Found<()> {
    use iced_x86::{
       Decoder,
@@ -269,9 +270,12 @@ fn reads_no_window_after(ix: &Index<'_>, join: usize, from: usize) -> Found<()> 
       .function(join)
       .ok_or_else(|| format!("no function bounds for the join at {join:#x}"))?;
    let start = join + from;
+   if func.end <= start {
+      return Err(format!("the join at {join:#x} ends inside its opening"));
+   }
    let code = ix
       .image
-      .read(start, func.end.saturating_sub(start))
+      .read(start, func.end - start)
       .ok_or_else(|| format!("the join at {join:#x} is unreadable past its check"))?;
    let window = |reg: Register| matches!(reg, Register::R12 | Register::R12D | Register::R12W | Register::R12L);
    let mut decoder = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE);
@@ -282,6 +286,19 @@ fn reads_no_window_after(ix: &Index<'_>, join: usize, from: usize) -> Found<()> 
       }
       if insn.mnemonic() == Mnemonic::Pop && insn.op0_register() == Register::R12 {
          continue;
+      }
+      let target = usize::try_from(insn.near_branch_target()).unwrap_or(usize::MAX);
+      if insn.is_jcc_short_or_near() || insn.is_jmp_short_or_near() {
+         if (join..start).contains(&target) {
+            return Err(format!("the join branches back into its opening at {:#x}", insn.ip()));
+         }
+      } else if matches!(insn.mnemonic(), Mnemonic::Jmp) && !insn.is_call_near_indirect() {
+         // An indirect jump inside the function could land anywhere in it;
+         // one through a GOT slot is a tail call out of it.
+         let tail_call = insn.op0_kind() == OpKind::Memory && insn.is_ip_rel_memory_operand();
+         if !tail_call {
+            return Err(format!("the join jumps somewhere unknown at {:#x}", insn.ip()));
+         }
       }
       let reads = (0..insn.op_count()).any(|at| {
          match insn.op_kind(at) {

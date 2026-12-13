@@ -5,8 +5,13 @@ use std::{
    ffi::c_void,
    ptr,
    sync::{
+      Arc,
       Mutex,
       OnceLock,
+      atomic::{
+         AtomicU8,
+         Ordering,
+      },
       mpsc,
    },
    time::Duration,
@@ -37,6 +42,10 @@ type Context = [usize; 5];
 
 /// The main window's workspace context from its last render, with a stale App.
 static WORKSPACE: Mutex<Option<Context>> = Mutex::new(None);
+
+const WAITING: u8 = 0;
+const TAKEN: u8 = 1;
+const GIVEN_UP: u8 = 2;
 
 /// How long a mark waits for Discord's UI thread to take it.
 const WAIT: Duration = Duration::from_secs(5);
@@ -93,7 +102,17 @@ pub fn mark_read_for(guilds: &[u64], account: Option<u64>) -> Result<(), Discord
    let guilds = guilds.to_vec();
    let acked = phoenix_runtime::discord::await_response("POST", ACK);
    let (done, ran) = mpsc::channel();
+   // Waiting, taken by the UI thread, or given up by this call: a mark the
+   // caller stopped waiting for never runs later.
+   let progress = Arc::new(AtomicU8::new(WAITING));
+   let taken = Arc::clone(&progress);
    let task = Box::new(move |app: *mut c_void| {
+      if taken
+         .compare_exchange(WAITING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+         .is_err()
+      {
+         return;
+      }
       if account.is_some_and(|account| phoenix_runtime::voice_self::front() != Some(account)) {
          let _ = done.send(Err(DiscordError::NoWindow));
          return;
@@ -131,8 +150,18 @@ pub fn mark_read_for(guilds: &[u64], account: Option<u64>) -> Result<(), Discord
    if !crate::redraw::with_app(task) {
       return Err(DiscordError::NoWindow);
    }
-   ran.recv_timeout(WAIT)
-      .map_err(|_| DiscordError::NoWindow)??;
+   if let Ok(result) = ran.recv_timeout(WAIT) {
+      result?;
+   } else {
+      if progress
+         .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
+         .is_ok()
+      {
+         return Err(DiscordError::NoWindow);
+      }
+      // Taken meanwhile: the UI thread is marking now, briefly.
+      ran.recv_timeout(WAIT).map_err(|_| DiscordError::NoWindow)??;
+   }
    match acked.recv_timeout(ACKED) {
       Ok(status) if (200..300).contains(&status) => Ok(()),
       Ok(status) => {

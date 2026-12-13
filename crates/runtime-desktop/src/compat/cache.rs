@@ -207,8 +207,9 @@ pub fn guild_mute_settings(user: u64, guild: u64) -> Result<Value, String> {
 /// `list_relationships`: `[{id, type, online}]`, `filter` one of `all` (or
 /// none), `friends`, `online`, `blocked`, `incoming` and `outgoing`.
 /// `online` is from the friend presences the gateway sent, `null` when
-/// unknown.
-pub fn list_relationships(user: u64, filter: Option<&str>) -> Result<Value, String> {
+/// unknown, and only with one account signed in (`known_statuses`): the
+/// runtime keeps the statuses of whichever account's READY came last.
+pub fn list_relationships(user: u64, filter: Option<&str>, known_statuses: bool) -> Result<Value, String> {
    let wanted = match filter.unwrap_or("all") {
       "all" => None,
       "friends" | "online" => Some(1),
@@ -218,6 +219,9 @@ pub fn list_relationships(user: u64, filter: Option<&str>) -> Result<Value, Stri
       other => return Err(format!("unknown filter {other}")),
    };
    let only_online = filter == Some("online");
+   if only_online && !known_statuses {
+      return Err("friends' statuses are not known per account with several signed in".to_owned());
+   }
    let found = rows(user, "SELECT v FROM relationships", &[])?;
    Ok(json_rows(&found)
       .filter_map(|row| {
@@ -227,7 +231,7 @@ pub fn list_relationships(user: u64, filter: Option<&str>) -> Result<Value, Stri
          if wanted.is_some_and(|wanted| wanted != kind) {
             return None;
          }
-         let online = (kind == 1)
+         let online = (kind == 1 && known_statuses)
             .then(|| phoenix_runtime::presence::friend_online(id))
             .flatten();
          if only_online && online != Some(true) {

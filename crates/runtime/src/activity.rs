@@ -112,11 +112,19 @@ pub fn show(plugin: &str, client_id: u64, activity: &str) -> Result<Holding, Str
 /// It uses a connection of its own to this process's own RPC socket, never
 /// another client's, and closing it takes the activity down. Blocks, so never
 /// call it from a UI thread.
-pub fn pulse(client_id: u64, activity: &str, hold: std::time::Duration) -> Result<(), String> {
+/// Only while the socket's signed-in user is `user`, which its `READY` names.
+pub fn pulse(user: u64, client_id: u64, activity: &str, hold: std::time::Duration) -> Result<(), String> {
    let activity = serde_json::from_str::<Value>(activity)
       .map_err(|err| format!("the activity is not JSON: {err}"))?;
    let mut stream = connect_own()?;
-   handshake(&mut stream, client_id)?;
+   let ready = handshake_ready(&mut stream, client_id)?;
+   let named = match ready.pointer("/data/user/id") {
+      Some(Value::String(id)) => id.parse::<u64>().ok(),
+      _ => None,
+   };
+   if named != Some(user) {
+      return Err("the RPC socket speaks for another account now".to_owned());
+   }
    let nonce = NONCE.fetch_add(1, Ordering::Relaxed).to_string();
    set_activity(&mut stream, std::process::id(), &nonce, &activity)?;
    std::thread::sleep(hold);
@@ -241,12 +249,17 @@ fn reason(body: &Value) -> String {
 }
 
 fn handshake(stream: &mut (impl Read + Write), client_id: u64) -> Result<(), String> {
+   handshake_ready(stream, client_id).map(drop)
+}
+
+/// The handshake, returning Discord's `READY`.
+fn handshake_ready(stream: &mut (impl Read + Write), client_id: u64) -> Result<Value, String> {
    let hello = json!({ "v": 1, "client_id": client_id.to_string() }).to_string();
    stream
       .write_all(&encode(HANDSHAKE, &hello))
       .map_err(|err| format!("the RPC socket: {err}"))?;
    match read_frame(stream)? {
-      (FRAME, body) if body.get("evt").and_then(Value::as_str) == Some("READY") => Ok(()),
+      (FRAME, body) if body.get("evt").and_then(Value::as_str) == Some("READY") => Ok(body),
       (_, body) => Err(reason(&body)),
    }
 }

@@ -249,6 +249,10 @@ fn answer(
             return Err("only the account in front can open a DM in its window".to_owned());
          }
          let channel = rest::open_dm(&account()?, person)?;
+         if front() != Some(acting()?) {
+            log::info!("compat: opened a DM; another account is in front now, so it is not shown");
+            return Ok(serde_json::json!({ "channel_id": channel }));
+         }
          let link = format!("discord://-/channels/@me/{channel}");
          let wait = phoenix_runtime::discord::command_wait().map_or(HANDED_OFF, |wait| wait.min(HANDED_OFF));
          hand_off(Some(&link), Instant::now() + wait)?;
@@ -260,7 +264,9 @@ fn answer(
       "list_unread_channels" => cache::list_unread_channels(acting()?),
       "guild_mute_settings" => cache::guild_mute_settings(acting()?, id("guild_id")?),
       "list_relationships" => {
-         cache::list_relationships(acting()?, args.get("filter").and_then(serde_json::Value::as_str))
+         // Friends' statuses are kept for whichever account's READY came last.
+         let one_account = crate::gateway_send::signed_in_accounts().len() == 1;
+         cache::list_relationships(acting()?, args.get("filter").and_then(serde_json::Value::as_str), one_account)
       },
       "ack_guilds" => {
          if user.is_some_and(|user| Some(user) != front()) {
@@ -339,7 +345,7 @@ fn publish(acting: u64) -> Result<serde_json::Value, String> {
    let (application, activity) = phoenix_runtime::own_presence::application_activity(acting)
       .ok_or("no application activity in the presence sent last, so nothing to show again")?;
    let shown = rpc_activity(&activity);
-   phoenix_runtime::activity::pulse(application, &shown.to_string(), SHOWN)?;
+   phoenix_runtime::activity::pulse(acting, application, &shown.to_string(), SHOWN)?;
    Ok(serde_json::Value::Null)
 }
 

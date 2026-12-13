@@ -36,9 +36,8 @@ use serde_json::{
 
 /// How long a change may take to read back from the cache.
 const SAVED: Duration = Duration::from_secs(4);
-/// How long a saved change stands in for the cache's copy until the cache
-/// shows it.
-const STANDS_IN: Duration = Duration::from_secs(30);
+/// Saved changes kept until the cache shows them, the oldest dropped first.
+const KEPT_CHANGES: usize = 256;
 
 /// Changes saved lately by account, context and person, held for a whole
 /// change so two never start from the same copy.
@@ -87,8 +86,8 @@ pub fn local_mute(user: u64, person: u64, args: &Value) -> Result<Value, String>
 /// slider) and `set_local_mute {user_id, muted}`: saves the person's audio
 /// with the one field changed, as `account` (`user`, resolved once by the
 /// caller), then waits for the cached copy to say so. One change at a time;
-/// a change saved in the last [`STANDS_IN`] that the cache does not show yet
-/// is the one the next starts from.
+/// a saved change the cache does not show yet is the one the next starts
+/// from, however long the cache takes.
 #[expect(
    clippy::significant_drop_tightening,
    reason = "held for the whole change, so two never start from the same copy"
@@ -104,14 +103,21 @@ pub fn set_local(
    let key = (user, context as u8, person);
    let mut changes = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
    let changes = changes.get_or_insert_with(HashMap::new);
-   changes.retain(|_, (_, at)| at.elapsed() < STANDS_IN);
    let cached = saved_audio(user, context, person)?;
+   if changes.get(&key).is_some_and(|(saved, _)| *saved == cached) {
+      changes.remove(&key);
+   }
    let mut audio = changes.get(&key).map_or(cached, |(saved, _)| *saved);
    change(&mut audio)?;
    let now = SystemTime::now()
       .duration_since(UNIX_EPOCH)
       .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
    patch(account, user_settings::audio_patch(context, person, audio, now))?;
+   if changes.len() >= KEPT_CHANGES
+      && let Some(oldest) = changes.iter().min_by_key(|(_, (_, at))| *at).map(|(key, _)| *key)
+   {
+      changes.remove(&oldest);
+   }
    changes.insert(key, (audio, Instant::now()));
    let deadline = Instant::now() + SAVED;
    while Instant::now() < deadline {
