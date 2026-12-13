@@ -60,6 +60,7 @@ names! {
       ReadySupplemental = "READY_SUPPLEMENTAL",
       UserUpdate = "USER_UPDATE",
       UserSettingsProtoUpdate = "USER_SETTINGS_PROTO_UPDATE",
+      /// `gateway.payload.presence` reads it typed.
       PresenceUpdate = "PRESENCE_UPDATE",
       MessageCreate = "MESSAGE_CREATE",
       MessageUpdate = "MESSAGE_UPDATE",
@@ -76,8 +77,6 @@ names! {
       RelationshipAdd = "RELATIONSHIP_ADD",
       RelationshipUpdate = "RELATIONSHIP_UPDATE",
       RelationshipRemove = "RELATIONSHIP_REMOVE",
-      /// `gateway.payload.presence` reads it typed.
-      PresenceUpdate = "PRESENCE_UPDATE",
       TypingStart = "TYPING_START",
       VoiceStateUpdate = "VOICE_STATE_UPDATE",
       VoiceStateUpdateBatch = "VOICE_STATE_UPDATE_BATCH",
