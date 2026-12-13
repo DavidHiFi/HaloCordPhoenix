@@ -88,6 +88,9 @@ interface voice {
    set-self-mute: async func(muted: bool) -> result<_, voice-error>;
    set-self-deaf: async func(deafened: bool) -> result<_, voice-error>;
    camera-off: async func() -> result<_, voice-error>;
+   /// Turns the camera on with `enabled`, or off without it: the same switch
+   /// `camera-off` throws, both ways, so a plugin can toggle the camera.
+   set-camera: async func(enabled: bool) -> result<_, voice-error>;
 
    /// Calls `voice-handler.on-levels` with `tag` up to `fps` times a second (1 to 30) with
    /// everyone's levels in the account's channel, and stream audio levels when `streams` is set.

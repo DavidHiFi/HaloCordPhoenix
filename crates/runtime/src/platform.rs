@@ -710,6 +710,13 @@ pub struct ComposerText {
    pub end:   usize,
 }
 
+/// The two lines of text in a desktop notification.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationText {
+   pub title: String,
+   pub body:  String,
+}
+
 /// A picker under the message box whose presses plugins take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picker {
@@ -801,6 +808,19 @@ pub struct WasmCommand {
 pub enum CommandOutcome {
    Nothing,
    Send(String),
+}
+
+/// One voice the operating system's speech voices offer, for `ui.speech-voices`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechVoice {
+   /// What `Platform::speak` takes as its voice: the voice's name.
+   pub id: String,
+   /// The voice's display name.
+   pub name: String,
+   /// Language tag like `en-US`. Empty when the platform does not say.
+   pub lang: String,
+   /// Whether this is the system's default voice.
+   pub is_default: bool,
 }
 
 pub trait Platform: Sync {
@@ -1037,6 +1057,10 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Starts asking [`crate::wasm_notification`] for the text of Discord's
+   /// notifications, where the platform can. Called once per hook.
+   fn hook_notifications(&self) {}
+
    /// The name Discord shows for settings page `page`, once that page drew.
    fn settings_page_name(&self, _page: u8) -> Option<String> {
       None
@@ -1094,6 +1118,19 @@ pub trait Platform: Sync {
    /// sound, or stops that sound without one. Returns once playback starts.
    /// Callers have checked it is a WAV of at most [`crate::wav::MOST`] bytes.
    fn play_sound(&self, _wav: Option<Vec<u8>>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Speaks `text` aloud in `voice` (the system default without one), at
+   /// `volume` percent and `rate` times normal speed. Utterances queue in
+   /// order; returns once queued. Callers have checked the text at most
+   /// 64 KiB, the volume at most 100 and the rate within 0.05 to 20.
+   fn speak(&self, _text: &str, _voice: Option<&str>, _volume: u8, _rate: f32) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The voices [`Self::speak`] can use.
+   fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

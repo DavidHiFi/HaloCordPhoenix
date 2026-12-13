@@ -10,6 +10,9 @@ interface messages {
    /// Stops its calls to `composer-handler` once dropped.
    resource composer-hook;
 
+   /// Stops its calls to `notification-handler` once dropped.
+   resource notification-hook;
+
    hook-send: func(tag: u32) -> send-hook;
    /// Presses on custom emojis in the picker under the message box ask `on-emoji-pick`, and
    /// emojis that need Nitro unlock there. Desktop has no presses to ask about, and its picker
@@ -25,6 +28,10 @@ interface messages {
    /// Calls `on-composer-change` each time the message box draws with other text or another
    /// selection, and once with the current one. Desktop only.
    hook-composer-changes: func(tag: u32) -> composer-hook;
+   /// Discord's desktop notifications ask `on-notification` for their text before they show. An
+   /// answer has 150 ms; after that, or with none, Discord's own text shows. Desktop on Windows
+   /// only.
+   hook-notifications: func(tag: u32) -> notification-hook;
 }
 
 interface messages-handler {
@@ -52,4 +59,20 @@ interface composer-handler {
    /// answer wins. An empty string pastes nothing.
    on-paste: func(tag: u32, text: string, place: place) -> option<string>;
    on-composer-change: async func(tag: u32, composer: composer-text, place: place);
+}
+
+interface notification-handler {
+   use types.{snowflake};
+
+   record notification-text {
+      title: string,
+      body: string,
+   }
+
+   /// The text to show in place of `text`, or none to keep Discord's. With several plugins the
+   /// first one hooked wins. `ids` are the ids Discord put in the notification for its clicks and
+   /// buttons, in order and without repeats. Which ids it puts there is Discord's choice, so
+   /// compare them with the channel, message or server looked for. Calls and friend requests ask
+   /// too.
+   on-notification: async func(tag: u32, text: notification-text, ids: list<snowflake>) -> option<notification-text>;
 }

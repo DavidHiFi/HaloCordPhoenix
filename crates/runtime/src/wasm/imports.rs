@@ -126,6 +126,7 @@ use crate::{
          self,
          ComposerHook,
       },
+      notifications::NotificationHook,
       endpoint,
       entities::{
          self,
@@ -147,6 +148,11 @@ use crate::{
          off_thread,
       },
       tabs::ProfileTab,
+   },
+   websocket::{
+      Received,
+      Websocket,
+      WsError,
    },
 };
 
@@ -1244,6 +1250,10 @@ impl messages::Host for Guest {
    fn hook_composer_changes(&mut self, tag: u32) -> wasmtime::Result<Resource<ComposerHook>> {
       self.hook_composer(composer::Kind::Change, tag)
    }
+
+   fn hook_notifications(&mut self, tag: u32) -> wasmtime::Result<Resource<NotificationHook>> {
+      self.hook_notification_text(tag)
+   }
 }
 
 impl messages::HostSendHook for Guest {
@@ -2251,6 +2261,33 @@ impl http::Host for Guest {
    }
 }
 
+impl http::HostWebsocket for Guest {
+   fn send(&mut self, socket: Resource<Websocket>, text: String) -> Result<(), ui::UiError> {
+      let socket = self.table.get_mut(&socket).map_err(|_| ui::UiError::Failed)?;
+      socket.send(&text).map_err(|_| ui::UiError::Failed)
+   }
+
+   fn recv(&mut self, socket: Resource<Websocket>) -> Result<http::RecvResult, ui::UiError> {
+      let socket = self.table.get_mut(&socket).map_err(|_| ui::UiError::Failed)?;
+      Ok(match socket.poll() {
+         Received::Waiting => http::RecvResult::Waiting,
+         Received::Closed => http::RecvResult::Closed,
+         Received::Text(text) => http::RecvResult::Text(text),
+      })
+   }
+
+   fn close(&mut self, socket: Resource<Websocket>) {
+      if let Ok(socket) = self.table.get_mut(&socket) {
+         socket.close();
+      }
+   }
+
+   fn drop(&mut self, socket: Resource<Websocket>) -> wasmtime::Result<()> {
+      self.table.delete(socket)?;
+      Ok(())
+   }
+}
+
 impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
    async fn fetch(
       accessor: &Accessor<T, Self>,
@@ -2295,6 +2332,26 @@ impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
          ) => Err(http::FetchError::BadUrl),
          Err(err) => Err(http::FetchError::Network(err.to_string())),
       }
+   }
+
+   async fn websocket_connect(
+      accessor: &Accessor<T, Self>,
+      url: String,
+   ) -> Result<Resource<Websocket>, ui::UiError> {
+      let plugin = owner(accessor);
+      if !plugin.permissions.allows(Permission::Http) {
+         return Err(ui::UiError::Refused);
+      }
+      let connected = off_thread(&plugin, move || crate::websocket::Websocket::connect(&url))
+         .await
+         .ok_or(ui::UiError::Failed)?;
+      let socket = connected.map_err(|err| match err {
+         WsError::Refused => ui::UiError::Refused,
+         WsError::Failed => ui::UiError::Failed,
+      })?;
+      accessor
+         .with(|mut access| access.get().table.push(socket))
+         .map_err(|_| ui::UiError::Failed)
    }
 }
 
@@ -3329,6 +3386,39 @@ impl ui::Host for Guest {
          None => None,
       };
       platform.play_sound(wav).map_err(refusal)
+   }
+
+   fn speak(&mut self, text: String, voice: Option<String>, volume: u8, rate: f32) -> Result<(), ui::UiError> {
+      if text.is_empty()
+         || text.len() > 64 * 1024
+         || volume > 100
+         || !rate.is_finite()
+         || !(0.05..=20.0).contains(&rate)
+      {
+         return Err(ui::UiError::Invalid);
+      }
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .speak(&text, voice.as_deref(), volume, rate)
+         .map_err(refusal)
+   }
+
+   fn speech_voices(&mut self) -> Result<Vec<ui::SpeechVoice>, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .speech_voices()
+         .map(|voices| {
+            voices
+               .into_iter()
+               .map(|voice| ui::SpeechVoice {
+                  id: voice.id,
+                  name: voice.name,
+                  lang: voice.lang,
+                  is_default: voice.is_default,
+               })
+               .collect()
+         })
+         .map_err(refusal)
    }
 
    fn toast(&mut self, text: String) {

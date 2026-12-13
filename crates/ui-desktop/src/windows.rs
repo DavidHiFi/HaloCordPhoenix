@@ -1339,6 +1339,15 @@ impl DesktopHost for Host {
    }
 }
 
+/// Passes the XML of every toast Discord shows through `rewrite`.
+///
+/// It answers the XML to show in its place or `None` to leave it, on the
+/// thread showing the toast. The first call installs the hook, on a thread of
+/// its own, and later ones do nothing.
+pub fn rewrite_toasts(rewrite: fn(&str) -> Option<String>) {
+   toast::rewrite(rewrite);
+}
+
 /// Toast notifications through the Windows Runtime, for what tray balloons
 /// can't show: buttons, and a progress bar updated in place. Windows shows
 /// toasts only for a registered app id, so Sunbird registers its own under
@@ -1361,6 +1370,7 @@ mod toast {
          OnceLock,
          PoisonError,
          atomic::{
+            AtomicPtr,
             AtomicU32,
             Ordering,
          },
@@ -1423,7 +1433,10 @@ mod toast {
 
    const S_OK: HResult = 0;
    const E_NOINTERFACE: HResult = 0x8000_4002_u32.cast_signed();
+   const E_FAIL: HResult = 0x8000_4005_u32.cast_signed();
    const RO_INIT_MULTITHREADED: i32 = 1;
+
+   const TOAST_THREAD: &str = "sunbird-toast";
 
    const APP_ID: &str = "tools.sunbird.Sunbird";
    const APP_KEY: &str = r"Software\Classes\AppUserModelId\tools.sunbird.Sunbird";
@@ -1796,11 +1809,106 @@ mod toast {
       Some(())
    }
 
+   type Rewrite = fn(&str) -> Option<String>;
+
+   static REWRITE: OnceLock<Rewrite> = OnceLock::new();
+   /// The `LoadXml` every `XmlDocument` had before [`load_xml`] took its slot.
+   static LOAD_XML: OnceLock<StringFn> = OnceLock::new();
+
+   #[link(name = "kernel32")]
+   unsafe extern "system" {
+      fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+      fn VirtualProtect(at: *const c_void, size: usize, protect: u32, old: *mut u32) -> i32;
+   }
+
+   pub fn rewrite(rewrite: Rewrite) {
+      if REWRITE.set(rewrite).is_err() {
+         return;
+      }
+      let spawned = thread::Builder::new()
+         .name("sunbird-toast-hook".to_owned())
+         .spawn(|| {
+            if isolated(hook_load_xml) {
+               log::info!("toast: Discord's notification text hooked");
+            } else {
+               log::warn!("toast: no XmlDocument to hook, notifications keep Discord's text");
+            }
+         });
+      if let Err(err) = spawned {
+         log::warn!("toast: {err}, notifications keep Discord's text");
+      }
+   }
+
+   /// Points `IXmlDocumentIO::LoadXml` at [`load_xml`]. Every `XmlDocument`
+   /// in the process shares one vtable, so this reaches Discord's however
+   /// early it cached the class.
+   fn hook_load_xml() -> Option<()> {
+      /// `PAGE_READWRITE`, which Windows turns into a private copy of the
+      /// page for a mapped DLL.
+      const READ_WRITE: u32 = 4;
+      /// `GET_MODULE_HANDLE_EX_FLAG_PIN` and
+      /// `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS`.
+      const PIN_FROM_ADDRESS: u32 = 1 | 4;
+      let io = activate("Windows.Data.Xml.Dom.XmlDocument")?.query(&IID_XML_IO)?;
+      // SAFETY: slot 6 of `IXmlDocumentIO` is `LoadXml(HSTRING)`.
+      let original = unsafe { io.slot::<StringFn>(6) };
+      LOAD_XML.set(original).ok()?;
+      // SAFETY: the slot read above. It is aligned and written in one store,
+      // so a thread calling through it meets the old or the new address, and
+      // `LOAD_XML` is set before the new one shows.
+      unsafe {
+         let slot = (*io.0.cast::<*const StringFn>()).add(6).cast_mut();
+         // COM unloads the DLL once the last apartment using it ends, and it
+         // would come back without the hook.
+         let mut module = ptr::null_mut();
+         if GetModuleHandleExW(PIN_FROM_ADDRESS, slot.cast(), &raw mut module) == 0 {
+            return None;
+         }
+         let mut protect = 0;
+         if VirtualProtect(slot.cast(), size_of::<StringFn>(), READ_WRITE, &raw mut protect) == 0 {
+            return None;
+         }
+         AtomicPtr::from_ptr(slot.cast::<*mut c_void>())
+            .store(load_xml as StringFn as *mut c_void, Ordering::Release);
+         VirtualProtect(slot.cast(), size_of::<StringFn>(), protect, &raw mut protect);
+      }
+      Some(())
+   }
+
+   unsafe extern "system" fn load_xml(this: *mut c_void, xml: HString) -> HResult {
+      let Some(&original) = LOAD_XML.get() else {
+         return E_FAIL;
+      };
+      // A panic must not unwind into Windows, which would abort Discord.
+      let changed = catch_unwind(|| {
+         // Sunbird shows its own toasts from threads of this name.
+         if thread::current().name() == Some(TOAST_THREAD) {
+            return None;
+         }
+         let xml = Text::read(xml);
+         // Other code in Discord may load XML that is no notification.
+         if !xml.starts_with("<toast") {
+            return None;
+         }
+         Text::new(&REWRITE.get()?(&xml)?)
+      })
+      .unwrap_or_default();
+      if let Some(changed) = changed {
+         // SAFETY: the call this replaces, with a live `HSTRING`.
+         if unsafe { original(this, changed.0) } == S_OK {
+            return S_OK;
+         }
+         log::warn!("toast: Windows refused a plugin's notification text");
+      }
+      // SAFETY: forwards the caller's own arguments.
+      unsafe { original(this, xml) }
+   }
+
    /// Runs `work` on a thread of its own in the multithreaded apartment, so
    /// the caller's thread never joins an apartment it didn't ask for.
    fn isolated(work: impl FnOnce() -> Option<()> + Send + 'static) -> bool {
       thread::Builder::new()
-         .name("sunbird-toast".to_owned())
+         .name(TOAST_THREAD.to_owned())
          .spawn(move || {
             // SAFETY: initializes this new thread, which nothing else uses.
             let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
@@ -1863,5 +1971,60 @@ mod toast {
          };
          (updated == S_OK).then_some(())
       })
+   }
+
+   #[cfg(test)]
+   mod tests {
+      use super::*;
+
+      const DISCORD: &str = r#"<toast launch="x"><visual><binding template="ToastGeneric"><text>Ann</text></binding></visual></toast>"#;
+
+      /// What a document reads back after `LoadXml(xml)` on a thread named
+      /// `thread`.
+      fn loaded(thread: &str, xml: &'static str) -> String {
+         thread::Builder::new()
+            .name(thread.to_owned())
+            .spawn(move || {
+               // SAFETY: initializes this new thread, which nothing else uses.
+               unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+               let document = activate("Windows.Data.Xml.Dom.XmlDocument").unwrap();
+               document.query(&IID_XML_IO).unwrap().put(6, xml).unwrap();
+               let node = document.query(&IID_XML_SERIALIZER).unwrap();
+               let mut text = ptr::null_mut();
+               // SAFETY: slot 6 of `IXmlNodeSerializer` is `GetXml(HSTRING*)`.
+               let read = unsafe { node.slot::<OutFn>(6)(node.0, &raw mut text) };
+               assert_eq!(read, S_OK);
+               let read = Text(text);
+               Text::read(read.0)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+      }
+
+      const IID_XML_SERIALIZER: Guid = Guid(0x5CC5_B382, 0xE6DD, 0x4991, [
+         0xAB, 0xEF, 0x06, 0xD8, 0xD2, 0xE7, 0xBD, 0x0C,
+      ]);
+
+      #[test]
+      fn only_discords_toasts_are_rewritten() {
+         assert_eq!(loaded("discord", DISCORD), DISCORD);
+         REWRITE
+            .set(|xml| {
+               Some(if xml.contains("Broken") {
+                  "<toast".to_owned()
+               } else {
+                  xml.replace("Ann", "Ann (#general)")
+               })
+            })
+            .unwrap();
+         assert!(isolated(hook_load_xml));
+         assert!(loaded("discord", DISCORD).contains("<text>Ann (#general)</text>"));
+         assert_eq!(loaded(TOAST_THREAD, DISCORD), DISCORD);
+         assert_eq!(loaded("discord", "<note>Ann</note>"), "<note>Ann</note>");
+         // XML Windows refuses falls back to Discord's own.
+         let broken = "<toast><visual>Broken</visual></toast>";
+         assert_eq!(loaded("discord", broken), broken);
+      }
    }
 }
