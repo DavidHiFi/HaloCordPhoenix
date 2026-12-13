@@ -952,6 +952,7 @@ pub fn set_quick_css_on(on: bool) -> Result<(), String> {
          };
          (home, state.config.clone())
       };
+      let was_on = cfg.quick_css_on;
       cfg.quick_css_on = on;
       let themes_dir = home.join("themes");
       let initial_stamp = cfg
@@ -968,6 +969,7 @@ pub fn set_quick_css_on(on: bool) -> Result<(), String> {
       if state.home.as_deref() != Some(home.as_path())
          || state.config.active != cfg.active
          || state.config.quick_css != cfg.quick_css
+         || state.config.quick_css_on != was_on
          || picks_moved
       {
          continue;
