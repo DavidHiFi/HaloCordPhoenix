@@ -599,18 +599,51 @@ struct Hook {
 static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 
 pub struct Subscription {
-   id:    u64,
-   event: EventId,
+   id: u64,
 }
 
 impl Drop for Subscription {
    fn drop(&mut self) {
-      let mut hooks = lock(&HOOKS);
-      hooks.retain(|hook| hook.id != self.id);
-      if !hooks.iter().any(|hook| hook.event == self.event) {
-         crate::gateway::uninstall(self.event, Owner::Wasm);
+      remove_subscription(self.id);
+   }
+}
+
+/// Takes every hook registered under `id` out, and stops routing each event
+/// no other registration still hooks.
+fn remove_subscription(id: u64) {
+   let mut hooks = lock(&HOOKS);
+   let mut events: Vec<EventId> = Vec::new();
+   hooks.retain(|hook| {
+      if hook.id == id {
+         if !events.contains(&hook.event) {
+            events.push(hook.event);
+         }
+         false
+      } else {
+         true
+      }
+   });
+   for event in events {
+      if !hooks.iter().any(|hook| hook.event == event) {
+         crate::gateway::uninstall(event, Owner::Wasm);
       }
    }
+}
+
+/// The events a subscribe names: `*` every event in the live registry on the
+/// subscribe side only, the one `one` otherwise. `all` is the live registry in
+/// [`crate::gateway::events`] order, and an empty one refuses `*`.
+fn expand(
+   name: &str,
+   rewrite: bool,
+   one: Option<EventId>,
+   all: &[EventId],
+) -> Result<Vec<EventId>, gateway::GatewayError> {
+   if name == "*" && !rewrite && !all.is_empty() {
+      return Ok(all.to_vec());
+   }
+   one.map(|event| vec![event])
+      .ok_or(gateway::GatewayError::NotInThisBuild)
 }
 
 impl Guest {
@@ -621,21 +654,27 @@ impl Guest {
       filter: gateway::Filter,
       rewrite: bool,
    ) -> Result<Resource<Subscription>, gateway::GatewayError> {
-      let event = crate::gateway::event(name).ok_or(gateway::GatewayError::NotInThisBuild)?;
+      let all = crate::gateway::events();
+      let events = expand(name, rewrite, crate::gateway::event(name), &all)?;
       let id = next_id();
-      lock(&HOOKS).push(Hook {
+      lock(&HOOKS).extend(events.iter().map(|&event| Hook {
          id,
          session: self.session.clone(),
          tag,
          event,
          filter,
          rewrite,
-      });
-      crate::gateway::install(event, Owner::Wasm);
-      self
-         .table
-         .push(Subscription { id, event })
-         .map_err(|_| gateway::GatewayError::NotInThisBuild)
+      }));
+      for &event in &events {
+         crate::gateway::install(event, Owner::Wasm);
+      }
+      self.table.push(Subscription { id }).map_or_else(
+         |_| {
+            remove_subscription(id);
+            Err(gateway::GatewayError::NotInThisBuild)
+         },
+         Ok,
+      )
    }
 }
 
@@ -3551,10 +3590,42 @@ mod tests {
       Weak,
       button_ids,
       drawn_of,
+      expand,
       remember,
       thread_send,
       written,
    };
+
+   #[test]
+   fn star_subscribes_to_every_registry_event_but_intercept_refuses_it() {
+      use phoenix_sigs::registry::{
+         GatewayEntry,
+         GatewayRegistry,
+      };
+
+      let registry = GatewayRegistry::from_entries(vec![
+         GatewayEntry {
+            name:    "MESSAGE_CREATE".to_owned(),
+            slots:   vec![],
+            handler: 0,
+         },
+         GatewayEntry {
+            name:    "TYPING_START".to_owned(),
+            slots:   vec![],
+            handler: 0,
+         },
+      ]);
+      let all: Vec<_> = registry.iter().map(|(id, _)| id).collect();
+      let create = registry.id("MESSAGE_CREATE").unwrap();
+      assert_eq!(expand("*", false, None, &all).unwrap(), all);
+      assert_eq!(
+         expand("MESSAGE_CREATE", false, Some(create), &all).unwrap(),
+         vec![create]
+      );
+      assert!(expand("*", true, None, &all).is_err());
+      assert!(expand("*", false, None, &[]).is_err());
+      assert!(expand("NOPE", false, None, &all).is_err());
+   }
 
    #[test]
    fn drawn_messages_give_their_place_and_text() {
