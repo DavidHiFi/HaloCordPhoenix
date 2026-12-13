@@ -339,7 +339,7 @@ pub struct Header {
    pub description: Option<String>,
    pub version:     Option<String>,
    pub author:      Option<String>,
-   /// Where the plugin was ported from (HaloCord, TestCord, Equicord,
+   /// Where the plugin was ported from (`HaloCord`, `TestCord`, Equicord,
    /// Vencord or Sunbird), from `@source`, the manifest, or the catalog.
    pub source:      Option<String>,
    /// Who wrote the original plugin, from `@developer`, the manifest or

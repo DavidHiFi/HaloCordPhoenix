@@ -534,7 +534,7 @@ impl PluginMeta {
       }
    }
 
-   fn filled(&self) -> bool {
+   const fn filled(&self) -> bool {
       self.title.is_some() || self.description.is_some() || self.source.is_some() || self.developer.is_some()
    }
 }
@@ -550,7 +550,7 @@ fn with_meta<T>(f: impl FnOnce(&mut BTreeMap<String, PluginMeta>) -> T) -> Optio
    if guard.is_none() {
       *guard = Some(read_json(&path));
    }
-   guard.as_mut().map(|meta| f(meta))
+   guard.as_mut().map(f)
 }
 
 /// The catalog meta remembered for `name`, if a catalog ever listed it.
