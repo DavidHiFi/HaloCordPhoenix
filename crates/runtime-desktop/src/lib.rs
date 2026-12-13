@@ -62,6 +62,8 @@ mod linux_calls;
 #[cfg(all(windows, x86_desktop))]
 mod advanced_permissions;
 #[cfg(all(windows, x86_desktop))]
+mod upload_button;
+#[cfg(all(windows, x86_desktop))]
 mod gif_quality;
 #[cfg(all(windows, x86_desktop))]
 mod image_size;
@@ -581,6 +583,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("gif_quality", || gif_quality::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("advanced_permissions", || advanced_permissions::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("upload_button", || upload_button::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
@@ -1136,6 +1140,7 @@ impl Platform for Desktop {
          Tweak::AdvancedPermissions if cfg!(all(windows, x86_desktop)) => {
             Hold::AdvancedPermissions
          },
+         Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1159,7 +1164,8 @@ impl Platform for Desktop {
          | Tweak::StreamerMode
          | Tweak::AlwaysTrust
          | Tweak::OriginalImages
-         | Tweak::AdvancedPermissions => {
+         | Tweak::AdvancedPermissions
+         | Tweak::UploadButton => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,

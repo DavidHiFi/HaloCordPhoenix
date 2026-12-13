@@ -180,6 +180,9 @@ pub enum Tweak {
    /// The channel permissions page opens in its advanced view until the
    /// user picks a view with its toggle. Windows only.
    AdvancedPermissions,
+   /// A click on the message bar's plus button opens the file picker, and a
+   /// right click opens its menu. Windows only.
+   UploadButton,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -233,6 +236,7 @@ impl FromStr for Tweak {
          "always-trust" => Self::AlwaysTrust,
          "original-images" => Self::OriginalImages,
          "advanced-permissions" => Self::AdvancedPermissions,
+         "upload-button" => Self::UploadButton,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
