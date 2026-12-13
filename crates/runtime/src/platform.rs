@@ -1161,6 +1161,11 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Turns left clicks on profile roles on or off. On, each reaches [`crate::wasm_role_press`].
+   fn role_presses(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Whether wasm plugins take `picker`'s presses, through
    /// [`crate::wasm_emoji_pick`] and [`crate::wasm_sticker_pick`].
    fn pickers(&self, _picker: Picker, _on: bool) {}
