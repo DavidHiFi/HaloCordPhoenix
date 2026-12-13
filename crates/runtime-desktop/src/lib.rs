@@ -54,6 +54,8 @@ mod gpui_font;
 mod gpui_theme;
 mod headers;
 mod health;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod hidden_video;
 mod links;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod place_watch;
@@ -566,6 +568,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("message_fade", || message_fade::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("hidden_video", || {
+      hidden_video::install(&image, &ix, hidden_video::wanted(home));
+   });
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]

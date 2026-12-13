@@ -605,6 +605,10 @@ fn check(
                locate::access_enforced(ix).map(|func| at(func.start))
             });
             if abi == x86::Abi::SysV && !macho {
+               checks.report("hidden-app video", || {
+                  locate::video_policy::set_app_visible(ix)
+                     .map(|found| format!("{} flag {:#x}", at(found.func), found.flag))
+               });
                checks.report("va scaler lookup", || {
                   locate::video::va_scaler(ix).map(|skip| at(skip.site))
                });
