@@ -23,6 +23,7 @@ pub mod endpoint;
 pub mod entities;
 pub mod imports;
 pub mod json;
+pub mod notifications;
 pub mod pages;
 pub mod picks;
 pub mod regex;
@@ -235,6 +236,7 @@ pub struct Exports {
    discord_write: Option<handlers::discord_write_handler::Guest>,
    messages:      Option<handlers::messages_handler::Guest>,
    composer:      Option<handlers::composer_handler::Guest>,
+   notifications: Option<handlers::notification_handler::Guest>,
    commands:      Option<handlers::commands_handler::Guest>,
    arguments:     Option<handlers::arguments_handler::Guest>,
    suggestions:   Option<handlers::suggestions_handler::Guest>,
@@ -274,6 +276,7 @@ impl Exports {
          discord_write: optional!(discord_write_handler),
          messages:      optional!(messages_handler),
          composer:      optional!(composer_handler),
+         notifications: optional!(notification_handler),
          commands:      optional!(commands_handler),
          arguments:     optional!(arguments_handler),
          suggestions:   optional!(suggestions_handler),

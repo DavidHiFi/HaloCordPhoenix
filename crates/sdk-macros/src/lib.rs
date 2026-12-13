@@ -965,6 +965,43 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             }
          },
       },
+      Handler {
+         export:  "notification-handler",
+         grant:   Some(("messages", messages)),
+         methods: &["notification"],
+         items:   quote! {
+            /// The title and body to show in place of a desktop
+            /// notification's, from a `messages::hook_notifications` with
+            /// `tag`, or `None` to keep Discord's. `ids` are the ids Discord
+            /// put in it, for its clicks and buttons.
+            async fn notification(
+               _tag: Tag,
+               _title: String,
+               _body: String,
+               _ids: Vec<u64>,
+            ) -> Option<(String, String)> {
+               None
+            }
+         },
+         forward: quote! {
+            impl #handlers::notification_handler::Guest for SunbirdExports {
+               async fn on_notification(
+                  tag: u32,
+                  text: #handlers::notification_handler::NotificationText,
+                  ids: Vec<u64>,
+               ) -> Option<#handlers::notification_handler::NotificationText> {
+                  let (title, body) = <#ty as Plugin>::notification(
+                     Tag::try_from(tag).ok()?,
+                     text.title,
+                     text.body,
+                     ids,
+                  )
+                  .await?;
+                  Some(#handlers::notification_handler::NotificationText { title, body })
+               }
+            }
+         },
+      },
    ];
    let known = ["init", "deferred"]
       .into_iter()

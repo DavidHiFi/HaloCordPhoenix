@@ -80,6 +80,8 @@ mod message_fade;
 mod modal;
 mod navigate;
 mod notices;
+#[cfg(windows)]
+mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
@@ -103,6 +105,8 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sound_volume;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod speech;
 mod spotify;
 mod staff;
 #[cfg(all(target_os = "linux", x86_desktop))]
@@ -169,6 +173,7 @@ use phoenix_runtime::{
    Plugin,
    ShortcutSpec,
    SidebarAnchor,
+   SpeechVoice,
    Started,
    ThemeInfo,
    Tweak,
@@ -1131,6 +1136,7 @@ impl Platform for Desktop {
          Tweak::AdvancedPermissions if cfg!(all(windows, x86_desktop)) => {
             Hold::AdvancedPermissions
          },
+         Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
          },
@@ -1250,6 +1256,11 @@ impl Platform for Desktop {
    #[cfg(any(x86_desktop, arm64_desktop))]
    fn composer_text(&self) -> Option<phoenix_runtime::ComposerText> {
       composer::input::text()
+   }
+
+   #[cfg(windows)]
+   fn hook_notifications(&self) {
+      notification_text::install();
    }
 
    fn settings_page_name(&self, page: u8) -> Option<String> {
@@ -1426,6 +1437,14 @@ impl Platform for Desktop {
 
    fn play_sound(&self, wav: Option<Vec<u8>>) -> Result<(), UiRefusal> {
       Os::play_sound(wav)
+   }
+
+   fn speak(&self, text: &str, voice: Option<&str>, volume: u8, rate: f32) -> Result<(), UiRefusal> {
+      Os::speak(text, voice, volume, rate)
+   }
+
+   fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
+      Os::speech_voices()
    }
 
    fn save_file(&self, name: &str, bytes: &[u8]) -> Result<bool, UiRefusal> {

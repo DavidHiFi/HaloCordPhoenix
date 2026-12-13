@@ -922,7 +922,7 @@ fn build_menu_context<'js>(
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
       // Message rows are called with `build_message_context` instead.
-      MenuTarget::Message => ("message", "messageId"),
+      MenuTarget::Message | MenuTarget::SearchResult => ("message", "messageId"),
    };
    arg.set("target", kind)?;
    arg.set("id", id.to_string())?;

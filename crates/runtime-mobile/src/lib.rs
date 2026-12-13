@@ -321,6 +321,7 @@ impl Platform for Mobile {
          | Tweak::AlwaysTrust
          | Tweak::OriginalImages
          | Tweak::AdvancedPermissions
+         | Tweak::SearchMessageActions
          | Tweak::GifQuality(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }

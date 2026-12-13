@@ -138,7 +138,7 @@ impl Default for WindowConfig {
          unfocused:       Unfocused::Keep,
          battery_glass:   false,
          corners:         Corners::Round,
-         icon:            Icon::Mocha,
+         icon:            Icon::Discord,
          icon_path:       String::new(),
          tray_icon:       true,
          shortcuts:       true,
