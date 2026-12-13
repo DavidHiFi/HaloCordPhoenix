@@ -747,6 +747,19 @@ pub enum CommandOutcome {
    Send(String),
 }
 
+/// One voice the operating system's speech voices offer, for `ui.speech-voices`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechVoice {
+   /// What `Platform::speak` takes as its voice: the voice's name.
+   pub id: String,
+   /// The voice's display name.
+   pub name: String,
+   /// Language tag like `en-US`. Empty when the platform does not say.
+   pub lang: String,
+   /// Whether this is the system's default voice.
+   pub is_default: bool,
+}
+
 pub trait Platform: Sync {
    /// Sends `request` through the platform's own HTTP stack.
    fn send(&self, request: &Request) -> Result<Response, FetchError>;
@@ -1045,6 +1058,19 @@ pub trait Platform: Sync {
    /// sound, or stops that sound without one. Returns once playback starts.
    /// Callers have checked it is a WAV of at most [`crate::wav::MOST`] bytes.
    fn play_sound(&self, _wav: Option<Vec<u8>>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Speaks `text` aloud in `voice` (the system default without one), at
+   /// `volume` percent and `rate` times normal speed. Utterances queue in
+   /// order; returns once queued. Callers have checked the text at most
+   /// 64 KiB, the volume at most 100 and the rate within 0.05 to 20.
+   fn speak(&self, _text: &str, _voice: Option<&str>, _volume: u8, _rate: f32) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The voices [`Self::speak`] can use.
+   fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

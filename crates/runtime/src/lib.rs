@@ -76,6 +76,7 @@ pub mod user_settings;
 pub mod voice_self;
 pub mod wasm;
 pub mod wav;
+pub mod websocket;
 
 pub use platform::{
    Align,
@@ -117,6 +118,7 @@ pub use platform::{
    Rendered,
    SelectEntry,
    ShortcutSpec,
+   SpeechVoice,
    SliderMark,
    Space,
    TapModifiers,
