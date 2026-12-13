@@ -502,16 +502,23 @@ enum PluginFilter {
    Disabled,
 }
 
+/// Which Plugins-tab filter dropdown is open; at most one at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenMenu {
+   None,
+   Filter,
+   Source,
+   Developer,
+}
+
 #[derive(Clone)]
 struct UiState {
    tab:                 Tab,
    filter:              PluginFilter,
-   filter_open:         bool,
-   source_filter:          Option<String>,
-   source_filter_open:     bool,
-   developer_filter:       Option<String>,
-   developer_filter_open:  bool,
-   catalog_filter:         Option<CatalogGroup>,
+   open_menu:           OpenMenu,
+   source_filter:       Option<String>,
+   developer_filter:    Option<String>,
+   catalog_filter:      Option<CatalogGroup>,
    catalog_filter_open: bool,
    #[cfg(any(windows, target_os = "linux"))]
    manifest_open:       bool,
@@ -534,11 +541,9 @@ impl Default for UiState {
       Self {
          tab:                 Tab::General,
          filter:              PluginFilter::All,
-         filter_open:         false,
+         open_menu:           OpenMenu::None,
          source_filter:       None,
-         source_filter_open:  false,
          developer_filter:    None,
-         developer_filter_open: false,
          catalog_filter:      None,
          catalog_filter_open: false,
          #[cfg(any(windows, target_os = "linux"))]
@@ -779,38 +784,41 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter = filter;
-            ui.filter_open = false;
+            ui.open_menu = OpenMenu::None;
          },
          Action::ToggleFilterMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            let open = !ui.filter_open;
-            ui.filter_open = open;
-            ui.source_filter_open = false;
-            ui.developer_filter_open = false;
+            ui.open_menu = if ui.open_menu == OpenMenu::Filter {
+               OpenMenu::None
+            } else {
+               OpenMenu::Filter
+            };
          },
          Action::SetSourceFilter(source) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.source_filter = source;
-            ui.source_filter_open = false;
+            ui.open_menu = OpenMenu::None;
          },
          Action::ToggleSourceMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            let open = !ui.source_filter_open;
-            ui.source_filter_open = open;
-            ui.filter_open = false;
-            ui.developer_filter_open = false;
+            ui.open_menu = if ui.open_menu == OpenMenu::Source {
+               OpenMenu::None
+            } else {
+               OpenMenu::Source
+            };
          },
          Action::SetDeveloperFilter(developer) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.developer_filter = developer;
-            ui.developer_filter_open = false;
+            ui.open_menu = OpenMenu::None;
          },
          Action::ToggleDeveloperMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            let open = !ui.developer_filter_open;
-            ui.developer_filter_open = open;
-            ui.filter_open = false;
-            ui.source_filter_open = false;
+            ui.open_menu = if ui.open_menu == OpenMenu::Developer {
+               OpenMenu::None
+            } else {
+               OpenMenu::Developer
+            };
          },
          Action::SetCatalogFilter(group) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2969,10 +2977,9 @@ fn humanize(name: &str) -> String {
       .filter(|word| !word.is_empty())
       .map(|word| {
          let mut chars = word.chars();
-         match chars.next() {
-            Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-            None => String::new(),
-         }
+         chars.next().map_or_else(String::new, |first| {
+            first.to_ascii_uppercase().to_string() + chars.as_str()
+         })
       })
       .collect::<Vec<_>>()
       .join(" ")
@@ -2991,7 +2998,7 @@ fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
 
 /// Where `plugin` was ported from, from its catalog meta when it has one.
 /// A bundled plugin comes from Sunbird itself, and every `hc-` plugin
-/// arrived through the HaloCord catalog.
+/// arrived through the `HaloCord` catalog.
 fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
    plugin
       .header
@@ -3016,7 +3023,7 @@ fn developer_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
       .developer
       .as_deref()
       .filter(|developer| !developer.trim().is_empty())
-      .or_else(|| plugin.header.author.as_deref())
+      .or(plugin.header.author.as_deref())
       .filter(|developer| !developer.trim().is_empty())
 }
 
