@@ -119,7 +119,7 @@ const SETUP: usize = 8;
 /// prologue saved it, or copied from a register still holding it) and two of
 /// the render's locals, the stack `Div` and the `Rc`, as its arguments, set
 /// up by the steps just before it.
-#[expect(clippy::too_many_lines, reason = "one helper walks prologue, setup and call shape")]
+#[allow(clippy::too_many_lines, reason = "one helper walks prologue, setup and call shape")]
 fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
    let (Some(slot_reg), Some(div_reg), Some(rc_reg)) =
       (isa.slot(), isa.slot_arg(0), isa.slot_arg(1))
