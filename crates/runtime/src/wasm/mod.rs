@@ -201,6 +201,7 @@ pub struct Guest {
    holds:    BTreeMap<String, imports::Held>,
    gif_handler: bool,
    role_handler: bool,
+   shortcut_handler: bool,
    blocking: bool,
    /// Time the guest has run since its tasks last all waited on the host,
    /// for the async budget. Time queued behind other plugins doesn't count.
@@ -245,6 +246,7 @@ pub struct Exports {
    option_hints:  Option<handlers::option_suggestions_handler::Guest>,
    gif:           Option<handlers::gif_handler::Guest>,
    role:          Option<handlers::role_handler::Guest>,
+   shortcut:      Option<handlers::shortcut_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
    voice:         Option<handlers::voice_handler::Guest>,
@@ -286,6 +288,7 @@ impl Exports {
          option_hints:  optional!(option_suggestions_handler),
          gif:           optional!(gif_handler),
          role:          optional!(role_handler),
+         shortcut:      optional!(shortcut_handler),
          account:       optional!(account_handler),
          gateway_send:  optional!(gateway_send_handler),
          voice:         optional!(voice_handler),
@@ -743,6 +746,7 @@ impl Host {
          holds:    BTreeMap::new(),
          gif_handler: false,
          role_handler: false,
+         shortcut_handler: false,
          blocking: false,
          burst:    Duration::ZERO,
          cpu_at:   Duration::ZERO,
@@ -772,6 +776,7 @@ impl Host {
          }
          store.data_mut().gif_handler = instance.gif.is_some();
          store.data_mut().role_handler = instance.role.is_some();
+         store.data_mut().shortcut_handler = instance.shortcut.is_some();
          session.start(Live { store, instance });
          *state = Lifecycle::Running {
             session: Arc::clone(&session),

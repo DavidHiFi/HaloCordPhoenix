@@ -1029,6 +1029,14 @@ impl Platform for Desktop {
       Os::release_global_key(id);
    }
 
+   fn add_global_shortcut_up(&self, id: u64, shortcut: ShortcutSpec) -> Result<(), UiRefusal> {
+      Os::hold_global_key_up(id, &shortcut)
+   }
+
+   fn remove_global_shortcut_up(&self, id: u64) {
+      Os::release_global_key_up(id);
+   }
+
    fn user_panels(&self) -> Result<(), UiRefusal> {
       if user_panel::hooked() {
          Ok(())

@@ -2404,6 +2404,7 @@ pub enum Mounted {
    Button(u64),
    Shortcut(u64),
    GlobalShortcut(u64),
+   GlobalShortcutUp(u64),
    DoubleTap(u64),
    Page(u64),
    FolderIcon(u64),
@@ -2434,6 +2435,12 @@ impl Drop for Mounted {
             lock(&MOUNTS).remove(&id);
             if let Some(platform) = crate::platform() {
                platform.remove_global_shortcut(id);
+            }
+         },
+         Self::GlobalShortcutUp(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.remove_global_shortcut_up(id);
             }
          },
          Self::DoubleTap(id) => actions::remove_tap(id),
@@ -3183,6 +3190,37 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::Failed)
    }
 
+   fn add_global_shortcut_up(
+      &mut self,
+      tag: u32,
+      shortcut: ui::Shortcut,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if !self.shortcut_handler {
+         return Err(ui::UiError::Refused);
+      }
+      if !global_shortcut_ok(&shortcut) {
+         return Err(ui::UiError::Invalid);
+      }
+      let id = next_id();
+      platform
+         .add_global_shortcut_up(id, ShortcutSpec {
+            key: shortcut.key.into(),
+            ctrl: shortcut.ctrl,
+            shift: shortcut.shift,
+            alt: shortcut.alt,
+         })
+         .map_err(refusal)?;
+      lock(&MOUNTS).insert(id, Mount {
+         session: self.session.clone(),
+         tag,
+      });
+      self
+         .table
+         .push(Mounted::GlobalShortcutUp(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
    fn add_double_tap(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
       self.add_double_tap_with_modifier(tag, None)
    }
@@ -3506,6 +3544,24 @@ pub(crate) fn place_here() -> Place {
 /// Sends a press to the plugin that mounted the button with platform id `id`.
 pub fn pressed(id: u64) {
    send_mounted(id, None, UiEvent::Press);
+}
+
+/// Sends a shortcut release to the plugin that took it up with platform id `id`.
+pub fn released(id: u64) {
+   let Some((session, tag)) = lock(&MOUNTS)
+      .get(&id)
+      .and_then(|mount| Some((mount.session.upgrade()?, mount.tag)))
+   else {
+      return;
+   };
+   session.run(Box::new(move |accessor, exports| {
+      Box::pin(async move {
+         match exports.shortcut.as_ref() {
+            Some(handler) => handler.call_on_shortcut_released(accessor, tag).await,
+            None => Ok(()),
+         }
+      })
+   }));
 }
 
 /// A press on the dropdown row of button `id` sending `toggled` to `tag`.

@@ -510,6 +510,25 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "shortcut-handler",
+         grant:   None,
+         methods: &["shortcut_released"],
+         items:   quote! {
+            /// A global shortcut from `add_global_shortcut_up` was let go.
+            async fn shortcut_released(_tag: Tag) {}
+         },
+         forward: quote! {
+            impl #handlers::shortcut_handler::Guest for SunbirdExports {
+               async fn on_shortcut_released(tag: u32) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::shortcut_released(tag).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "account-handler",
          grant:   None,
          methods: &["account_switched"],

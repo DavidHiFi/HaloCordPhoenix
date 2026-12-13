@@ -1036,6 +1036,18 @@ pub trait Platform: Sync {
 
    fn remove_global_shortcut(&self, _id: u64) {}
 
+   /// Takes `shortcut`'s release from everywhere for wasm shortcut `id`. A
+   /// release reaches [`crate::wasm_shortcut_released`].
+   fn add_global_shortcut_up(
+      &self,
+      _id: u64,
+      _shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_global_shortcut_up(&self, _id: u64) {}
+
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)

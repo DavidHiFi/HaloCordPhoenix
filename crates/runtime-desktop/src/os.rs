@@ -102,6 +102,18 @@ pub trait DesktopOs {
 
    /// Gives global shortcut `id` back.
    fn release_global_key(_id: u64) {}
+
+   /// Takes `shortcut`'s release from every program for wasm shortcut `id`,
+   /// whose releases reach [`phoenix_runtime::wasm_shortcut_released`].
+   fn hold_global_key_up(
+      _id: u64,
+      _shortcut: &phoenix_runtime::ShortcutSpec,
+   ) -> Result<(), phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Gives global shortcut release `id` back.
+   fn release_global_key_up(_id: u64) {}
 }
 
 #[cfg(target_os = "linux")] pub use linux::Linux as Os;
@@ -429,6 +441,17 @@ mod windows {
          hotkeys::release(id);
       }
 
+      fn hold_global_key_up(
+         id: u64,
+         shortcut: &phoenix_runtime::ShortcutSpec,
+      ) -> Result<(), phoenix_runtime::UiRefusal> {
+         hotkeys::hold_up(id, shortcut)
+      }
+
+      fn release_global_key_up(id: u64) {
+         hotkeys::release_up(id);
+      }
+
       fn save_path(name: &str) -> Result<Option<std::path::PathBuf>, phoenix_runtime::UiRefusal> {
          use std::os::windows::ffi::OsStringExt;
 
@@ -553,8 +576,15 @@ mod windows {
    /// while any program is focused and Discord's UI thread never waits.
    mod hotkeys {
       use std::{
+         ffi::c_void,
          sync::{
+            Mutex,
             OnceLock,
+            PoisonError,
+            atomic::{
+               AtomicIsize,
+               Ordering,
+            },
             mpsc,
          },
          time::Duration,
@@ -570,6 +600,14 @@ mod windows {
       const MOD_SHIFT: u32 = 0x0004;
       const MOD_NOREPEAT: u32 = 0x4000;
       const WM_HOTKEY: u32 = 0x0312;
+      const WM_KEYDOWN: u32 = 0x0100;
+      const WM_KEYUP: u32 = 0x0101;
+      const WM_SYSKEYDOWN: u32 = 0x0104;
+      const WM_SYSKEYUP: u32 = 0x0105;
+      const WH_KEYBOARD_LL: i32 = 13;
+      const VK_SHIFT: i32 = 0x10;
+      const VK_CONTROL: i32 = 0x11;
+      const VK_MENU: i32 = 0x12;
       /// `WM_APP`, posted to wake the thread for new asks.
       const WM_ASK: u32 = 0x8000;
       const PM_NOREMOVE: u32 = 0;
@@ -602,11 +640,21 @@ mod windows {
          fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
          fn PeekMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
          fn PostThreadMessageW(thread: u32, msg: u32, wparam: usize, lparam: isize) -> i32;
+         fn SetWindowsHookExW(
+            kind: i32,
+            proc: unsafe extern "system" fn(i32, usize, isize) -> isize,
+            module: isize,
+            thread: u32,
+         ) -> isize;
+         fn UnhookWindowsHookEx(hook: isize) -> i32;
+         fn CallNextHookEx(hook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
+         fn GetAsyncKeyState(key: i32) -> i16;
       }
 
       #[link(name = "kernel32")]
       unsafe extern "system" {
          fn GetCurrentThreadId() -> u32;
+         fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut isize) -> i32;
       }
 
       enum Ask {
@@ -617,6 +665,161 @@ mod windows {
             done: mpsc::SyncSender<bool>,
          },
          Release(u64),
+         HoldUp {
+            id:   u64,
+            mods: u32,
+            vk:   u32,
+            done: mpsc::SyncSender<bool>,
+         },
+         ReleaseUp(u64),
+      }
+
+      /// The releases `add-global-shortcut-up` is waiting on, and which of
+      /// their keys are down now. The low-level keyboard hook reads and
+      /// writes it on this module's thread, where the asks are answered too,
+      /// so the lock is never held across a message pump.
+      #[derive(Default)]
+      struct UpState {
+         /// `(modifiers, vk, wasm id)` still registered, modifiers as
+         /// [`modifiers`] without `MOD_NOREPEAT`.
+         want: Vec<(u32, u32, u64)>,
+         /// `(modifiers at key-down, vk)` currently held.
+         down: Vec<(u32, u32)>,
+      }
+
+      impl UpState {
+         /// Notes a key-down whose modifiers match a registration.
+         fn down(&mut self, mods: u32, vk: u32) {
+            if self.want.iter().any(|(want_mods, want_vk, _)| *want_mods == mods && *want_vk == vk)
+               && !self.down.contains(&(mods, vk))
+            {
+               self.down.push((mods, vk));
+            }
+         }
+
+         /// Notes a key-up: the wasm ids whose modifiers were held at that
+         /// key's key-down, so letting Ctrl go first still releases.
+         fn up(&mut self, vk: u32) -> Vec<u64> {
+            let Some(at) = self.down.iter().position(|(_, down_vk)| *down_vk == vk) else {
+               return Vec::new();
+            };
+            let (mods, _) = self.down.remove(at);
+            self.want
+               .iter()
+               .filter(|(want_mods, want_vk, _)| *want_mods == mods && *want_vk == vk)
+               .map(|(_, _, id)| *id)
+               .collect()
+         }
+
+         /// Forgets wasm id `id` and any key-down only it was waiting on.
+         fn release(&mut self, id: u64) {
+            self.want.retain(|(_, _, want_id)| *want_id != id);
+            self.down
+               .retain(|combo| self.want.iter().any(|(mods, vk, _)| (mods, vk) == combo));
+         }
+      }
+
+      static UP: Mutex<UpState> = Mutex::new(UpState {
+         want: Vec::new(),
+         down: Vec::new(),
+      });
+      /// The low-level keyboard hook while any release is registered, else 0.
+      static UP_HOOK: AtomicIsize = AtomicIsize::new(0);
+
+      /// `KBDLLHOOKSTRUCT`, of which only the virtual-key code is read.
+      #[repr(C)]
+      struct KbdLl {
+         vk: u32,
+      }
+
+      /// The modifier flags held right now, minus `MOD_NOREPEAT`.
+      fn mods_now() -> u32 {
+         // SAFETY: `GetAsyncKeyState` on the three modifier keys.
+         unsafe {
+            (if GetAsyncKeyState(VK_CONTROL) < 0 {
+               MOD_CONTROL
+            } else {
+               0
+            }) | (if GetAsyncKeyState(VK_MENU) < 0 {
+               MOD_ALT
+            } else {
+               0
+            }) | (if GetAsyncKeyState(VK_SHIFT) < 0 {
+               MOD_SHIFT
+            } else {
+               0
+            })
+         }
+      }
+
+      /// Watches key-downs and key-ups for [`UpState`] and passes every key
+      /// on: `RegisterHotKey` still owns the press, this only sees releases.
+      unsafe extern "system" fn up_hook(code: i32, wparam: usize, lparam: isize) -> isize {
+         if code == 0 && lparam != 0 {
+            // SAFETY: a low-level keyboard hook's `lparam` is a live
+            // `KBDLLHOOKSTRUCT`, whose first field is the virtual-key code.
+            let vk = unsafe { (*(lparam as *const KbdLl)).vk };
+            match u32::try_from(wparam).unwrap_or(0) {
+               WM_KEYDOWN | WM_SYSKEYDOWN => {
+                  UP.lock()
+                     .unwrap_or_else(PoisonError::into_inner)
+                     .down(mods_now(), vk);
+               },
+               WM_KEYUP | WM_SYSKEYUP => {
+                  let ids = UP
+                     .lock()
+                     .unwrap_or_else(PoisonError::into_inner)
+                     .up(vk);
+                  for id in ids {
+                     phoenix_runtime::wasm_shortcut_released(id);
+                  }
+               },
+               _ => {},
+            }
+         }
+         // SAFETY: the next hook in the chain, or the system's own handling
+         // without one in this process.
+         unsafe { CallNextHookEx(UP_HOOK.load(Ordering::Relaxed), code, wparam, lparam) }
+      }
+
+      /// Hooks low-level keyboard events on this thread, or reuses the hook
+      /// already there. Runs as an ask on the hotkeys thread, which pumps the
+      /// messages the hook runs from.
+      fn hook_up() -> bool {
+         if UP_HOOK.load(Ordering::Relaxed) != 0 {
+            return true;
+         }
+         let mut module = 0isize;
+         // SAFETY: the flags ask for the module holding `up_hook` itself,
+         // without taking a reference on it.
+         let found = unsafe {
+            GetModuleHandleExW(0x4 | 0x2, up_hook as *const () as *const c_void, &mut module) != 0
+         };
+         // SAFETY: a global low-level keyboard hook on the calling thread.
+         let hook = unsafe {
+            SetWindowsHookExW(
+               WH_KEYBOARD_LL,
+               up_hook,
+               if found { module } else { 0 },
+               0,
+            )
+         };
+         if hook == 0 {
+            return false;
+         }
+         UP_HOOK.store(hook, Ordering::Relaxed);
+         true
+      }
+
+      /// Unhooks [`hook_up`]'s hook when the last release goes.
+      fn unhook_up() {
+         let hook = UP_HOOK.swap(0, Ordering::Relaxed);
+         if hook != 0 {
+            // SAFETY: a hook this module installed and has not taken down.
+            unsafe {
+               UnhookWindowsHookEx(hook);
+            };
+         }
       }
 
       /// One registered key and the wasm shortcuts that share it.
@@ -716,6 +919,31 @@ mod windows {
       pub fn release(id: u64) {
          if let Some(thread) = THREAD.get().and_then(Option::as_ref) {
             send(thread, Ask::Release(id));
+         }
+      }
+
+      pub fn hold_up(id: u64, shortcut: &ShortcutSpec) -> Result<(), UiRefusal> {
+         let vk = virtual_key(&shortcut.key).ok_or(UiRefusal::NotFoundInThisBuild)?;
+         let thread = thread().ok_or(UiRefusal::Failed)?;
+         let (done, answer) = mpsc::sync_channel(1);
+         let ask = Ask::HoldUp {
+            id,
+            mods: modifiers(shortcut) & !MOD_NOREPEAT,
+            vk,
+            done,
+         };
+         if !send(thread, ask) {
+            return Err(UiRefusal::Failed);
+         }
+         match answer.recv_timeout(Duration::from_secs(2)) {
+            Ok(true) => Ok(()),
+            _ => Err(UiRefusal::Failed),
+         }
+      }
+
+      pub fn release_up(id: u64) {
+         if let Some(thread) = THREAD.get().and_then(Option::as_ref) {
+            send(thread, Ask::ReleaseUp(id));
          }
       }
 
@@ -822,12 +1050,37 @@ mod windows {
                   }
                });
             },
+            Ask::HoldUp { id, mods, vk, done } => {
+               let mut up = UP.lock().unwrap_or_else(PoisonError::into_inner);
+               up.want.push((mods, vk, id));
+               let held = hook_up();
+               if !held {
+                  up.release(id);
+               }
+               drop(up);
+               let _ = done.send(held);
+            },
+            Ask::ReleaseUp(id) => {
+               let empty = {
+                  let mut up = UP.lock().unwrap_or_else(PoisonError::into_inner);
+                  up.release(id);
+                  up.want.is_empty()
+               };
+               if empty {
+                  unhook_up();
+               }
+            },
          }
       }
 
       #[cfg(test)]
       mod tests {
-         use super::virtual_key;
+         use super::{
+            MOD_ALT,
+            MOD_CONTROL,
+            UpState,
+            virtual_key,
+         };
 
          #[test]
          fn key_names_map_to_virtual_keys() {
@@ -843,6 +1096,44 @@ mod windows {
             assert_eq!(virtual_key("f0"), None);
             assert_eq!(virtual_key("volumeup"), None);
             assert_eq!(virtual_key(""), None);
+         }
+
+         fn up_state() -> UpState {
+            let mut state = UpState::default();
+            state.want.push((MOD_CONTROL, 0x4D, 7));
+            state.want.push((MOD_CONTROL, 0x4D, 9));
+            state.want.push((MOD_ALT, 0x4D, 11));
+            state
+         }
+
+         #[test]
+         fn a_release_fires_once_for_the_modifiers_held_at_key_down() {
+            let mut state = up_state();
+            state.down(MOD_CONTROL, 0x4D);
+            state.down(MOD_CONTROL, 0x4D);
+            assert_eq!(state.up(0x4D), [7, 9]);
+            assert_eq!(state.up(0x4D), Vec::<u64>::new());
+         }
+
+         #[test]
+         fn a_release_without_a_matching_key_down_fires_nothing() {
+            let mut state = up_state();
+            assert_eq!(state.up(0x4D), Vec::<u64>::new());
+            state.down(MOD_CONTROL, 0x4D);
+            assert_eq!(state.up(0x51), Vec::<u64>::new());
+            assert_eq!(state.up(0x4D), [7, 9]);
+         }
+
+         #[test]
+         fn a_released_registration_stops_waiting() {
+            let mut state = up_state();
+            state.release(7);
+            state.down(MOD_CONTROL, 0x4D);
+            assert_eq!(state.up(0x4D), [9]);
+            state.release(9);
+            state.down(MOD_CONTROL, 0x4D);
+            assert_eq!(state.up(0x4D), Vec::<u64>::new());
+            assert!(state.want.iter().any(|(_, _, id)| *id == 11));
          }
       }
    }

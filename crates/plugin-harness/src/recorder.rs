@@ -579,6 +579,11 @@ impl Platform for Recorder {
       self.free(&format!("shortcut {id}"));
    }
 
+   fn remove_global_shortcut_up(&self, id: u64) {
+      record(format!("remove_global_shortcut_up {id:?}"));
+      self.free(&format!("shortcut up {id}"));
+   }
+
    fn show_user_panel(&self, id: u64, panel: Option<&PanelSpec>) {
       record(format!("show_user_panel {id:?} {panel:?}"));
       match panel {
@@ -691,6 +696,21 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       self.keep(format!("shortcut {id}"));
+      Ok(())
+   }
+
+   fn add_global_shortcut_up(
+      &self,
+      id: u64,
+      shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
+      if !self.asked(
+         "add_global_shortcut_up",
+         format!("add_global_shortcut_up {id:?} {shortcut:?}"),
+      ) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      self.keep(format!("shortcut up {id}"));
       Ok(())
    }
 

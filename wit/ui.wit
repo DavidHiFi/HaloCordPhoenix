@@ -490,6 +490,11 @@ interface ui {
    /// focused. It needs Ctrl or Alt, or a key from F13 to F24 alone. `failed` when another
    /// program already holds it. Desktop on Windows only.
    add-global-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
+   /// Sends `shortcut-released` to `tag` when `shortcut` is let go anywhere, for as long as
+   /// this is held: the release half of a hold-to-talk key. The shortcut must be one
+   /// `add-global-shortcut` takes, and its modifiers are the ones held when the key went
+   /// down. Desktop on Windows only.
+   add-global-shortcut-up: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
    /// Asks `ui-handler.double-tapped` on each double tap on a message (double click on Desktop).
    add-double-tap: func(tag: u32) -> result<mounted, ui-error>;
    enum tap-modifier { ctrl, shift }
@@ -534,6 +539,11 @@ interface role-handler {
    use types.{snowflake};
 
    on-role-press: async func(tag: u32, role: snowflake);
+}
+
+interface shortcut-handler {
+   /// A global shortcut from `ui.add-global-shortcut-up` was let go.
+   on-shortcut-released: async func(tag: u32);
 }
 
 interface ui-handler {
