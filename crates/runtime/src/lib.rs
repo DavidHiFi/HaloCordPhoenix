@@ -117,6 +117,7 @@ pub use platform::{
    SidebarPerson,
    SidebarRow,
    SliderMark,
+   SpeechVoice,
    Space,
    TapModifiers,
    TextStyle,
