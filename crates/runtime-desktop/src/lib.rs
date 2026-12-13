@@ -590,6 +590,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   // Stereo hooks belong to the hc-stereo-loader native plugin, not startup.
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("streamer_mode", || streamer_mode::install(&ix, home));
    feature("user_volume", || user_volume::install(&image, &ix, home));
