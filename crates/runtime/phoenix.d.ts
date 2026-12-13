@@ -1161,6 +1161,8 @@ declare namespace Phoenix {
     reload(): boolean;
     /// Returns the persisted quick-CSS overlay from `themes.json`.
     quickCss(): string;
+    /// Saves stylesheet text as the persisted quick-CSS overlay, layered over the active theme.
+    setQuickCss(css: string): void;
     clear(): void;
     openThemesDir(): void;
   }

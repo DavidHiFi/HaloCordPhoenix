@@ -662,7 +662,7 @@ fn reload_watched(watched: &WatchedTheme) -> Result<(bool, Option<FileStamp>), S
    let (quick_css, picked) = {
       let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       (
-         state.config.quick_css.clone(),
+         state.config.quick_css_layer().to_owned(),
          state.config.picked(&watched.file),
       )
    };
@@ -781,10 +781,11 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
    if !parsed.is_active() {
       return Err(format!("theme {file} sets no supported tokens"));
    }
-   let combined = if state.config.quick_css.trim().is_empty() {
+   let layer = state.config.quick_css_layer();
+   let combined = if layer.trim().is_empty() {
       parsed
    } else {
-      parsed.merge(&ThemeSpec::parse_css(&state.config.quick_css))
+      parsed.merge(&ThemeSpec::parse_css(layer))
    };
    let cached = CachedSpec::from_spec(&combined);
    let gen_id = commit_generation(&mut state);
@@ -885,6 +886,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
          .is_some_and(|file| state.config.settings.get(file) != cfg.settings.get(file));
       if state.home.as_deref() != Some(home.as_path())
          || state.config.active != cfg.active
+         || state.config.quick_css_on != cfg.quick_css_on
          || picks_moved
       {
          continue;
@@ -926,6 +928,76 @@ pub fn quick_css() -> String {
       .config
       .quick_css
       .clone()
+}
+
+/// Whether the persisted `quick_css` layers over the active theme.
+#[must_use]
+pub fn quick_css_on() -> bool {
+   STATE
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .config
+      .quick_css_on
+}
+
+/// Switches the persisted `quick_css` layer on or off, keeping its text,
+/// and saves the switch in `themes.json`. Like [`set_quick_css`], an active
+/// ephemeral override stays on screen while the switch is saved.
+pub fn set_quick_css_on(on: bool) -> Result<(), String> {
+   for _ in 0..3 {
+      let (home, mut cfg) = {
+         let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+         let Some(home) = state.home.clone() else {
+            return Err("sunbird home directory is not initialized".to_owned());
+         };
+         (home, state.config.clone())
+      };
+      cfg.quick_css_on = on;
+      let themes_dir = home.join("themes");
+      let initial_stamp = cfg
+         .active
+         .as_deref()
+         .and_then(|file| file_stamp(&themes_dir, file));
+      let cached = load_active_spec(&themes_dir, &cfg).and_then(|s| CachedSpec::from_spec(&s));
+
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      let picks_moved = cfg
+         .active
+         .as_deref()
+         .is_some_and(|file| state.config.settings.get(file) != cfg.settings.get(file));
+      if state.home.as_deref() != Some(home.as_path())
+         || state.config.active != cfg.active
+         || state.config.quick_css != cfg.quick_css
+         || picks_moved
+      {
+         continue;
+      }
+      state.config.quick_css_on = on;
+      let apply_now = if state.ephemeral_active || !saved_shown() {
+         None
+      } else {
+         let gen_id = commit_generation(&mut state);
+         sync_radius_scale_for_state(&state, cached.as_ref());
+         state.active_spec = cached;
+         let watch = cfg
+            .active
+            .as_deref()
+            .and_then(|file| make_watch(themes_dir, file, true, gen_id, initial_stamp));
+         Some((gen_id, watch))
+      };
+      drop(state);
+      if let Some((gen_id, watch)) = apply_now {
+         publish_watch(gen_id, watch);
+         request_apply();
+      }
+      if let Err(err) = persist() {
+         log::warn!("mana theme: {err}");
+         return Err(err);
+      }
+      return Ok(());
+   }
+   log::warn!("mana theme: set_quick_css_on aborted after concurrent theme switches");
+   Err("concurrent theme switch while saving quick CSS switch".to_owned())
 }
 
 /// What `themes.json` keeps picked for `file`'s `@param`s.
@@ -989,10 +1061,11 @@ fn show_settings() -> Result<(), String> {
       let themes_dir = home.join("themes");
       let (spec, initial_stamp) = read_theme_file_stamped(&themes_dir, file)?;
       let spec = spec.with_picked(cfg.picked(file));
-      let spec = if cfg.quick_css.trim().is_empty() {
+      let layer = cfg.quick_css_layer();
+      let spec = if layer.trim().is_empty() {
          spec
       } else {
-         spec.merge(&ThemeSpec::parse_css(&cfg.quick_css))
+         spec.merge(&ThemeSpec::parse_css(layer))
       };
       let cached = CachedSpec::from_spec(&spec);
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1001,6 +1074,7 @@ fn show_settings() -> Result<(), String> {
       }
       if state.config.settings.get(file) != cfg.settings.get(file)
          || state.config.quick_css != cfg.quick_css
+         || state.config.quick_css_on != cfg.quick_css_on
       {
          continue;
       }
@@ -2149,9 +2223,10 @@ mod tests {
       save_config(
          &tmp.join("themes.json"),
          &ThemeConfig {
-            active:    Some("base.theme.css".to_owned()),
-            quick_css: String::new(),
-            settings:  std::collections::BTreeMap::new(),
+            active:       Some("base.theme.css".to_owned()),
+            quick_css:    String::new(),
+            quick_css_on: true,
+            settings:     std::collections::BTreeMap::new(),
          },
       )
       .expect("save initial config");
@@ -2166,6 +2241,17 @@ mod tests {
       let persisted = load_config(&tmp.join("themes.json"));
       assert_eq!(persisted.active.as_deref(), Some("base.theme.css"));
       assert_eq!(persisted.quick_css, ":root { --radius-scale: 1.8; }");
+
+      // Switching quick CSS off keeps its text and shows the base theme.
+      assert!(quick_css_on());
+      set_quick_css_on(false).expect("switch quick css off");
+      assert!(!quick_css_on());
+      assert_eq!(quick_css(), ":root { --radius-scale: 1.8; }");
+      assert_eq!(radius_scale(), Some(1.2));
+      assert!(!load_config(&tmp.join("themes.json")).quick_css_on);
+      set_quick_css_on(true).expect("switch quick css on");
+      assert!(quick_css_on());
+      assert_eq!(radius_scale(), Some(1.8));
 
       // While an ephemeral JS override is active, set_quick_css persists the
       // text but leaves the ephemeral override on screen.
@@ -2195,9 +2281,10 @@ mod tests {
       )
       .expect("write base css");
       let config = ThemeConfig {
-         active:    Some("base.theme.css".to_owned()),
-         quick_css: String::new(),
-         settings:  std::collections::BTreeMap::new(),
+         active:       Some("base.theme.css".to_owned()),
+         quick_css:    String::new(),
+         quick_css_on: true,
+         settings:     std::collections::BTreeMap::new(),
       };
       save_config(&tmp.join("themes.json"), &config).expect("save config");
 

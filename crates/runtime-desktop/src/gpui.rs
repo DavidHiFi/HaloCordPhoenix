@@ -607,6 +607,11 @@ enum Action {
    DeleteTheme(String),
    /// Opens a theme's `@param` settings.
    ThemeSettings(String),
+   EditQuickCss,
+   ToggleQuickCss,
+   SetThemeFilter(themes::ThemeFilter),
+   ReloadThemes,
+   ThemeCode(String),
    OpenThemesFolder,
    OpenPluginsFolder,
    /// A native `Select`'s options, picked by index.
@@ -706,6 +711,7 @@ unsafe fn switch_callback(
          },
          Action::TogglePlugin(name) => phoenix_runtime::set_enabled(&name, on),
          Action::ToggleTheme(file) => themes::toggle(file, on),
+         Action::ToggleQuickCss => themes::toggle_quick_css(on),
          _ => {},
       }
    });
@@ -850,8 +856,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          #[cfg(windows)]
          Action::Window(step) => window_card::run(step),
          Action::ImportThemeUrl => themes::import_url(),
-         Action::DeleteTheme(file) => themes::delete(file),
+         Action::DeleteTheme(file) => themes::confirm_delete(file),
          Action::ThemeSettings(file) => themes::open_settings(file),
+         Action::EditQuickCss => themes::open_quick_css(),
+         Action::SetThemeFilter(filter) => themes::set_filter(filter),
+         Action::ReloadThemes => crate::settings::refresh(),
+         Action::ThemeCode(file) => themes::open_theme_code(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
          Action::InstallCatalog(name) => {
