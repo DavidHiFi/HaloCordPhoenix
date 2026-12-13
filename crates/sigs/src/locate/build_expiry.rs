@@ -55,6 +55,107 @@ pub struct BuildExpiry {
 /// than assumed. Windows 0.1.0.2383 zeroes the tag on entry and branches past
 /// the tail, so there the tail goes over that branch.
 pub fn state(ix: &Index<'_>) -> Found<BuildExpiry> {
+   let found = candidates(ix)
+      .iter()
+      .filter(|func| opens(&func.head(OPENING)))
+      .filter_map(|func| expiry(ix, func))
+      .collect::<Vec<_>>();
+   crate::one("build expiry state", &found)
+}
+
+/// The state's twin that answers through the return slot, which some builds
+/// keep beside the one [`state`] finds and read for the "This build expires
+/// in N days" nag and "Build expired" (Linux x86-64 2.0.100825 and
+/// 2.0.101321). [`state`] passes it over: its zero tag is stored where two
+/// paths meet, so no straight path proves the zero.
+///
+/// The twin opens like the state and holds the same two constants. Its entry
+/// zeroes a register, a head of compares branches to a store of that
+/// register through the slot, and nothing but moving the slot into the
+/// return register follows before the return. The tail is written over that
+/// branch, so the entry falls through to it with the register still zero.
+///
+/// `Ok(None)` when no candidate has such a tail: other builds keep only the
+/// state.
+pub fn twin(ix: &Index<'_>) -> Found<Option<BuildExpiry>> {
+   let slot = ix.isa.slot().ok_or_else(|| "no return slot on this ISA".to_owned())?;
+   let found = candidates(ix)
+      .iter()
+      .filter(|func| opens(&func.head(OPENING)))
+      .filter(|func| expiry(ix, func).is_none())
+      .filter_map(|func| {
+         let steps = func.steps();
+         (holds(&steps, EXPIRY) && holds(&steps, NAG)).then_some(())?;
+         branch_tail(&steps, slot).map(|(site, tail, len)| {
+            BuildExpiry {
+               state: site,
+               tail,
+               len,
+            }
+         })
+      })
+      .collect::<Vec<_>>();
+   match found[..] {
+      [] => Ok(None),
+      [only] => Ok(Some(only)),
+      _ => Err(format!("build expiry twin matched {} times", found.len())),
+   }
+}
+
+/// The twin's tail: the entry zeroes `reg`, then only compares up to a
+/// conditional branch whose target stores `reg` (4 bytes) through `slot` and
+/// returns the slot. Returns the branch's address, the store's and the
+/// tail's length.
+fn branch_tail(steps: &[Step], slot: u8) -> Option<(usize, usize, usize)> {
+   let Op::Imm { reg, value: 0 } = steps.first()?.op else {
+      return None;
+   };
+   let branch = steps.iter().take(OPENING).position(|step| matches!(step.op, Op::Branch(_)))?;
+   let Op::Branch(target) = steps[branch].op else {
+      return None;
+   };
+   // Between the zeroing and the branch, nothing writes a register: only
+   // compares of fields or registers, which set flags.
+   let head_clean = steps[1..branch].iter().all(|step| {
+      matches!(step.op, Op::CmpMem { .. } | Op::Cmp { .. } | Op::TestMem { .. })
+         && step.writes == 0
+   });
+   if !head_clean {
+      return None;
+   }
+   let at = steps.iter().position(|step| step.at == target)?;
+   let stores_zero = matches!(
+      steps[at].op,
+      Op::Store { value: Value::Reg(stored), base, offset: 0, size: 4 }
+         if stored == reg && base == slot
+   );
+   if !stores_zero {
+      return None;
+   }
+   let after = steps.get(at + 1..)?;
+   let ret = after.iter().position(|step| step.op == Op::Ret)?;
+   let moves_slot = after[..ret]
+      .iter()
+      .all(|step| matches!(step.op, Op::Move { dst: 0, src } if src == slot));
+   if ret > 1 || !moves_slot {
+      return None;
+   }
+   let end = after[ret].at + usize::from(after[ret].len);
+   let (site, len) = (steps[branch].at, end - steps[at].at);
+   // The tail covers the branch and what follows it: no direct jump may land
+   // inside what it overwrites.
+   let lands_inside = steps.iter().any(|step| {
+      matches!(step.op, Op::Branch(to) | Op::Jump(to) if to > site && to < site + len)
+   });
+   if lands_inside {
+      return None;
+   }
+   Some((site, steps[at].at, len))
+}
+
+/// What the functions panicking in `build_expiry.rs` call, two calls deep,
+/// and what the callers of the ones holding both constants call beside them.
+fn candidates<'a>(ix: &'a Index<'_>) -> Vec<Func<'a>> {
    let callees = |func: &Func<'_>| {
       func
          .calls()
@@ -78,12 +179,7 @@ pub fn state(ix: &Index<'_>) -> Found<BuildExpiry> {
    near.extend(beside);
    near.sort_unstable_by_key(|func| func.start);
    near.dedup_by_key(|func| func.start);
-   let found = near
-      .iter()
-      .filter(|func| opens(&func.head(OPENING)))
-      .filter_map(|func| expiry(ix, func))
-      .collect::<Vec<_>>();
-   crate::one("build expiry state", &found)
+   near
 }
 
 /// A one-byte load of the channel, then a compare on it, or a compare of
