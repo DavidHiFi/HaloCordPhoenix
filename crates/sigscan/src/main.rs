@@ -289,6 +289,11 @@ fn check(
          .map_err(Clone::clone),
    );
    report(
+      "hidden-app video",
+      locate::video_policy::set_app_visible(ix)
+         .map(|found| format!("{} flag {:#x}", at(found.func), found.flag)),
+   );
+   report(
       "handler ok word",
       registry
          .as_ref()
