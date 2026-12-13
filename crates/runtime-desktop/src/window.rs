@@ -117,10 +117,12 @@ pub const MAX_SHADE: u8 = 65;
 /// menu starts to read through it.
 pub const MIN_MENU_OPACITY: u8 = 80;
 
-/// Catppuccin Mocha's base: the house glass tint, close to the colour
-/// Windows' own caption glass reads as, so the titlebar and body join without
-/// a step, and the house solid surface for menus.
+/// Catppuccin Mocha's base: the house solid surface for menus.
+/// Catppuccin Mocha's crust: the house glass tint at 55 percent in the
+/// accent, the one material every window uses when Windows draws the
+/// caption, so the titlebar and body join without a step.
 const MOCHA_BASE: Color = Color::rgb(0x1e, 0x1e, 0x2e);
+const MOCHA_CRUST: Color = Color::rgb(0x11, 0x11, 0x1b);
 
 impl Default for WindowConfig {
    fn default() -> Self {
@@ -128,8 +130,8 @@ impl Default for WindowConfig {
          native_titlebar: true,
          hide_title_row:  true,
          glass:           Glass::Frosted,
-         tint:            MOCHA_BASE,
-         strength:        25,
+         tint:            MOCHA_CRUST,
+         strength:        55,
          shade:           50,
          menu_fill:       MOCHA_BASE,
          menu_opacity:    100,
@@ -435,6 +437,17 @@ mod tests {
    fn tint_drops_alpha_and_packs_for_windows() {
       let config = WindowConfig::parse("tint=#11111b80\nstrength=55\n");
       assert_eq!(config.tint.a, u8::MAX);
+      assert_eq!(config.accent_tint(), 0x8c1b_1111);
+   }
+
+   #[test]
+   fn defaults_are_one_titlebar_over_house_glass() {
+      let config = WindowConfig::default();
+      assert!(config.native_titlebar);
+      assert!(config.hide_title_row);
+      assert_eq!(config.glass, Glass::Frosted);
+      assert_eq!(config.tint, phoenix_themes::Color::rgb(0x11, 0x11, 0x1b));
+      assert_eq!(config.strength, 55);
       assert_eq!(config.accent_tint(), 0x8c1b_1111);
    }
 
