@@ -862,6 +862,18 @@ pub const LOCATORS: &[Locator] = &[
          }
       },
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "search result menu",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         let channel = menu::message_context_menu(ix)?.message_channel_offset;
+         menu::search_menu(ix, channel).map(|build| format!("{build:#x}"))
+      },
+   },
    Locator {
       name:     "menu submenu",
       families: DESKTOP,

@@ -70,6 +70,7 @@ pub enum Hold {
    AlwaysTrust,
    OriginalImages,
    AdvancedPermissions,
+   SearchMessageActions,
 }
 
 struct Held {
@@ -113,6 +114,7 @@ impl Hold {
          Self::AlwaysTrust => "link prompts",
          Self::OriginalImages => "image size",
          Self::AdvancedPermissions => "permissions view",
+         Self::SearchMessageActions => "search result menu",
       }
    }
 }
@@ -198,6 +200,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::AdvancedPermissions => crate::advanced_permissions::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::AdvancedPermissions => false,
+      Hold::SearchMessageActions => crate::context_menu::supports_search(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
       #[cfg(all(windows, x86_desktop))]
@@ -286,6 +289,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::AlwaysTrust
          | Hold::OriginalImages
          | Hold::AdvancedPermissions
+         | Hold::SearchMessageActions
          | Hold::StreamQuality
          | Hold::SuperReactions
          | Hold::HiddenCalls
@@ -350,6 +354,9 @@ fn apply(held: &[Held]) {
    #[cfg(all(windows, x86_desktop))]
    crate::advanced_permissions::enable(
       held.iter().any(|entry| entry.hold == Hold::AdvancedPermissions),
+   );
+   crate::context_menu::search_message_rows(
+      held.iter().any(|entry| entry.hold == Hold::SearchMessageActions),
    );
    crate::user_volume::boost(held.iter().any(|entry| entry.hold == Hold::VolumeBoost));
    call_buttons::hide(held.iter().any(|entry| entry.hold == Hold::HiddenCalls));

@@ -408,6 +408,9 @@ interface ui {
    add-message-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the context menu on a person, a channel or a server. Desktop only.
    add-menu-action: func(tag: u32, target: menu-target, action: menu-action) -> result<action, ui-error>;
+   /// A row in the menu on a message search result, with `add-message-action`'s callbacks. The
+   /// `search-message-actions` tweak shows the message menu's plugin rows there too. Desktop only.
+   add-search-action: func(tag: u32, action: message-action) -> result<action, ui-error>;
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
