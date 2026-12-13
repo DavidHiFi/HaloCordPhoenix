@@ -111,6 +111,8 @@ pub mod user_panel;
 #[cfg(desktop_locators)]
 pub mod upload_button;
 #[cfg(desktop_locators)]
+pub mod role_click;
+#[cfg(desktop_locators)]
 pub mod user_volume;
 #[cfg(desktop_locators)]
 pub mod video;
@@ -1144,6 +1146,22 @@ pub const LOCATORS: &[Locator] = &[
                   .map(|site| format!("{site:#x}"))
                   .collect::<Vec<_>>()
                   .join(", ")
+            ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "role click",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            let found = role_click::role_click(ix)?;
+            Ok(format!(
+               "name at {:#x}, id at {:#x}, remove at {:#x}",
+               found.name, found.id, found.remove
             ))
          } else {
             Ok("Windows x86-64 only".to_owned())

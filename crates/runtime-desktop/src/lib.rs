@@ -64,6 +64,8 @@ mod advanced_permissions;
 #[cfg(all(windows, x86_desktop))]
 mod upload_button;
 #[cfg(all(windows, x86_desktop))]
+mod role_click;
+#[cfg(all(windows, x86_desktop))]
 mod gif_quality;
 #[cfg(all(windows, x86_desktop))]
 mod image_size;
@@ -585,6 +587,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("advanced_permissions", || advanced_permissions::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("upload_button", || upload_button::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("role_click", || role_click::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
@@ -1275,6 +1279,15 @@ impl Platform for Desktop {
 
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
+      Ok(())
+   }
+
+   #[cfg(all(windows, x86_desktop))]
+   fn role_presses(&self, on: bool) -> Result<(), UiRefusal> {
+      if on && !role_click::ready() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      role_click::enable(on);
       Ok(())
    }
 
