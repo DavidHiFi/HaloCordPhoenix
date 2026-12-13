@@ -417,13 +417,15 @@ unsafe extern "C" fn start_send_detour(
          }
          // The account in front as the client hands the frame over, before
          // any hook can run long enough for a switch.
-         let voice_of = phoenix_runtime::voice_self::wants(text)
-            .then(phoenix_runtime::voice_self::front)
-            .flatten();
+         let voice_of = (phoenix_runtime::voice_self::wants(text)
+            || phoenix_runtime::own_presence::wants(text))
+         .then(phoenix_runtime::voice_self::front)
+         .flatten();
          match observe_send(text) {
             SendAction::Pass => {
                if let Some(me) = voice_of {
                   phoenix_runtime::voice_self::sent(text, me);
+                  phoenix_runtime::own_presence::sent(text, me);
                }
             },
             SendAction::Drop => {
@@ -438,7 +440,9 @@ unsafe extern "C" fn start_send_detour(
                // What actually goes out: the original when the replacement
                // could not be installed.
                if let Some(me) = voice_of {
-                  phoenix_runtime::voice_self::sent(if replaced { &new_json } else { text }, me);
+                  let out = if replaced { &new_json } else { text };
+                  phoenix_runtime::voice_self::sent(out, me);
+                  phoenix_runtime::own_presence::sent(out, me);
                }
             },
          }
