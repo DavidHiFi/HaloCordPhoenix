@@ -269,7 +269,7 @@ fn enumerate() -> Option<Vec<SpeechVoice>> {
       .lines()
       .filter_map(|line| {
          let fields: Vec<&str> = line.split("  ").map(str::trim).filter(|field| !field.is_empty()).collect();
-         let name = fields.first()?.to_owned();
+         let name = fields.first()?.to_string();
          Some(SpeechVoice {
             id: name.clone(),
             lang: fields.get(1).map_or_else(String::new, |lang| lang.replace('_', "-")),
