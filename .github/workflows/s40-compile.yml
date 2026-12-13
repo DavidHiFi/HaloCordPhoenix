@@ -17,3 +17,19 @@ jobs:
       - run: cargo check -p phoenix-runtime -p phoenix-runtime-desktop --tests
       - run: cargo test -p phoenix-runtime websocket
       - run: cargo test -p phoenix-runtime-desktop speech
+  check-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check -p phoenix-runtime -p phoenix-runtime-desktop --tests
+  check-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check -p phoenix-runtime -p phoenix-runtime-desktop --tests
