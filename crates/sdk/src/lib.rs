@@ -200,6 +200,9 @@ names! {
       /// A click on the message bar's plus button opens the file picker, and a right
       /// click opens its menu (Windows).
       UploadButton = "upload-button",
+      /// The mouse wheel zooms the picture in the media viewer, and Ctrl with the wheel
+      /// pans it (Windows).
+      ViewerWheelZoom = "viewer-wheel-zoom",
       /// The menu on a message search result also shows the rows plugins add to the message
       /// menu (Windows and x86-64 Linux).
       SearchMessageActions = "search-message-actions",

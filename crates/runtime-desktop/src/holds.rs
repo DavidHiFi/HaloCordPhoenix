@@ -71,6 +71,7 @@ pub enum Hold {
    OriginalImages,
    AdvancedPermissions,
    UploadButton,
+   ViewerWheelZoom,
    SearchMessageActions,
 }
 
@@ -116,6 +117,7 @@ impl Hold {
          Self::OriginalImages => "image size",
          Self::AdvancedPermissions => "permissions view",
          Self::UploadButton => "upload button",
+         Self::ViewerWheelZoom => "media viewer wheel",
          Self::SearchMessageActions => "search result menu",
       }
    }
@@ -206,6 +208,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::UploadButton => crate::upload_button::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::UploadButton => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::ViewerWheelZoom => crate::viewer_wheel::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::ViewerWheelZoom => false,
       Hold::SearchMessageActions => crate::context_menu::supports_search(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
@@ -296,6 +302,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::OriginalImages
          | Hold::AdvancedPermissions
          | Hold::UploadButton
+         | Hold::ViewerWheelZoom
          | Hold::SearchMessageActions
          | Hold::StreamQuality
          | Hold::SuperReactions
@@ -364,6 +371,8 @@ fn apply(held: &[Held]) {
    );
    #[cfg(all(windows, x86_desktop))]
    crate::upload_button::enable(held.iter().any(|entry| entry.hold == Hold::UploadButton));
+   #[cfg(all(windows, x86_desktop))]
+   crate::viewer_wheel::enable(held.iter().any(|entry| entry.hold == Hold::ViewerWheelZoom));
    crate::context_menu::search_message_rows(
       held.iter().any(|entry| entry.hold == Hold::SearchMessageActions),
    );
