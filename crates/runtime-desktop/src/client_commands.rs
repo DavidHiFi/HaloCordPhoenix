@@ -508,23 +508,6 @@ pub fn run_as(user: &str, request: &str) -> Result<String, Error> {
    Ok(reply)
 }
 
-/// Plugins start before Discord has a client for the signed-in account.
-const CLIENT_WAIT: Duration = Duration::from_secs(30);
-
-fn wait_for_client() -> Option<usize> {
-   RUNNER.get()?;
-   let deadline = Instant::now() + CLIENT_WAIT;
-   loop {
-      if let Some(arc) = client() {
-         return Some(arc);
-      }
-      if Instant::now() >= deadline {
-         return None;
-      }
-      std::thread::sleep(Duration::from_millis(250));
-   }
-}
-
 #[cfg(any(x86_desktop, target_os = "macos"))]
 fn invalidate_reply(client: usize, channel: u64) {
    crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Composer { client, channel }]);
