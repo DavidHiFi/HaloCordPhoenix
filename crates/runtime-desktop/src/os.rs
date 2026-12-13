@@ -731,7 +731,51 @@ mod windows {
          fn release(&mut self, id: u64) {
             self.want.retain(|(_, _, want_id)| *want_id != id);
             self.down
-               .retain(|combo| self.want.iter().any(|(mods, vk, _)| (mods, vk) == combo));
+               .retain(|combo| self.want.iter().any(|(mods, vk, _)| (*mods, *vk) == *combo));
+         }
+      }
+
+      #[cfg(test)]
+      mod tests {
+         use super::UpState;
+
+         const CTRL: u32 = 0x0002;
+         const ALT: u32 = 0x0001;
+         const KEY_P: u32 = 0x50;
+         const KEY_T: u32 = 0x54;
+
+         fn state() -> UpState {
+            UpState {
+               want: vec![(CTRL, KEY_P, 7), (CTRL | ALT, KEY_T, 9)],
+               down: Vec::new(),
+            }
+         }
+
+         #[test]
+         fn release_uses_the_modifiers_held_at_key_down() {
+            let mut state = state();
+            state.down(CTRL, KEY_P);
+            assert_eq!(state.up(KEY_P), vec![7]);
+            // A second key-up for the same key releases nothing more.
+            assert_eq!(state.up(KEY_P), Vec::<u64>::new());
+         }
+
+         #[test]
+         fn wrong_modifiers_at_key_down_never_release() {
+            let mut state = state();
+            state.down(0, KEY_P);
+            state.down(CTRL | ALT, KEY_P);
+            assert_eq!(state.up(KEY_P), Vec::<u64>::new());
+         }
+
+         #[test]
+         fn releasing_an_id_forgets_only_its_key_down() {
+            let mut state = state();
+            state.down(CTRL, KEY_P);
+            state.down(CTRL | ALT, KEY_T);
+            state.release(7);
+            assert_eq!(state.up(KEY_P), Vec::<u64>::new());
+            assert_eq!(state.up(KEY_T), vec![9]);
          }
       }
 
