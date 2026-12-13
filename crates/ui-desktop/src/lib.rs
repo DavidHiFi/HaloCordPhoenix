@@ -445,11 +445,13 @@ pub fn pick_plugin_file() -> Option<(String, Vec<u8>)> {
    Some((name, bytes))
 }
 
-/// Whether `url` is one of the two Steam links that open a page.
+/// Whether `url` is one of the Steam links that open a page or set a status.
 ///
-/// They are `steam://openurl/` with an `https://` page, and
-/// `steam://store/<app id>`. Others, like `steam://run/<id>//<arguments>`, can
-/// hand arguments to a game and stay refused.
+/// They are `steam://openurl/` with an `https://` page,
+/// `steam://store/<app id>`, and `steam://friends/status/<status>` with a
+/// status of online, away, invisible or offline. Others, like
+/// `steam://run/<id>//<arguments>`, can hand arguments to a game and stay
+/// refused.
 #[must_use]
 pub fn steam_link(url: &str) -> bool {
    let Some(rest) = url
@@ -465,6 +467,11 @@ pub fn steam_link(url: &str) -> bool {
    if let Some(page) = rest.strip_prefix("openurl/") {
       return page.len() > "https://".len()
          && page.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("https://"));
+   }
+   if let Some(status) = rest.strip_prefix("friends/status/") {
+      return ["online", "away", "invisible", "offline"]
+         .iter()
+         .any(|known| status.eq_ignore_ascii_case(known));
    }
    rest.strip_prefix("store/").is_some_and(|id| {
       let id = id.strip_suffix('/').unwrap_or(id);
@@ -651,6 +658,13 @@ mod tests {
       assert!(app_link("steam://openurl/https://store.steampowered.com/app/620/Portal_2/"));
       assert!(app_link("STEAM://store/620"));
       assert!(app_link("steam://store/620/"));
+      assert!(app_link("steam://friends/status/online"));
+      assert!(app_link("STEAM://friends/status/Away"));
+      assert!(app_link("steam://friends/status/invisible"));
+      assert!(app_link("steam://friends/status/offline"));
+      assert!(!app_link("steam://friends/status/busy"));
+      assert!(!app_link("steam://friends/status/online/extra"));
+      assert!(!app_link("steam://friends/status/"));
       assert!(!app_link("steam://openurl/http://example.com"));
       assert!(!app_link("steam://openurl/https://"));
       assert!(!app_link("steam://run/620//+exec evil"));
