@@ -49,6 +49,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    }
    CHANNEL_ARG.store(found.channel_arg, Ordering::Relaxed);
+   // Read before the hook below changes the join's opening.
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   match crate::located::get("voice_join::join_call", || voice_join::join_call(ix, &found)) {
+      Ok(call) if found.joins == [call.join] => {
+         let _ = CALL.set(call);
+      },
+      Ok(call) => log::warn!("voice join: the saved join {:#x} is not this build's", call.join),
+      Err(err) => log::warn!("voice join: plugins can't join a channel: {err}"),
+   }
 
    let mut hooked = 0;
    for (slot, &addr) in found.joins.iter().enumerate() {
@@ -70,6 +79,74 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
    READY.store(true, Ordering::Release);
    log::info!("voice join: hooked {hooked} joins");
+}
+
+/// This build's join with the check it makes first, for [`join`].
+#[cfg(all(target_os = "linux", x86_desktop))]
+static CALL: OnceLock<voice_join::JoinCall> = OnceLock::new();
+
+/// `voices(cx: &mut App)`, `store(voices)` and `in_or_joining(store,
+/// channel_id) -> bool`, Rust ABI with pointer and integer arguments only,
+/// which System V x86-64 passes as C does; the bool comes back in `al`.
+#[cfg(all(target_os = "linux", x86_desktop))]
+type VoicesFn = unsafe extern "C" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void;
+#[cfg(all(target_os = "linux", x86_desktop))]
+type InOrJoiningFn = unsafe extern "C" fn(*mut std::ffi::c_void, u64) -> u8;
+
+/// What [`join`] did.
+#[cfg(all(target_os = "linux", x86_desktop))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joined {
+   /// Discord started joining the channel.
+   Started,
+   /// The account was already in that channel, or already joining it, so
+   /// nothing ran: Discord would open the call in its window instead.
+   AlreadyThere,
+}
+
+/// Joins voice channel `channel_id` (a server's or a DM's) as the account in
+/// front, through Discord's own join on its UI thread, the function a click
+/// on the channel runs, with the window left out. That join reads the window
+/// only to open a call the account is already in or joining, so this asks
+/// Discord's own check first and then runs nothing. Plugins' voice join
+/// handlers are not asked: they run on this same UI thread and may belong to
+/// the plugin waiting on this join. Waits until `wait` for the UI thread to
+/// take it.
+#[cfg(all(target_os = "linux", x86_desktop))]
+pub fn join(channel_id: u64, wait: std::time::Duration) -> Result<Joined, String> {
+   let call = *CALL.get().ok_or("this build's voice join was not found")?;
+   let channel = usize::try_from(channel_id).map_err(|_| "bad channel id")?;
+   let (done, ran) = std::sync::mpsc::channel();
+   let task = Box::new(move |app: *mut std::ffi::c_void| {
+      // SAFETY: on the UI thread inside an App update, with the live
+      // `&mut App` a listener gets. The three slots are the GOT entries the
+      // join itself calls through (checked by its whole opening), resolved
+      // by the dynamic loader, and are called as the join calls them.
+      let busy = unsafe {
+         let read = |slot: usize| std::ptr::with_exposed_provenance::<usize>(slot).read();
+         let voices = std::mem::transmute::<usize, VoicesFn>(read(call.voices));
+         let store = std::mem::transmute::<usize, VoicesFn>(read(call.store));
+         let in_or_joining = std::mem::transmute::<usize, InOrJoiningFn>(read(call.in_or_joining));
+         in_or_joining(store(voices(app)), channel_id) & 1 != 0
+      };
+      if !busy {
+         // SAFETY: the join's own entry with its arguments: no window (its
+         // check said no, so the window path never runs), the channel, both
+         // flags clear as the plain sidebar click passes them, and the App.
+         // The trampoline when the entry is hooked, else the entry itself.
+         let join = ORIG_JOINS[0]
+            .get()
+            .copied()
+            .unwrap_or_else(|| unsafe { std::mem::transmute::<usize, JoinFn>(call.join) });
+         unsafe { join(0, channel, 0, 0, app.addr(), 0) };
+      }
+      let _ = done.send(if busy { Joined::AlreadyThere } else { Joined::Started });
+   });
+   if !crate::redraw::with_app(task) {
+      return Err("Discord's window is not up yet".to_owned());
+   }
+   ran.recv_timeout(wait)
+      .map_err(|_| "Discord's UI thread did not take the join in time (it may still run)".to_owned())
 }
 
 pub fn ready() -> bool {

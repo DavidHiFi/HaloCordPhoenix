@@ -608,6 +608,19 @@ fn check(
                   locate::video_policy::set_app_visible(ix)
                      .map(|found| format!("{} flag {:#x}", at(found.func), found.flag))
                });
+               checks.report("voice join call", || {
+                  locate::voice_join::voice_join(ix)
+                     .and_then(|found| locate::voice_join::join_call(ix, &found))
+                     .map(|call| {
+                        format!(
+                           "{} voices {} store {} in or joining {}",
+                           at(call.join),
+                           at(call.voices),
+                           at(call.store),
+                           at(call.in_or_joining)
+                        )
+                     })
+               });
                checks.report("va scaler lookup", || {
                   locate::video::va_scaler(ix).map(|skip| at(skip.site))
                });
