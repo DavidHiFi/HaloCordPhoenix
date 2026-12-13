@@ -680,7 +680,7 @@ mod windows {
       #[link(name = "kernel32")]
       unsafe extern "system" {
          fn GetCurrentThreadId() -> u32;
-         fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut isize) -> i32;
+         fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
       }
 
       enum Ask {
@@ -815,18 +815,18 @@ mod windows {
          if UP_HOOK.load(Ordering::Relaxed) != 0 {
             return true;
          }
-         let mut module = 0isize;
+         let mut module: *mut c_void = std::ptr::null_mut();
          // SAFETY: the flags ask for the module holding `up_hook` itself,
          // without taking a reference on it.
          let found = unsafe {
-            GetModuleHandleExW(0x4 | 0x2, up_hook as *const () as *const c_void, &mut module) != 0
+            GetModuleHandleExW(0x4 | 0x2, up_hook as *const () as *const u16, &mut module) != 0
          };
          // SAFETY: a global low-level keyboard hook on the calling thread.
          let hook = unsafe {
             SetWindowsHookExW(
                WH_KEYBOARD_LL,
                up_hook,
-               if found { module } else { 0 },
+               if found { module.addr() as isize } else { 0 },
                0,
             )
          };
