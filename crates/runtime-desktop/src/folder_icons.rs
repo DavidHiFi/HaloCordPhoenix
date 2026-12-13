@@ -316,7 +316,10 @@ fn draw<const N: usize>(
 ) -> Mask<N> {
    // SAFETY: `install` hooked the instantiation for the located mask size.
    let push = unsafe { std::mem::transmute::<usize, LayerFn<N>>(hooked.layer) };
-   let picked = if ANY.load(Ordering::Acquire) && !id.is_null() {
+   // An empty tile's mask has no element buffer for the push to write into:
+   // it writes the new element past a null buffer and crashes the client.
+   // So a picture waits until the tile holds a server, whatever plugin set it.
+   let picked = if count > 0 && ANY.load(Ordering::Acquire) && !id.is_null() {
       panic::catch_unwind(AssertUnwindSafe(|| hooked.picked(id, slide)))
          .ok()
          .flatten()
@@ -333,4 +336,81 @@ fn draw<const N: usize>(
    // the push reads at their located offsets, and the push moves both out of
    // these buffers, which are not touched again.
    unsafe { push(&raw mut mask, &raw mut layer) }
+}
+
+#[cfg(test)]
+mod tests {
+   use std::{
+      cell::RefCell,
+      sync::atomic::AtomicUsize,
+   };
+
+   use super::*;
+
+   static PUSHES: AtomicUsize = AtomicUsize::new(0);
+
+   /// Stands in for Discord's layer push: marks the mask and counts calls.
+   unsafe extern "C" fn fake_push(mask: *mut Mask<24>, _layer: *mut Layer) -> Mask<24> {
+      PUSHES.fetch_add(1, Ordering::SeqCst);
+      // SAFETY: `draw` hands over its own mask buffer, live for the call.
+      unsafe {
+         (*mask).0[0] = 0xAB;
+         Mask((*mask).0)
+      }
+   }
+
+   unsafe extern "C" fn fake_source(_url: *const u8, _len: usize) -> Source {
+      Source([0; SOURCE_BYTES])
+   }
+
+   unsafe extern "C" fn fake_folder_id(_name: *const u8, _len: usize, _folder: u64) -> Id {
+      Id([0; ID_BYTES])
+   }
+
+   #[test]
+   fn empty_tile_gets_no_push() {
+      const KEY: u64 = 4242;
+      let mut id = [0_u8; 16];
+      id[0] = 7;
+      id[1..9].copy_from_slice(&KEY.to_ne_bytes());
+      {
+         let mut icons = ICONS.write().unwrap_or_else(PoisonError::into_inner);
+         icons.push((1, KEY, "https://example.com/x.png".into()));
+      }
+      let was_any = ANY.swap(true, Ordering::AcqRel);
+      let layer_fn: LayerFn<24> = fake_push;
+      let hooked = Hooked {
+         original: 0,
+         layer: layer_fn as *const () as usize,
+         source: fake_source,
+         folder_id: fake_folder_id,
+         id: IdLayout { tag_at: 0, tag: 7, key_at: 1 },
+         image: 5,
+         gap: 0,
+      };
+      let calls = RefCell::new(Vec::new());
+      let drawn = |count: usize| {
+         draw(&hooked, id.as_ptr(), 0.0, count, |n| {
+            calls.borrow_mut().push(n);
+            Mask([0; 24])
+         })
+      };
+      let empty = drawn(0);
+      let pushed = PUSHES.load(Ordering::SeqCst);
+      let full = drawn(3);
+      let pushed_after = PUSHES.load(Ordering::SeqCst);
+      let counts = calls.into_inner();
+      {
+         let mut icons = ICONS.write().unwrap_or_else(PoisonError::into_inner);
+         icons.retain(|&(held, ..)| held != 1);
+         ANY.store(was_any, Ordering::Release);
+      }
+      // No push into an empty tile's mask, and a tile with servers is drawn
+      // empty first so the picture replaces its icons.
+      assert_eq!(empty.0[0], 0);
+      assert_eq!(pushed, 0);
+      assert_eq!(full.0[0], 0xAB);
+      assert_eq!(pushed_after, 1);
+      assert_eq!(counts, vec![0, 0]);
+   }
 }
