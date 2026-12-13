@@ -384,7 +384,7 @@ mod tests {
 
    #[test]
    fn finds_a_keybind_by_its_label() {
-      let listed = "omarchy:menu.root -> Toggle the root menu\n\
+      let listed = "desktop:menu.root -> Toggle the root menu\n\
                     com.discord.libdiscord:CTRL+grave -> Open Soundboard (Hold)\n\
                     com.discord.libdiscord:CTRL+SHIFT+ALT+M -> Toggle Mute\n\
                     other:CTRL+SHIFT+ALT+D -> Toggle Deafen\n";

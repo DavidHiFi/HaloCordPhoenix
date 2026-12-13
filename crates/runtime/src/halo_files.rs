@@ -80,9 +80,9 @@ mod tests {
 
    #[test]
    fn the_download_folder_comes_from_user_dirs() {
-      let home = Path::new("/home/a");
+      let home = Path::new("/srv/a");
       let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Down\"\n";
-      assert_eq!(download_dir_of(text, home), Some(PathBuf::from("/home/a/Down")));
+      assert_eq!(download_dir_of(text, home), Some(PathBuf::from("/srv/a/Down")));
       assert_eq!(download_dir_of("XDG_DOWNLOAD_DIR=\"/data/dl\"\n", home), Some(PathBuf::from("/data/dl")));
       // An unset folder points at $HOME itself, which is no downloads folder.
       assert_eq!(download_dir_of("XDG_DOWNLOAD_DIR=\"$HOME/\"\n", home), None);

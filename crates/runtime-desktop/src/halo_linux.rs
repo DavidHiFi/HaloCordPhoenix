@@ -139,9 +139,9 @@ mod tests {
 
    #[test]
    fn only_the_dialogs_own_line_break_goes() {
-      assert_eq!(chosen_path("/home/a/x.txt\n"), Some(PathBuf::from("/home/a/x.txt")));
-      assert_eq!(chosen_path("/home/a/x\n\n"), Some(PathBuf::from("/home/a/x\n")));
-      assert_eq!(chosen_path("/home/a/x"), Some(PathBuf::from("/home/a/x")));
+      assert_eq!(chosen_path("/srv/a/x.txt\n"), Some(PathBuf::from("/srv/a/x.txt")));
+      assert_eq!(chosen_path("/srv/a/x\n\n"), Some(PathBuf::from("/srv/a/x\n")));
+      assert_eq!(chosen_path("/srv/a/x"), Some(PathBuf::from("/srv/a/x")));
       assert_eq!(chosen_path("\n"), None);
       assert_eq!(chosen_path(""), None);
    }

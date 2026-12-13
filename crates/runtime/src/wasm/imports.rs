@@ -3443,7 +3443,7 @@ mod tests {
       use super::save_name;
       assert_eq!(save_name("export.json").as_deref(), Some("export.json"));
       assert_eq!(save_name("../../Windows/evil.dll").as_deref(), Some("evil.dll"));
-      assert_eq!(save_name("C:\\Users\\x\\a<b>?.txt").as_deref(), Some("ab.txt"));
+      assert_eq!(save_name("C:\\Data\\x\\a<b>?.txt").as_deref(), Some("ab.txt"));
       assert_eq!(save_name(" chat log. . ").as_deref(), Some("chat log"));
       assert_eq!(save_name("nul\u{0}\u{7}x").as_deref(), Some("nulx"));
       assert_eq!(save_name("folder/"), None);

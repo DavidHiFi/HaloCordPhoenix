@@ -827,7 +827,7 @@ mod tests {
    #[test]
    fn a_line_break_in_a_picked_path_never_splits_it() {
       let separator = format!("\n{}\n", nonce());
-      let tricky = "/tmp/evil\n/home/user/.ssh/id_ed25519";
+      let tricky = "/tmp/evil\n/srv/user/.ssh/id_ed25519";
       let out = format!("{tricky}{separator}/tmp/b.png\n");
       assert_eq!(
          zenity_paths(out.as_bytes(), &separator),
@@ -841,8 +841,8 @@ mod tests {
    #[test]
    fn kdialog_urls_decode_to_the_paths_they_name() {
       assert_eq!(
-         kdialog_paths(b"file:///tmp/evil%0A/home/a\nfile:///tmp/b%20c.png\n"),
-         Some(vec![PathBuf::from("/tmp/evil\n/home/a"), PathBuf::from("/tmp/b c.png")])
+         kdialog_paths(b"file:///tmp/evil%0A/srv/a\nfile:///tmp/b%20c.png\n"),
+         Some(vec![PathBuf::from("/tmp/evil\n/srv/a"), PathBuf::from("/tmp/b c.png")])
       );
       assert_eq!(kdialog_paths(b"https://example.com/a\n"), None);
       assert_eq!(kdialog_paths(b"file:///tmp/a%00b\n"), None);
