@@ -589,7 +589,7 @@ pub fn record_meta(listed: &[Listed]) {
    });
    if changed == Some(true)
       && let Some(path) = home_file(META_FILE)
-      && let Some(meta) = with_meta(BTreeMap::clone)
+      && let Some(meta) = with_meta(|meta| meta.clone())
       && let Err(err) = write_json(&path, &meta)
    {
       log::warn!("saving plugin catalog names: {err}");

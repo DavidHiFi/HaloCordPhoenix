@@ -404,7 +404,7 @@ fn banner(source: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// A plugin setting as the user currently has it.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Setting {
    pub key:         String,
    pub title:       String,
@@ -852,7 +852,7 @@ pub fn save_plugin_settings(name: &str, settings: Vec<Setting>) {
       true
    });
    if changed && let Some(state) = state() {
-      let saved = with_saved_settings(BTreeMap::clone);
+      let saved = with_saved_settings(|saved| saved.clone());
       if let Ok(bytes) = serde_json::to_vec_pretty(&saved)
          && let Err(err) = atomic_file::write_if_changed(&state.home.join(SPECS_FILE), &bytes)
       {
