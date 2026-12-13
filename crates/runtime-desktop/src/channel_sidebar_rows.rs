@@ -13,7 +13,7 @@ use std::{
    },
 };
 
-use phoenix_hook::{image::Image, x86::Abi};
+use phoenix_hook::image::Image;
 use phoenix_sigs::locate::channel;
 use rquickjs::{Array, Ctx, Exception, Function, Object, Value};
 
@@ -26,8 +26,27 @@ type Render = unsafe extern "C" fn(
    *mut c_void,
 ) -> *mut RawDiv;
 type Convert = unsafe extern "C" fn(*mut RawAnyElement, *mut RawDiv) -> *mut RawAnyElement;
-type CollectHeights = unsafe extern "C" fn(*mut HeightVector, *const HeightInput) -> *mut HeightVector;
-type RowSize = unsafe extern "C" fn(*const u8) -> f32;
+/// The `mana_list` inner layout callback: `(out, ctx, theme, items,
+/// items_end, channels, channels_end, index) -> out`.
+type Layout = unsafe extern "C" fn(
+   *mut LayoutOut,
+   *mut c_void,
+   *mut c_void,
+   *const u8,
+   usize,
+   *const u8,
+   usize,
+   usize,
+) -> *mut LayoutOut;
+
+/// What the layout callback returns an item's offset and height in.
+#[repr(C)]
+struct LayoutOut {
+   _index:  u64,
+   _offset: f64,
+   height:  f64,
+   _scale:  f64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind { Text, Voice, Stage, Announcement, Forum, Media, Category }
@@ -143,49 +162,18 @@ struct Registry {
    plugins: BTreeMap<String, Anchors>,
    rows: Anchors,
    measured: BTreeMap<u64, Arc<MeasuredRows>>,
+   /// The smallest native height seen per kind, in quarter pixels, from the
+   /// layout callbacks' own returns.
+   samples: [Option<u32>; Kind::COUNT],
 }
 
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 static READY: AtomicBool = AtomicBool::new(false);
 static SIZED: AtomicBool = AtomicBool::new(false);
 
-#[repr(C)]
-struct HeightEntry {
-   _key: u64,
-   tag: u64,
-   quarters: u32,
-   _flags: u16,
-}
-
-#[repr(C)]
-struct HeightVector {
-   capacity: usize,
-   entries: *mut HeightEntry,
-   len: usize,
-}
-
-#[repr(C)]
-struct ChannelRecords {
-   _capacity: usize,
-   data: *const u8,
-   len: usize,
-}
-
-#[repr(C)]
-struct HeightInput {
-   _keys: *const u64,
-   _keys_end: *const u64,
-   items: *const u8,
-   items_end: *const u8,
-   start: usize,
-   end: usize,
-   channels: *const ChannelRecords,
-}
-
 struct Heights {
    located: channel::ChannelListHeights,
-   collect: CollectHeights,
-   row_size: RowSize,
+   layout:  Layout,
 }
 
 static HEIGHTS: OnceLock<Heights> = OnceLock::new();
@@ -240,19 +228,18 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    };
    // SAFETY: the locator matched the row builder and the following `Div::into_any` call.
    let _ = BUILDER.set(unsafe { std::mem::transmute::<usize, Render>(found.render) });
-   let _ = CONVERTER.set(unsafe { std::mem::transmute::<usize, Convert>(into_any) });
-   // SAFETY: the locator matched the native height vector collector and row size call.
+   // The function the conversion sites call, which may be an inlined clone
+   // of the GPUI locator's `Div::into_any`, not that function itself.
+   let _ = CONVERTER.set(unsafe { std::mem::transmute::<usize, Convert>(found.convert) });
+   // SAFETY: the locator matched the mana_list layout inner function and its two call sites.
    let _ = HEIGHTS.set(unsafe {
       Heights {
          located: heights,
-         collect: std::mem::transmute::<usize, CollectHeights>(heights.collect),
-         row_size: std::mem::transmute::<usize, RowSize>(heights.row_size),
+         layout: std::mem::transmute::<usize, Layout>(heights.layout),
       }
    });
-   let abi = Abi::of(image);
-   let model = heights.row_model.island(abi.arg(1));
    let mut undo = Vec::new();
-   if let Err(err) = install_hooks(image, &found, &heights, &model, &mut undo) {
+   if let Err(err) = install_hooks(image, &found, &heights, &mut undo) {
       for (site, bytes) in undo.into_iter().rev() {
          // SAFETY: these are the bytes this install replaced at `site`.
          if let Err(err) = unsafe { image.write_code(site, &bytes) } {
@@ -270,7 +257,6 @@ fn install_hooks(
    image: &Image<'static>,
    found: &channel::ChannelRowConversions,
    heights: &channel::ChannelListHeights,
-   model: &[u8],
    undo: &mut Vec<(usize, Vec<u8>)>,
 ) -> Result<(), phoenix_hook::Error> {
    for &(render, convert) in &found.sites {
@@ -278,10 +264,10 @@ fn install_hooks(
       patch(image, undo, convert, &[], convert_row as *const () as usize)?;
       patch(image, undo, render, &[], build_row as *const () as usize)?;
    }
-   // SAFETY: forwards the native call's argument and return storage unchanged.
-   patch(image, undo, heights.collect_site, &[], collect_heights as *const () as usize)?;
-   // SAFETY: the locator checked the register holding the model and the one-argument height call.
-   patch(image, undo, heights.row_size_site, model, rendered_row_size as *const () as usize)?;
+   for site in heights.layout_sites {
+      // SAFETY: forwards the native layout call's arguments and return storage unchanged.
+      patch(image, undo, site, &[], layout_heights as *const () as usize)?;
+   }
    Ok(())
 }
 
@@ -506,7 +492,7 @@ fn replace_rows(owner: &str, anchors: Anchors) {
       }
    }
    registry.rows = merged;
-   // Keep the rows measured outside the current viewport. A height collection
+   // Keep the rows measured outside the current viewport. A layout pass
    // only covers the items it lays out, so dropping the rest made the rows of
    // every channel that scrolled out vanish until the next collection drew
    // them again. Entries of anchors this owner no longer carries still go.
@@ -568,109 +554,107 @@ fn resolve_owners(plugins: &BTreeMap<String, Anchors>, visible: &BTreeMap<u64, K
    resolved
 }
 
-unsafe extern "C" fn collect_heights(
-   out: *mut HeightVector,
-   input: *const HeightInput,
-) -> *mut HeightVector {
+/// The detour for both wrappers' calls to the layout inner function.
+unsafe extern "C" fn layout_heights(
+   out: *mut LayoutOut,
+   ctx: *mut c_void,
+   theme: *mut c_void,
+   items: *const u8,
+   items_end: usize,
+   channels: *const u8,
+   channels_end: usize,
+   index: usize,
+) -> *mut LayoutOut {
    let heights = HEIGHTS.wait();
-   // SAFETY: forwards the native vector return slot and iterator inputs unchanged.
-   let result = unsafe { (heights.collect)(out, input) };
-   if result == out
-      && !out.is_null()
-      && !input.is_null()
-      && out.is_aligned()
-      && input.is_aligned()
-   {
-      // SAFETY: the collector has initialized the output, and the iterator still borrows
-      // its native model slices. Phoenix has yet to hand this vector to the viewport.
-      unsafe { add_row_heights(&heights.located, &mut *out, &*input) };
+   // SAFETY: forwards the native layout call's arguments and return storage unchanged.
+   let result = unsafe {
+      (heights.layout)(out, ctx, theme, items, items_end, channels, channels_end, index)
+   };
+   if result == out && !out.is_null() && !items.is_null() && !channels.is_null() && out.is_aligned() {
+      // SAFETY: the callback has initialized the output, and its item and channel
+      // slices are live until the native caller applies them.
+      unsafe { inflate_layout(&heights.located, &mut *out, items, items_end, channels, channels_end, index) };
    }
    result
 }
 
 #[expect(
    clippy::significant_drop_tightening,
-   reason = "the registry stays borrowed for the whole collection"
+   reason = "the registry stays borrowed for the whole inflate"
 )]
-unsafe fn add_row_heights(
+unsafe fn inflate_layout(
    found: &channel::ChannelListHeights,
-   out: &mut HeightVector,
-   input: &HeightInput,
+   out: &mut LayoutOut,
+   items: *const u8,
+   items_end: usize,
+   channels: *const u8,
+   channels_end: usize,
+   index: usize,
 ) {
    let mut guard = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
    let Some(registry) = guard.as_mut().filter(|registry| !registry.rows.is_empty()) else {
       return;
    };
-   let item_bytes = input.items_end.addr().saturating_sub(input.items.addr());
-   if input.items.is_null()
-      || input.channels.is_null()
-      || out.entries.is_null()
-      || !input.channels.is_aligned()
-      || !out.entries.is_aligned()
-      || out.len == 0
-      || out.len > out.capacity
-      || input.end > 65_536
-      || input.end > item_bytes / 24
-      || input.end.checked_sub(input.start) != Some(out.len)
-   {
+   if index >= items_end || items_end > 65_536 {
       return;
    }
-   // SAFETY: the iterator's channel vector and computed height entries are live until
-   // the native caller applies them. There is one entry for each item in the iterator range.
-   let channels = unsafe { &*input.channels };
-   let entries = unsafe { std::slice::from_raw_parts_mut(out.entries, out.len) };
-   let mut samples = [None; Kind::COUNT];
-   let mut channels_by_index = Vec::new();
-   let mut visible = BTreeMap::new();
-   for (index, entry) in entries.iter().enumerate() {
-      // SAFETY: the checked iterator range fits inside the native item slice.
-      let item = unsafe { input.items.add((input.start + index) * 24) };
-      let kind = if unsafe { item.read() } == found.category_tag {
-         Kind::Category
-      } else if let Some((id, kind)) = unsafe { item_channel(found, channels.data, channels.len, item) } {
-         visible.insert(id, kind);
-         channels_by_index.push((index, id));
-         kind
-      } else {
-         continue;
-      };
-      if entry.tag == 0 && (1..=512).contains(&entry.quarters) {
-         let sample = &mut samples[kind as usize];
-         // An item with padding or attachments must not size every placeholder of its kind.
-         *sample = Some(sample.map_or(entry.quarters, |old: u32| old.min(entry.quarters)));
-      }
+   let Some(offset) = index.checked_mul(24) else {
+      return;
+   };
+   // SAFETY: the checked index fits inside the native item slice, which the
+   // callback bounds-checked against `items_end` before returning.
+   let item = unsafe { items.add(offset) };
+   let (channel, kind) = if unsafe { item.read() } == found.category_tag {
+      (None, Kind::Category)
+   } else if let Some((id, kind)) = unsafe { item_channel(found, channels, channels_end, item) } {
+      (Some(id), kind)
+   } else {
+      return;
+   };
+   let quarters = quarters_of(out.height);
+   if let Some(quarters) = quarters {
+      let sample = &mut registry.samples[kind as usize];
+      // An item with padding or attachments must not size every placeholder of its kind.
+      *sample = Some(sample.map_or(quarters, |old: u32| old.min(quarters)));
    }
+   let Some(id) = channel else {
+      return;
+   };
+   let visible = BTreeMap::from([(id, kind)]);
    let resolved = resolve_owners(&registry.plugins, &visible);
-   for (index, id) in channels_by_index {
-      if let Some(rows) = resolved.get(&id)
-         && let Some(metrics) = reserve_height(&mut entries[index], rows, samples)
-      {
-         registry.measured.insert(id, Arc::new(MeasuredRows { rows: rows.clone(), metrics }));
-         if !SIZED.swap(true, Ordering::Relaxed) {
-            log::info!("channel sidebar rows: sized rows during native list collection");
-         }
-      } else {
-         registry.measured.remove(&id);
+   if let (Some(rows), Some(anchor)) = (resolved.get(&id), quarters) {
+      let metrics = metrics_for(anchor, registry.samples);
+      out.height += f64::from(rows.height(metrics)) / 4.0;
+      registry.measured.insert(id, Arc::new(MeasuredRows { rows: rows.clone(), metrics }));
+      if !SIZED.swap(true, Ordering::Relaxed) {
+         log::info!("channel sidebar rows: sized rows during native list layout");
       }
+   } else {
+      registry.measured.remove(&id);
    }
 }
 
-fn reserve_height(
-   entry: &mut HeightEntry,
-   rows: &Rows,
-   samples: [Option<u32>; Kind::COUNT],
-) -> Option<Metrics> {
-   if entry.tag != 0 || !(1..=512).contains(&entry.quarters) {
-      return None;
-   }
-   let metrics = Metrics {
-      anchor: entry.quarters,
+/// The metrics for one inflated item: its own native height as the anchor,
+/// and each kind's sampled height, falling back as before.
+fn metrics_for(anchor: u32, samples: [Option<u32>; Kind::COUNT]) -> Metrics {
+   Metrics {
+      anchor,
       kinds: sidebar_kinds().map(|kind| samples[kind as usize]
          .or_else(|| samples[kind.fallback() as usize])
-         .unwrap_or(entry.quarters)),
-   };
-   entry.quarters = entry.quarters.checked_add(rows.height(metrics))?;
-   Some(metrics)
+         .unwrap_or(anchor)),
+   }
+}
+
+/// A native layout height in quarter pixels, when it is a plausible row
+/// height: 1 to 512 quarters, as the height-vector entries were accepted.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "the rounded height is range-checked to 1..=512 quarters first"
+)]
+fn quarters_of(height: f64) -> Option<u32> {
+   let quarters = (height * 4.0).round();
+   (1.0..=512.0).contains(&quarters).then_some(quarters as u32)
 }
 
 const unsafe fn item_channel(
@@ -697,30 +681,6 @@ const unsafe fn item_channel(
       let ty = record.add(found.channel_type).cast::<u16>().read_unaligned();
       Some((id, Kind::from_channel_type(ty)))
    }
-}
-
-#[expect(
-   clippy::cast_precision_loss,
-   reason = "row heights stay far below f32's exact integer range"
-)]
-unsafe extern "C" fn rendered_row_size(item: *const u8, model: *const u8) -> f32 {
-   let heights = HEIGHTS.wait();
-   // SAFETY: forwards the original native argument.
-   let original = unsafe { (heights.row_size)(item) };
-   if model.is_null() || !has_measured_rows() { return original; }
-   let found = &heights.located;
-   // SAFETY: the locator supplies the live model register, plus its channel pointer and count.
-   let (channels, count) = unsafe {
-      (
-         model.add(found.channels).cast::<*const u8>().read_unaligned(),
-         model.add(found.channels + 8).cast::<usize>().read_unaligned(),
-      )
-   };
-   // SAFETY: the original row size call received an item from this model.
-   let extra = unsafe { item_channel(found, channels, count, item) }
-      .and_then(|(id, _)| measured_rows(id))
-      .map_or(0, |entry| entry.rows.height(entry.metrics));
-   original + extra as f32 / 4.0
 }
 
 unsafe extern "C" fn build_row(
@@ -884,13 +844,13 @@ mod tests {
 
    use super::{
       Anchors,
-      HeightEntry,
       Kind,
       MAX_ROWS,
       Person,
       Row,
       Rows,
-      reserve_height,
+      metrics_for,
+      quarters_of,
       resolve_owners,
       resolve_rows,
    };
@@ -927,7 +887,7 @@ mod tests {
    }
 
    #[test]
-   fn reserves_native_vector_height_with_the_same_metrics_used_to_render() {
+   fn inflates_native_layout_height_with_the_same_metrics_used_to_render() {
       let rows = Rows {
          before: vec![Row { kind: Kind::Category, people: Vec::new() }],
          after: vec![Row { kind: Kind::Stage, people: Vec::new() }],
@@ -936,14 +896,13 @@ mod tests {
       let mut samples = [None; Kind::COUNT];
       samples[Kind::Category as usize] = Some(160);
       samples[Kind::Voice as usize] = Some(132);
-      let mut entry = HeightEntry { _key: 9, tag: 0, quarters: 128, _flags: 0 };
-      let metrics = reserve_height(&mut entry, &rows, samples).unwrap();
+      let metrics = metrics_for(128, samples);
       assert_eq!(metrics.anchor, 128);
-      assert_eq!(entry.quarters, metrics.anchor + rows.height(metrics));
-      assert_eq!(entry.quarters, 420);
-      entry.tag = 1;
-      assert!(reserve_height(&mut entry, &rows, samples).is_none());
-      assert_eq!(entry.quarters, 420);
+      // The Stage row falls back to the Voice sample.
+      assert_eq!(128 + rows.height(metrics), 420);
+      assert_eq!(quarters_of(32.0), Some(128));
+      assert_eq!(quarters_of(0.0), None);
+      assert_eq!(quarters_of(200.0), None);
    }
 
    #[test]
@@ -968,7 +927,7 @@ mod tests {
    }
 
    #[test]
-   fn counts_participant_rows_in_the_reserved_height() {
+   fn counts_participant_rows_in_the_inflated_height() {
       let rows = Rows {
          before: vec![Row {
             kind: Kind::Voice,
@@ -979,9 +938,8 @@ mod tests {
       };
       let mut samples = [None; Kind::COUNT];
       samples[Kind::Voice as usize] = Some(132);
-      let mut entry = HeightEntry { _key: 1, tag: 0, quarters: 128, _flags: 0 };
-      reserve_height(&mut entry, &rows, samples).unwrap();
-      assert_eq!(entry.quarters, 128 + 132 * 3);
+      let metrics = metrics_for(128, samples);
+      assert_eq!(128 + rows.height(metrics), 128 + 132 * 3);
    }
 
    #[test]

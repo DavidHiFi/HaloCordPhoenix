@@ -115,7 +115,12 @@ fn main() -> misstep::Result<()> {
       Some("channel-rows") => {
          let ix = Index::new(image, isa_of(image, parsed.machine()));
          let heights = locate::channel::channel_list_heights(&ix).map_err(misstep::Report::msg)?;
-         println!("channel list height collection at {}", tools.at(heights.collect_site));
+         println!(
+            "channel list layout at {}, calls {} and {}",
+            tools.at(heights.layout),
+            tools.at(heights.layout_sites[0]),
+            tools.at(heights.layout_sites[1])
+         );
          let gpui = locate::gpui::gpui(&ix).map_err(misstep::Report::msg)?;
          let row = locate::channel::channel_row(&ix).map_err(misstep::Report::msg)?;
          let rows = locate::channel::channel_row_conversions(&ix, &row, gpui.div_into_any)
