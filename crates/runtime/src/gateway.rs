@@ -914,14 +914,9 @@ unsafe fn run_detour(
       });
    }
    match (name, data()) {
-      ("READY_SUPPLEMENTAL", Some(json)) => {
-         crate::presence::ready_supplemental(json);
-         crate::voice_self::guilds(json);
-      },
-      ("GUILD_CREATE", Some(json)) => crate::voice_self::guild(json),
+      ("READY_SUPPLEMENTAL", Some(json)) => crate::presence::ready_supplemental(json),
       ("PRESENCE_UPDATE", Some(json)) => crate::presence::presence_update(json),
-      ("VOICE_STATE_UPDATE", Some(json)) => crate::voice_self::dispatch(json),
-      _ => {},
+      (name, json) => crate::voice_self::dispatched(name, json),
    }
 
    let owners = gateway.owners(id);

@@ -20,7 +20,6 @@ use std::{
       Mutex,
       PoisonError,
    },
-   time::Duration,
 };
 
 use serde::Deserialize;
@@ -224,6 +223,16 @@ pub fn participants(channel: &str) -> serde_json::Value {
       .collect()
 }
 
+/// Takes the voice states a gateway dispatch `name` carries in `json`.
+pub fn dispatched(name: &str, json: Option<&str>) {
+   match (name, json) {
+      ("VOICE_STATE_UPDATE", Some(json)) => dispatch(json),
+      ("READY_SUPPLEMENTAL", Some(json)) => guilds(json),
+      ("GUILD_CREATE", Some(json)) => guild(json),
+      _ => {},
+   }
+}
+
 /// Takes a `VOICE_STATE_UPDATE` dispatch's `json`, for the user it names.
 pub fn dispatch(json: &str) {
    let Ok(update) = serde_json::from_str::<Dispatch>(json) else {
@@ -337,6 +346,8 @@ pub fn wait_user_change(user: u64, before: &OwnVoice, deadline: std::time::Insta
 
 #[cfg(test)]
 mod tests {
+   use std::time::Duration;
+
    use super::*;
 
    #[test]
