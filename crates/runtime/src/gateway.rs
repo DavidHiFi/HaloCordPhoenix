@@ -345,6 +345,7 @@ struct FrameOp {
 /// they left.
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
+   crate::voice_self::sent(frame_json);
    if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
       return SendAction::Pass;
    }
@@ -916,6 +917,7 @@ unsafe fn run_detour(
    match (name, data()) {
       ("READY_SUPPLEMENTAL", Some(json)) => crate::presence::ready_supplemental(json),
       ("PRESENCE_UPDATE", Some(json)) => crate::presence::presence_update(json),
+      ("VOICE_STATE_UPDATE", Some(json)) => crate::voice_self::dispatch(json, None),
       _ => {},
    }
 

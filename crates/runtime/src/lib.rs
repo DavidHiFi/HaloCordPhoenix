@@ -71,6 +71,7 @@ pub mod repos;
 pub mod store;
 pub mod traffic;
 pub mod update;
+pub mod voice_self;
 pub mod wasm;
 pub mod wav;
 

@@ -74,6 +74,12 @@ pub fn wanted(home: &std::path::Path) -> bool {
    })
 }
 
+/// Whether the hook is in and on, so video no longer stops when the app
+/// hides.
+pub fn on() -> bool {
+   ORIGINAL.get().is_some() && ON.load(Ordering::Relaxed)
+}
+
 unsafe extern "C" fn detour(
    policy: *mut c_void,
    visible: usize,

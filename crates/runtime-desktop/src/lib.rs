@@ -791,6 +791,16 @@ fn route_direct_calls(image: &Image<'static>) {
    );
 }
 
+/// Whether video keeps running while the app is hidden (Linux x86-64 only).
+pub(crate) fn hidden_video_on() -> bool {
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   {
+      hidden_video::on()
+   }
+   #[cfg(not(all(target_os = "linux", x86_desktop)))]
+   false
+}
+
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
 /// past its 14-day window keeps connecting instead of dropping the gateway
 /// and blocking on "Build expired". Then the same for its twin that answers
