@@ -126,6 +126,7 @@ use crate::{
          self,
          ComposerHook,
       },
+      notifications::NotificationHook,
       endpoint,
       entities::{
          self,
@@ -1248,6 +1249,10 @@ impl messages::Host for Guest {
 
    fn hook_composer_changes(&mut self, tag: u32) -> wasmtime::Result<Resource<ComposerHook>> {
       self.hook_composer(composer::Kind::Change, tag)
+   }
+
+   fn hook_notifications(&mut self, tag: u32) -> wasmtime::Result<Resource<NotificationHook>> {
+      self.hook_notification_text(tag)
    }
 }
 

@@ -24,6 +24,7 @@ use std::{
          Ordering,
       },
    },
+   time::Duration,
 };
 
 use phoenix_hook::image::{
@@ -97,6 +98,7 @@ pub use platform::{
    MenuTarget,
    MountSlot,
    Notice,
+   NotificationText,
    PageEvent,
    PageKind,
    PageControl,
@@ -696,6 +698,24 @@ pub fn wasm_hooks_pastes() -> bool {
 #[must_use]
 pub fn wasm_paste(text: &str, channel: Option<u64>) -> Option<String> {
    wasm::composer::paste(text, channel)
+}
+
+/// Whether a wasm plugin asks about the text of desktop notifications.
+#[must_use]
+pub fn wasm_hooks_notifications() -> bool {
+   wasm::notifications::hooked()
+}
+
+/// What a wasm plugin shows in place of a notification's `text`, `None` to
+/// keep Discord's. `ids` are the ids in the notification. Blocks for `wait`
+/// at most.
+#[must_use]
+pub fn wasm_notification(
+   text: &NotificationText,
+   ids: &[u64],
+   wait: Duration,
+) -> Option<NotificationText> {
+   wasm::notifications::rewrite(text, ids, wait)
 }
 
 /// Whether a wasm plugin watches the message box's text and selection.

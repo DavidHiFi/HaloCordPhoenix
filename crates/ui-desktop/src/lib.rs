@@ -13,6 +13,7 @@
 #[cfg(windows)] pub use webview::alt_gr_down;
 #[cfg(windows)] mod windows;
 #[cfg(windows)] pub use windows::clipboard_text;
+#[cfg(windows)] pub use windows::rewrite_toasts;
 
 use std::{
    path::PathBuf,

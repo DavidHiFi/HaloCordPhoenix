@@ -80,6 +80,8 @@ mod message_fade;
 mod modal;
 mod navigate;
 mod notices;
+#[cfg(windows)]
+mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
@@ -1253,6 +1255,11 @@ impl Platform for Desktop {
    #[cfg(any(x86_desktop, arm64_desktop))]
    fn composer_text(&self) -> Option<phoenix_runtime::ComposerText> {
       composer::input::text()
+   }
+
+   #[cfg(windows)]
+   fn hook_notifications(&self) {
+      notification_text::install();
    }
 
    fn settings_page_name(&self, page: u8) -> Option<String> {
