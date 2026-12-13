@@ -113,8 +113,6 @@ pub mod upload_button;
 #[cfg(desktop_locators)]
 pub mod role_click;
 #[cfg(desktop_locators)]
-pub mod member_heading;
-#[cfg(desktop_locators)]
 pub mod user_volume;
 #[cfg(desktop_locators)]
 pub mod video;
@@ -1166,29 +1164,6 @@ pub const LOCATORS: &[Locator] = &[
             Ok(format!(
                "name at {:#x}, id at {:#x}, remove at {:#x}",
                found.name, found.id, found.remove
-            ))
-         } else {
-            Ok("Windows x86-64 only".to_owned())
-         }
-      },
-   },
-   #[cfg(desktop_locators)]
-   Locator {
-      name:     "member heading",
-      families: DESKTOP,
-      run:      |ix| {
-         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
-            let found = member_heading::member_heading(ix)?;
-            Ok(format!(
-               "{}, row div at {:#x}, row nodes at {}",
-               hookable(ix, found.draw)?,
-               found.div,
-               found
-                  .nodes
-                  .iter()
-                  .map(|site| format!("{site:#x}"))
-                  .collect::<Vec<_>>()
-                  .join(", ")
             ))
          } else {
             Ok("Windows x86-64 only".to_owned())
