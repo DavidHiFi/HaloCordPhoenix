@@ -1123,6 +1123,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Whole seconds since the keyboard or mouse was last used anywhere on
+   /// this machine.
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Shows `channel` in `guild`, or in the DM list without one, at `message`
    /// when given.
    fn navigate(

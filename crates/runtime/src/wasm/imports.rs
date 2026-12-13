@@ -3546,6 +3546,13 @@ impl ui::Host for Guest {
          .launch_program(&program, &arg)
          .map_err(refusal)
    }
+
+   fn seconds_since_input(&mut self) -> Result<u64, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .seconds_since_input()
+         .map_err(refusal)
+   }
 }
 
 pub(crate) fn place_here() -> Place {

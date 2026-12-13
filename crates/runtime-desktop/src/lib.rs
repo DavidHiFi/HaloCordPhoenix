@@ -1440,6 +1440,10 @@ impl Platform for Desktop {
       Os::launch_program(program, arg)
    }
 
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
+      Os::seconds_since_input()
+   }
+
    fn navigate(
       &self,
       guild: Option<u64>,

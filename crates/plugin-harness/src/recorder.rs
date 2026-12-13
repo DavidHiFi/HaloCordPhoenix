@@ -761,6 +761,20 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn launch_program(&self, program: &str, arg: &str) -> Result<(), UiRefusal> {
+      if !self.asked("launch_program", format!("launch_program {program:?} {arg:?}")) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      Ok(())
+   }
+
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
+      if !self.asked("seconds_since_input", "seconds_since_input".to_owned()) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      Ok(0)
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       if !self.asked("double_taps", format!("double_taps {on:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);

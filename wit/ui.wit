@@ -527,6 +527,10 @@ interface ui {
    /// so `arg` reaches the program as one argument however it is spelled. Desktop on Windows
    /// only.
    launch-program: func(program: string, arg: string) -> result<_, ui-error>;
+   /// Whole seconds since the keyboard or mouse was last used anywhere on this
+   /// machine, for idle checks like "restart after an hour untouched". `failed`
+   /// where the host cannot tell. Desktop on Windows only for now.
+   seconds-since-input: func() -> result<u64, ui-error>;
    /// Opens `url` through the OS: `https`, `http` (on a host the plugin may reach) and
    /// `discord://`. On desktop also a `https://discord.com/channels/...` link, in Discord itself;
    /// `spotify:`, `music:`, `itms:`, `tidal:` and `deezer:` links; and Steam's

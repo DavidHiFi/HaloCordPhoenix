@@ -123,6 +123,12 @@ pub trait DesktopOs {
    ) -> Result<(), phoenix_runtime::UiRefusal> {
       Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
    }
+
+   /// Whole seconds since the keyboard or mouse was last used anywhere on
+   /// this machine, where the OS can tell.
+   fn seconds_since_input() -> Result<u64, phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
 }
 
 #[cfg(target_os = "linux")] pub use linux::Linux as Os;
@@ -466,6 +472,10 @@ mod windows {
          arg: &str,
       ) -> Result<(), phoenix_runtime::UiRefusal> {
          launch::launch(program, arg)
+      }
+
+      fn seconds_since_input() -> Result<u64, phoenix_runtime::UiRefusal> {
+         idle::seconds()
       }
 
       fn save_path(name: &str) -> Result<Option<std::path::PathBuf>, phoenix_runtime::UiRefusal> {
@@ -1283,6 +1293,66 @@ mod windows {
                launch(r"C:\sunbird-no-such-folder\nope.exe", "x"),
                Err(UiRefusal::Failed)
             ));
+         }
+      }
+   }
+
+   /// Whole seconds since the last keyboard or mouse input, from
+   /// `GetLastInputInfo` against the 32-bit tick count it reports in.
+   mod idle {
+      use phoenix_runtime::UiRefusal;
+
+      #[link(name = "user32")]
+      unsafe extern "system" {
+         fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+      }
+
+      #[link(name = "kernel32")]
+      unsafe extern "system" {
+         fn GetTickCount() -> u32;
+      }
+
+      /// `LASTINPUTINFO`, of which only the last-input tick is read.
+      #[repr(C)]
+      struct LastInputInfo {
+         size: u32,
+         tick: u32,
+      }
+
+      /// Tick milliseconds from `last` to `now`, across the 49-day wrap of
+      /// the 32-bit tick count both values come from.
+      fn elapsed_ms(now: u32, last: u32) -> u64 {
+         u64::from(now.wrapping_sub(last))
+      }
+
+      pub fn seconds() -> Result<u64, UiRefusal> {
+         let mut info = LastInputInfo {
+            size: core::mem::size_of::<LastInputInfo>() as u32,
+            tick: 0,
+         };
+         // SAFETY: `info` outlives the call and is sized for the OS to fill.
+         let asked = unsafe { GetLastInputInfo(&mut info) };
+         if asked == 0 {
+            return Err(UiRefusal::Failed);
+         }
+         // SAFETY: a plain tick count with no arguments.
+         let now = unsafe { GetTickCount() };
+         Ok(elapsed_ms(now, info.tick) / 1000)
+      }
+
+      #[cfg(test)]
+      mod tests {
+         use super::elapsed_ms;
+
+         #[test]
+         fn plain_difference() {
+            assert_eq!(elapsed_ms(5_000, 2_000), 3_000);
+            assert_eq!(elapsed_ms(2_000, 2_000), 0);
+         }
+
+         #[test]
+         fn across_the_wrap() {
+            assert_eq!(elapsed_ms(1_000, u32::MAX - 999), 2_000);
          }
       }
    }
