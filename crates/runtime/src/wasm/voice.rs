@@ -837,12 +837,22 @@ fn percent(value: &Json) -> Result<u32, Fault> {
 }
 
 /// Runs `work` against the real engine on an I/O thread.
+/// A blocking hook (`hooked`), which one of Discord's own threads waits on,
+/// gives each command its short wait.
 async fn engine<R: Send + 'static>(
    plugin: Arc<Shared>,
+   hooked: bool,
    work: impl FnOnce(&Phoenix<'_>, &str) -> Result<R, Fault> + Send + 'static,
 ) -> Result<R, voice::VoiceError> {
    let name = plugin.name.clone();
-   off_thread(&plugin, move || work(&Phoenix { plugin: &name }, &name))
+   off_thread(&plugin, move || {
+      let run = || work(&Phoenix { plugin: &name }, &name);
+      if hooked {
+         crate::discord::with_command_wait(crate::wasm::imports::HOOK_COMMAND_WAIT, run)
+      } else {
+         run()
+      }
+   })
       .await
       .unwrap_or(Err(Fault::Failed))
       .map_err(voice::VoiceError::from)
@@ -884,7 +894,7 @@ impl voice::HostLevelWatch for Guest {
 
 impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
    async fn state(accessor: &Accessor<T, Self>) -> Result<voice::VoiceState, voice::VoiceError> {
-      engine(owner(accessor), |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), |engine, _| {
          Ok(parse_state(&engine.call("voice_state", json!({}))?).into())
       })
       .await
@@ -894,7 +904,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       channel: Option<u64>,
    ) -> Result<Vec<voice::Participant>, voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          let channel = match channel {
             Some(channel) => channel,
             None => current(engine)?.channel.ok_or(Fault::NotConnected)?,
@@ -915,7 +925,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       user: u64,
    ) -> Result<u32, voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          percent(&engine.call("local_volume", json!({ "user_id": user.to_string() }))?)
       })
       .await
@@ -927,7 +937,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       percent: u32,
    ) -> Result<(), voice::VoiceError> {
       let volume = volume(percent).map_err(voice::VoiceError::from)?;
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          command(
             engine,
             "set_local_volume",
@@ -938,7 +948,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
    }
 
    async fn local_mute(accessor: &Accessor<T, Self>, user: u64) -> Result<bool, voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| local_mute(engine, user)).await
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| local_mute(engine, user)).await
    }
 
    async fn set_local_mute(
@@ -946,7 +956,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       user: u64,
       muted: bool,
    ) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          set_local_mute(engine, user, muted)
       })
       .await
@@ -956,7 +966,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       user: u64,
    ) -> Result<bool, voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          let reply = engine.call(
             "local_video_disabled",
             json!({ "user_id": user.to_string() }),
@@ -971,7 +981,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       user: u64,
       off: bool,
    ) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          command(
             engine,
             "set_local_video_disabled",
@@ -985,7 +995,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       user: Option<u64>,
    ) -> Result<Vec<u64>, voice::VoiceError> {
-      engine(owner(accessor), move |engine, plugin| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, plugin| {
          solo(engine, plugin, user)
       })
       .await
@@ -996,14 +1006,14 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       guild: Option<u64>,
       channel: u64,
    ) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          command(engine, "join_voice", join_args(guild, channel))
       })
       .await
    }
 
    async fn leave(accessor: &Accessor<T, Self>) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), |engine, _| {
          command(engine, "leave_voice", json!({}))
       })
       .await
@@ -1013,7 +1023,7 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       muted: bool,
    ) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          command(engine, "set_self_mute_deaf", json!({ "mute": muted }))
       })
       .await
@@ -1023,14 +1033,14 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       accessor: &Accessor<T, Self>,
       deafened: bool,
    ) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), move |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), move |engine, _| {
          command(engine, "set_self_mute_deaf", json!({ "deaf": deafened }))
       })
       .await
    }
 
    async fn camera_off(accessor: &Accessor<T, Self>) -> Result<(), voice::VoiceError> {
-      engine(owner(accessor), |engine, _| {
+      engine(owner(accessor), crate::wasm::imports::blocking(accessor), |engine, _| {
          command(engine, "stop_camera", json!({}))
       })
       .await

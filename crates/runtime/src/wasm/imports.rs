@@ -1474,11 +1474,11 @@ impl discord_write::Host for Guest {
 
 /// How long a command may take from a blocking hook, which one of Discord's
 /// own threads waits out: answers from the cache come in well under it.
-const HOOK_COMMAND_WAIT: Duration = Duration::from_millis(250);
+pub(crate) const HOOK_COMMAND_WAIT: Duration = Duration::from_millis(250);
 
 /// Whether `accessor`'s plugin is in a blocking hook, which one of Discord's
 /// own threads waits on.
-fn blocking<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> bool {
+pub(crate) fn blocking<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> bool {
    accessor.with(|mut access| access.get().blocking)
 }
 

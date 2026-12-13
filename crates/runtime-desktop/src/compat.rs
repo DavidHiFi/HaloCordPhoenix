@@ -87,8 +87,8 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
       "toggle_self_mute" | "toggle_self_deaf" | "set_self_mute_deaf" => {
          let _pressing = pressing(deadline).map_err(|err| failed(err))?;
          let acting = match name {
-            "toggle_self_mute" => press(user, "Toggle Mute", deadline),
-            "toggle_self_deaf" => press(user, "Toggle Deafen", deadline),
+            "toggle_self_mute" => press(user, "Toggle Mute", deadline).map(|(who, _)| who),
+            "toggle_self_deaf" => press(user, "Toggle Deafen", deadline).map(|(who, _)| who),
             _ => set_mute_deaf(user, &args, deadline),
          }
          .map_err(|err| failed(&err))?;
@@ -107,16 +107,34 @@ pub const fn in_runtime() -> bool {
    true
 }
 
+/// Until when toggles wait: a press in a call that Discord had not confirmed
+/// by its deadline may still land, and a second press read from the old state
+/// would undo it.
+static UNCONFIRMED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long an unconfirmed press holds the next one back.
+const UNCONFIRMED_HOLD: Duration = Duration::from_secs(3);
+
 fn pressing(deadline: Instant) -> Result<std::sync::MutexGuard<'static, ()>, &'static str> {
    loop {
-      match PRESSING.try_lock() {
-         Ok(guard) => return Ok(guard),
-         Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
-         Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-            std::thread::sleep(Duration::from_millis(10));
-         },
-         Err(TryLockError::WouldBlock) => return Err("another toggle is still running"),
+      let held = UNCONFIRMED_UNTIL
+         .lock()
+         .unwrap_or_else(std::sync::PoisonError::into_inner)
+         .is_some_and(|until| Instant::now() < until);
+      if !held {
+         match PRESSING.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {},
+         }
       }
+      if Instant::now() >= deadline {
+         return Err(if held {
+            "Discord has not confirmed the last toggle yet"
+         } else {
+            "another toggle is still running"
+         });
+      }
+      std::thread::sleep(Duration::from_millis(10));
    }
 }
 
@@ -131,7 +149,8 @@ fn front() -> Option<u64> {
 /// Sets self mute and deafen as `args` asks (`mute`, `deaf`, each optional),
 /// pressing each keybind whose state differs, deafen first (undeafening also
 /// restores the mute Discord had before). Only in a call, where the state is
-/// known from the gateway; returns the account that was in front.
+/// known from the gateway, and each press must be confirmed by the account's
+/// own voice state; returns the account that was in front.
 fn set_mute_deaf(user: Option<u64>, args: &serde_json::Value, deadline: Instant) -> Result<u64, String> {
    let want = |key: &str| args.get(key).and_then(serde_json::Value::as_bool);
    let mut acting = user.or_else(front).ok_or("no account in front")?;
@@ -139,24 +158,39 @@ fn set_mute_deaf(user: Option<u64>, args: &serde_json::Value, deadline: Instant)
    if state.channel_id.is_none() {
       return Err("not in a call, so the mute state can't be read".to_owned());
    }
+   let unconfirmed = |label: &str| format!("Discord did not confirm {label} in time");
    if let Some(deaf) = want("deaf")
       && state.self_deaf != deaf
    {
-      acting = press(Some(acting), "Toggle Deafen", deadline)?;
+      let (who, now) = press(Some(acting), "Toggle Deafen", deadline)?;
+      acting = who;
+      if now.is_none_or(|now| now.self_deaf != deaf) {
+         return Err(unconfirmed("Toggle Deafen"));
+      }
    }
    if let Some(mute) = want("mute")
       && voice_self::state_of(Some(acting)).self_mute != mute
    {
-      acting = press(Some(acting), "Toggle Mute", deadline)?;
+      let (who, now) = press(Some(acting), "Toggle Mute", deadline)?;
+      acting = who;
+      if now.is_none_or(|now| now.self_mute != mute) {
+         return Err(unconfirmed("Toggle Mute"));
+      }
    }
    Ok(acting)
 }
 
 /// Presses the keybind Discord registered with the portal as `label`, and
-/// waits until `deadline` for the voice state it changes. Keybinds act on the
-/// window's account: the account in front is read right before the press,
-/// and when `user` is given it must be that one. Returns who was in front.
-fn press(user: Option<u64>, label: &str, deadline: Instant) -> Result<u64, String> {
+/// waits until `deadline` for the acting account's own voice state to change.
+/// Keybinds act on the window's account: the account in front is read right
+/// before the press, and when `user` is given it must be that one. Returns
+/// who was in front and their state once it changed (`None`: not seen in
+/// time, and in a call further toggles wait [`UNCONFIRMED_HOLD`]).
+fn press(
+   user: Option<u64>,
+   label: &str,
+   deadline: Instant,
+) -> Result<(u64, Option<voice_self::OwnVoice>), String> {
    let listed = hyprctl(&["globalshortcuts"], deadline)?;
    let id = shortcut_id(&listed, label).ok_or_else(|| {
       format!(
@@ -168,16 +202,21 @@ fn press(user: Option<u64>, label: &str, deadline: Instant) -> Result<u64, Strin
    if user.is_some_and(|user| user != acting) {
       return Err("only the account in front can toggle its voice".to_owned());
    }
-   let seen = voice_self::generation();
+   let before = voice_self::state_of(Some(acting));
    let pressed = hyprctl(&["dispatch", "global", &format!("{APP}:{id}")], deadline)?;
    if pressed.trim() != "ok" {
       return Err(format!("hyprctl: {}", pressed.trim()));
    }
-   let left = deadline.saturating_duration_since(Instant::now());
-   if !voice_self::wait_change(seen, left) {
-      log::info!("compat: pressed {label}, no voice state change seen in time (not in a call?)");
+   let now = voice_self::wait_user_change(acting, &before, deadline);
+   if now.is_none() {
+      log::info!("compat: pressed {label}, no change to the account's voice state seen in time");
+      if before.channel_id.is_some() {
+         *UNCONFIRMED_UNTIL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now() + UNCONFIRMED_HOLD);
+      }
    }
-   Ok(acting)
+   Ok((acting, now))
 }
 
 /// The shortcut id of `label` in `hyprctl globalshortcuts` output, whose
@@ -190,8 +229,11 @@ fn shortcut_id<'a>(listed: &'a str, label: &str) -> Option<&'a str> {
    })
 }
 
-/// Runs `hyprctl` with `args` (no shell), killed at `deadline`.
+/// Runs `hyprctl` with `args` (no shell), killed at `deadline`. Its output
+/// is read on its own thread meanwhile, so a long listing never fills the
+/// pipe and stalls it.
 fn hyprctl(args: &[&str], deadline: Instant) -> Result<String, String> {
+   use std::io::Read as _;
    let mut child = Command::new("hyprctl")
       .args(args)
       .stdin(Stdio::null())
@@ -199,9 +241,16 @@ fn hyprctl(args: &[&str], deadline: Instant) -> Result<String, String> {
       .stderr(Stdio::null())
       .spawn()
       .map_err(|err| format!("hyprctl: {err} (global shortcuts need Hyprland)"))?;
-   loop {
+   let mut stdout = child.stdout.take().ok_or("hyprctl: no output pipe")?;
+   let reader = std::thread::spawn(move || {
+      let mut bytes = Vec::new();
+      // At most 1 MiB: a listing is a few kilobytes.
+      let _ = stdout.by_ref().take(1 << 20).read_to_end(&mut bytes);
+      bytes
+   });
+   let status = loop {
       match child.try_wait() {
-         Ok(Some(_)) => break,
+         Ok(Some(status)) => break status,
          Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
          Ok(None) | Err(_) => {
             let _ = child.kill();
@@ -209,12 +258,12 @@ fn hyprctl(args: &[&str], deadline: Instant) -> Result<String, String> {
             return Err(format!("hyprctl {} took too long", args[0]));
          },
       }
+   };
+   let bytes = reader.join().unwrap_or_default();
+   if !status.success() {
+      return Err(format!("hyprctl {}: {status}", args[0]));
    }
-   let output = child.wait_with_output().map_err(|err| format!("hyprctl: {err}"))?;
-   if !output.status.success() {
-      return Err(format!("hyprctl {}: {}", args[0], output.status));
-   }
-   Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+   Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

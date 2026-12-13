@@ -415,8 +415,17 @@ unsafe extern "C" fn start_send_detour(
          if !text.trim_start().starts_with('{') {
             return;
          }
+         // The account in front as the client hands the frame over, before
+         // any hook can run long enough for a switch.
+         let voice_of = phoenix_runtime::voice_self::wants(text)
+            .then(phoenix_runtime::voice_self::front)
+            .flatten();
          match observe_send(text) {
-            SendAction::Pass => {},
+            SendAction::Pass => {
+               if let Some(me) = voice_of {
+                  phoenix_runtime::voice_self::sent(text, me);
+               }
+            },
             SendAction::Drop => {
                // SAFETY: msg.payload is owned by start_send and will not be forwarded.
                unsafe { free_host_vec(&mut msg.payload, installed) };
@@ -424,7 +433,13 @@ unsafe extern "C" fn start_send_detour(
             },
             SendAction::Replace(new_json) => {
                // SAFETY: msg.payload is an owned host String.
-               unsafe { replace_host_string(&mut msg.payload, new_json.as_bytes(), installed) };
+               let replaced =
+                  unsafe { replace_host_string(&mut msg.payload, new_json.as_bytes(), installed) };
+               // What actually goes out: the original when the replacement
+               // could not be installed.
+               if let Some(me) = voice_of {
+                  phoenix_runtime::voice_self::sent(if replaced { &new_json } else { text }, me);
+               }
             },
          }
       }))
@@ -458,22 +473,24 @@ unsafe fn free_host_vec(vec: &mut RawVec, installed: &Installed) {
    vec.len = 0;
 }
 
-unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &Installed) {
+/// Puts `new_bytes` in the host string; false when it could not, and the
+/// original goes out.
+unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &Installed) -> bool {
    if new_bytes.len() <= vec.cap && !vec.ptr.is_null() {
       // SAFETY: existing host allocation has enough capacity.
       unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), vec.ptr, new_bytes.len()) };
       vec.len = new_bytes.len();
-      return;
+      return true;
    }
    let (Some(alloc), Some(dealloc)) = (installed.host_alloc, installed.host_dealloc) else {
       log::warn!("gateway.onSend: cannot grow outgoing payload without host allocator");
-      return;
+      return false;
    };
    let new_len = new_bytes.len();
    // SAFETY: host __rust_alloc(new_len, 1).
    let new_ptr = unsafe { alloc(new_len, 1) };
    if new_ptr.is_null() {
-      return;
+      return false;
    }
    // SAFETY: freshly allocated buffer of new_len bytes.
    unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), new_ptr, new_len) };
@@ -484,5 +501,6 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.cap = new_len;
    vec.ptr = new_ptr;
    vec.len = new_len;
+   true
 }
 

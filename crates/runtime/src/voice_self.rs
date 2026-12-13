@@ -9,7 +9,9 @@
 //! one whose window acts. The reply has the command's shape: `channel_id` and
 //! `guild_id` (null outside a call), `connected`, `self_mute`, `self_deaf`,
 //! `self_video`, `streaming`, `mute` and `muted` (the server's), `deaf` and
-//! `suppress`.
+//! `suppress`. libdiscord's `muted` also counted the input device's own mute
+//! switch; nothing in the gateway carries that, so here it is the server's
+//! mute alone.
 
 use std::{
    collections::BTreeMap,
@@ -91,7 +93,8 @@ struct Frame {
 }
 
 /// The account in front right now, whose window sends op 4.
-fn front() -> Option<u64> {
+#[must_use]
+pub fn front() -> Option<u64> {
    match crate::platform()?.front_account() {
       crate::account::FrontAccount::User(id) => Some(id),
       _ => None,
@@ -134,21 +137,24 @@ pub fn dispatch(json: &str) {
    });
 }
 
-/// Takes a frame the client sends, once the send hooks let it go out as
-/// `frame_json`: its own Voice State Update (op 4), and Go Live's start
-/// (op 18) and end (op 19).
-pub fn sent(frame_json: &str) {
-   // Cheap: most frames are heartbeats and presence.
-   let op = ["\"op\":4,", "\"op\":4}", "\"op\":18", "\"op\":19"]
+/// Whether `frame_json` may be one [`sent`] takes. Cheap: most frames are
+/// heartbeats and presence.
+#[must_use]
+pub fn wants(frame_json: &str) -> bool {
+   ["\"op\":4,", "\"op\":4}", "\"op\":18", "\"op\":19"]
       .iter()
-      .any(|needle| frame_json.contains(needle));
-   if !op {
+      .any(|needle| frame_json.contains(needle))
+}
+
+/// Takes a frame the client sent as `frame_json`, exactly as it went out
+/// after the send hooks, for `me`, the account in front when the client
+/// handed it over (before any hook ran): its own Voice State Update (op 4),
+/// and Go Live's start (op 18) and end (op 19).
+pub fn sent(frame_json: &str, me: u64) {
+   if !wants(frame_json) {
       return;
    }
    let Ok(Frame { op, d: Some(d) }) = serde_json::from_str::<Frame>(frame_json) else {
-      return;
-   };
-   let Some(me) = front() else {
       return;
    };
    let text = |key: &str| d.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
@@ -196,6 +202,27 @@ pub fn state_of(user: Option<u64>) -> OwnVoice {
       .get(&user)
       .cloned()
       .unwrap_or_default()
+}
+
+/// Waits until `deadline` for `user`'s state to differ from `before`; the
+/// state then, if it did.
+#[must_use]
+pub fn wait_user_change(user: u64, before: &OwnVoice, deadline: std::time::Instant) -> Option<OwnVoice> {
+   let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
+   loop {
+      let now = states.1.get(&user).cloned().unwrap_or_default();
+      if now != *before {
+         return Some(now);
+      }
+      let left = deadline.saturating_duration_since(std::time::Instant::now());
+      if left.is_zero() {
+         return None;
+      }
+      states = CHANGED
+         .wait_timeout(states, left)
+         .unwrap_or_else(PoisonError::into_inner)
+         .0;
+   }
 }
 
 /// The generation [`wait_change`] waits past.

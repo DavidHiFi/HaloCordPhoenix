@@ -345,18 +345,6 @@ struct FrameOp {
 /// they left.
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
-   let action = hooked_send(frame_json);
-   // What goes out, once the hooks decided: a dropped frame never changes
-   // the voice state the compat layer reports.
-   match &action {
-      SendAction::Pass => crate::voice_self::sent(frame_json),
-      SendAction::Replace(frame) => crate::voice_self::sent(frame),
-      SendAction::Drop => {},
-   }
-   action
-}
-
-fn hooked_send(frame_json: &str) -> SendAction {
    if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
       return SendAction::Pass;
    }
