@@ -55,6 +55,8 @@ macro_rules! names {
 names! {
    /// Gateway events by dispatch name, for `gateway.subscribe`, `rewrite.intercept` and
    /// `rewrite.enqueue`. Any other name in the running build's registry works too.
+   ///
+   /// The name `*` to `gateway.subscribe` alone subscribes to every registry event.
    Event {
       Ready = "READY",
       ReadySupplemental = "READY_SUPPLEMENTAL",
