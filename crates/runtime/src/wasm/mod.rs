@@ -266,7 +266,7 @@ pub struct Exports {
    account:       Option<handlers::account_handler::Guest>,
    place:         Option<handlers::place_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
-   voice:         Option<handlers::voice_handler::Guest>,
+   voice_levels:  Option<handlers::voice_handler::Guest>,
 }
 
 use bindings::exports::sunbird::plugin as handlers;
@@ -305,7 +305,7 @@ impl Exports {
          account:       optional!(account_handler),
          place:         optional!(place_handler),
          gateway_send:  optional!(gateway_send_handler),
-         voice:         optional!(voice_handler),
+         voice_levels:  optional!(voice_handler),
       })
    }
 }
@@ -858,7 +858,7 @@ impl Host {
             return;
          }
          store.data_mut().gif_handler = instance.gif.is_some();
-         store.data_mut().voice_handler = instance.voice.is_some();
+         store.data_mut().voice_handler = instance.voice_levels.is_some();
          session.start(Live { store, instance });
          *state = Lifecycle::Running {
             session: Arc::clone(&session),

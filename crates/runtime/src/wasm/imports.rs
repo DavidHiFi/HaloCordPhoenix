@@ -3047,6 +3047,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         placed: None,
       });
       self
          .table
