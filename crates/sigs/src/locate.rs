@@ -1924,8 +1924,9 @@ pub const LOCATORS: &[Locator] = &[
          let ui = gpui::gpui(ix)?;
          let conversions = channel::channel_row_conversions(ix, &row, ui.div_into_any)?;
          Ok(format!(
-            "height collection call {:#x}, {} row conversion sites",
-            heights.collect_site,
+            "layout calls {:#x} and {:#x}, {} row conversion sites",
+            heights.layout_sites[0],
+            heights.layout_sites[1],
             conversions.sites.len()
          ))
       },
