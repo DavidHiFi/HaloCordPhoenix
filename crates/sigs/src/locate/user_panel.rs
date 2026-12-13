@@ -35,26 +35,73 @@ pub struct UserPanel {
    pub wrapper: usize,
 }
 
-/// The user panel render: the one function naming both the `user-panels` stack
-/// and the `user-panel-avatar`, with one caller (the user panel view), so a
-/// shared helper is never taken.
+/// The user panel render: a function naming the `user-panels` stack, with one
+/// caller (the user panel view), so a shared helper is never taken.
+///
+/// Newer builds load the stack name from more than one function, so the
+/// candidates are first narrowed to the ones that also name the
+/// `user-panel-avatar` when any do, and the wrap call then decides between
+/// what is left: exactly one candidate may have one caller and a wrap call.
 pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
-   let render = ix.literal(b"user-panels").one("user panel render")?;
-   let callers = render.callers();
-   let count = callers.iter().count();
-   if count != 1 {
-      return Err(format!("user panel render {render:?} has {count} callers, not 1"));
+   let named = ix.literal(b"user-panels");
+   let named_starts = named
+      .iter()
+      .map(|render| render.start)
+      .collect::<Vec<_>>();
+   let avatar = ix.literal(b"user-panel-avatar");
+   let both = named_starts
+      .iter()
+      .copied()
+      .filter(|start| avatar.iter().any(|render| render.start == *start))
+      .collect::<Vec<_>>();
+   // The one candidate with one caller whose wrap call resolves, or why
+   // this candidate was turned away.
+   let attempt = |start: usize| -> Result<UserPanel, String> {
+      let render = ix.func(start)?;
+      let callers = render.callers().len();
+      if callers != 1 {
+         return Err(format!("{start:#x} has {callers} callers"));
+      }
+      let (wrap, target) = wrap_call(ix.isa, &render.flat_steps())
+         .map_err(|err| format!("{start:#x} {err}"))?;
+      let wrapper = render
+         .through_outlined(target)
+         .ok_or_else(|| format!("the wrap call at {wrap:#x} reaches no function"))?;
+      Ok(UserPanel {
+         render: render.start,
+         wrap,
+         wrapper,
+      })
+   };
+   let try_pool = |starts: &[usize]| -> (Vec<UserPanel>, Vec<String>) {
+      let mut found = Vec::new();
+      let mut rejected = Vec::new();
+      for &start in starts {
+         match attempt(start) {
+            Ok(panel) => found.push(panel),
+            Err(reason) => rejected.push(reason),
+         }
+      }
+      (found, rejected)
+   };
+   let preferred = if both.is_empty() {
+      &named_starts
+   } else {
+      &both
+   };
+   let (mut found, mut rejected) = try_pool(preferred);
+   if found.is_empty() && preferred.len() < named_starts.len() {
+      (found, rejected) = try_pool(&named_starts);
    }
-   let (wrap, target) = wrap_call(ix.isa, &render.flat_steps())
-      .map_err(|err| format!("user panel render {render:?}: {err}"))?;
-   let wrapper = render
-      .through_outlined(target)
-      .ok_or_else(|| format!("the wrap call at {wrap:#x} reaches no function"))?;
-   Ok(UserPanel {
-      render: render.start,
-      wrap,
-      wrapper,
-   })
+   match found[..] {
+      [only] => Ok(only),
+      _ => Err(format!(
+         "user panel render matched {} times, {} with one caller and a wrap call ({})",
+         named_starts.len(),
+         found.len(),
+         rejected.join("; ")
+      )),
+   }
 }
 
 /// The frame pointer Windows builds address the render's locals from, where
@@ -69,8 +116,10 @@ const CALL_LENS: [u8; 2] = [5, 6];
 const SETUP: usize = 8;
 
 /// The one call that takes the render's return slot (reloaded from where the
-/// prologue saved it) and two of the render's locals, the stack `Div` and the
-/// `Rc`, as its arguments, set up by the steps just before it.
+/// prologue saved it, or copied from a register still holding it) and two of
+/// the render's locals, the stack `Div` and the `Rc`, as its arguments, set
+/// up by the steps just before it.
+#[allow(clippy::too_many_lines, reason = "one helper walks prologue, setup and call shape")]
 fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
    let (Some(slot_reg), Some(div_reg), Some(rc_reg)) =
       (isa.slot(), isa.slot_arg(0), isa.slot_arg(1))
@@ -136,6 +185,9 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
    };
    // Whether the setup leaves `reg` reloaded from the saved slot, directly or
    // through a callee-saved register Windows arm64 reloads it into earlier.
+   // On x86 some builds never reload it: the prologue copied the slot into a
+   // callee-saved register instead, and the setup copies it back out of
+   // there, so what carries the slot is tracked from the entry register.
    let reloads = |before: &[Step], setup: &[Step], reg: Reg| {
       let reload = |reg| {
          Op::Load {
@@ -145,10 +197,13 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
             size: 8,
          }
       };
-      match last_write(setup, reg).map(|(_, op)| op) {
-         Some(op) if op == reload(reg) => true,
-         Some(Op::Move { src, .. }) if isa == Isa::Aarch64 => {
+      match last_write(setup, reg) {
+         Some((_, op)) if op == reload(reg) => true,
+         Some((_, Op::Move { src, .. })) if isa == Isa::Aarch64 => {
             last_write(before, src).map(|(_, op)| op) == Some(reload(src))
+         },
+         Some((at, Op::Move { src, .. })) => {
+            carries(isa, before, reg, src, before.len() - setup.len() + at)
          },
          _ => false,
       }
@@ -175,4 +230,19 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
       [site] => Ok(site),
       _ => Err(format!("{} wrap calls, not 1", sites.len())),
    }
+}
+
+/// Whether `src` carries what `entry` held on entry just before the step at
+/// `at` in `steps`: a copy of it, or a reload of a slot it was spilled to,
+/// with calls clobbering the caller-saved copies.
+fn carries(isa: Isa, steps: &[Step], entry: Reg, src: Reg, at: usize) -> bool {
+   let mut held = false;
+   let mut index = 0;
+   flow::follow(isa, &steps[..=at], entry, |_, holds| {
+      if index == at {
+         held = holds(src);
+      }
+      index += 1;
+   });
+   held
 }
