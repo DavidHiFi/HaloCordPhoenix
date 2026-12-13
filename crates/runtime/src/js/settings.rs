@@ -15,6 +15,7 @@ use crate::{
    Choice,
    Chosen,
    Control,
+   Setting,
    js::{
       Engine,
       Registry,
@@ -394,6 +395,19 @@ fn define<'js>(
          )?;
       }
    }
+   crate::save_plugin_settings(
+      plugin,
+      definitions
+         .iter()
+         .map(|definition| Setting {
+            key:         definition.key.clone(),
+            title:       definition.title.clone(),
+            description: definition.description.clone(),
+            control:     definition.kind.current(None),
+            multiline:   definition.multiline,
+         })
+         .collect(),
+   );
    ctx.userdata::<Registry<'js>>()
       .ok_or_else(|| Exception::throw_internal(ctx, "no registry"))?
       .defined

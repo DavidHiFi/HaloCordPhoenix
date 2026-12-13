@@ -144,9 +144,12 @@ pub enum WasmError {
 struct Manifest {
    #[serde(default)]
    platform:    PluginPlatform,
+   title:       Option<String>,
    description: Option<String>,
    version:     Option<String>,
    author:      Option<String>,
+   source:      Option<String>,
+   developer:   Option<String>,
    #[serde(default)]
    enabled:     Option<bool>,
    min_sunbird: Option<String>,
@@ -315,10 +318,13 @@ fn token() -> u64 {
 }
 
 pub(crate) struct Plugin {
-   shared: Arc<Shared>,
-   bytes:  Arc<[u8]>,
-   header: Header,
-   state:  Mutex<Lifecycle>,
+   shared:   Arc<Shared>,
+   bytes:    Arc<[u8]>,
+   header:   Header,
+   /// The settings it defined the last time it ran, shown while it is off
+   /// and has defined none this time.
+   declared: Vec<Setting>,
+   state:    Mutex<Lifecycle>,
 }
 
 pub(super) struct Checked {
@@ -679,9 +685,12 @@ impl Host {
       let requested = manifest.starts(enabled);
       let header = Header {
          platform:    manifest.platform,
+         title:       manifest.title,
          description: manifest.description,
          version:     manifest.version,
          author:      manifest.author,
+         source:      manifest.source,
+         developer:   manifest.developer,
          default_off: manifest.enabled == Some(false),
          min_sunbird: manifest.min_sunbird,
       };
@@ -698,6 +707,7 @@ impl Host {
          }),
          bytes: bytes.into(),
          header,
+         declared: crate::saved_settings(name),
          state: Mutex::new(if matches!(code, Code::Foreign) {
             Lifecycle::Unsupported { requested }
          } else if requested {
@@ -1187,10 +1197,14 @@ impl Plugin {
          state,
          installed: true,
          header: self.header.clone(),
-         settings: specs
-            .iter()
-            .map(|spec| imports::setting_of(spec, chosen.get(&spec.key)))
-            .collect::<Vec<Setting>>(),
+         settings: if specs.is_empty() {
+            crate::with_chosen(&self.declared, &chosen)
+         } else {
+            specs
+               .iter()
+               .map(|spec| imports::setting_of(spec, chosen.get(&spec.key)))
+               .collect::<Vec<Setting>>()
+         },
          permissions: self.shared.permissions.declared(),
       }
    }

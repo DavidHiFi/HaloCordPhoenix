@@ -25,6 +25,7 @@ use super::{
    DesktopCompat,
    RawDiv,
    UiState,
+   humanize,
    matches_query,
 };
 
@@ -44,14 +45,15 @@ pub(super) fn render_tab(
       Some(CatalogGroup::Other),
    ];
    let dropdown = super::page::Dropdown {
-      label:   CatalogGroup::label(ui.catalog_filter),
+      id:      "sunbird-catalog-filter",
+      label:   CatalogGroup::label(ui.catalog_filter).to_owned(),
       open:    ui.catalog_filter_open,
       toggle:  Action::ToggleCatalogFilterMenu,
       options: GROUPS
          .into_iter()
          .map(|group| {
             (
-               CatalogGroup::label(group),
+               CatalogGroup::label(group).to_owned(),
                group == ui.catalog_filter,
                Action::SetCatalogFilter(group),
             )
@@ -75,7 +77,7 @@ pub(super) fn render_tab(
       BtnSize::Small,
       Action::RefreshCatalog,
    );
-   let (mut root, query) = super::page::toolbar(b, root, search, &dropdown, actions);
+   let (mut root, query) = super::page::toolbar(b, root, search, &[dropdown], actions);
 
    repos::fetch_all(false);
    let added = repos::list();
@@ -103,7 +105,16 @@ pub(super) fn render_tab(
       .filter(|item| {
          ui.catalog_filter
             .is_none_or(|group| CatalogGroup::of(item) == group)
-            && matches_query(&item.name, Some(&item.description), &query)
+            && matches_query(
+               &item.name,
+               &[
+                  item.title.as_deref(),
+                  Some(item.description.as_str()),
+                  item.source.as_deref(),
+                  item.developer.as_deref(),
+               ],
+               &query,
+            )
       })
       .map(|item| {
          let ours = installed.contains(&item.name) && sources.get(&item.name) == item.repo.as_ref();
@@ -222,6 +233,18 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
 /// it is not official.
 fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    let mut desc = item.description.clone();
+   let meta = match (item.source.as_deref(), item.developer.as_deref()) {
+      (Some(source), Some(developer)) => format!("{source} · by {developer}"),
+      (Some(source), None) => source.to_owned(),
+      (None, Some(developer)) => format!("by {developer}"),
+      (None, None) => String::new(),
+   };
+   if !meta.is_empty() {
+      if !desc.is_empty() {
+         desc.push_str(" · ");
+      }
+      desc.push_str(&meta);
+   }
    if let Some(note) = item.warning.as_deref().filter(|note| !note.is_empty()) {
       desc.push_str(" · Note: ");
       desc.push_str(note);
@@ -245,7 +268,12 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
       },
       (compat, chip) => chip.or(compat),
    };
-   let text = super::plugins::card_text(b, &item.name, &desc, badge);
+   let title = item
+      .title
+      .as_deref()
+      .filter(|title| !title.trim().is_empty())
+      .map_or_else(|| humanize(&item.name), str::to_owned);
+   let text = super::plugins::card_text(b, &title, &desc, badge);
 
    let variant = if installed {
       BtnVariant::Secondary
