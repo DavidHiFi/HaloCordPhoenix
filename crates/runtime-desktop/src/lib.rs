@@ -804,26 +804,38 @@ fn route_direct_calls(image: &Image<'static>) {
 
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
 /// past its 14-day window keeps connecting instead of dropping the gateway
-/// and blocking on "Build expired".
+/// and blocking on "Build expired". Then the same for its twin that answers
+/// through the return slot, where a build has one: 2.0.100825 reads that one
+/// for the "This build expires in N days" nag and the "Build expired" state.
 fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   let found = match located::BUILD_EXPIRY.get(ix) {
-      Ok(found) => found,
-      Err(err) => {
-         log::warn!("build expiry: {err}, leaving it");
-         return;
-      },
-   };
+   match located::BUILD_EXPIRY.get(ix) {
+      Ok(found) => rewrite_expiry(image, "build expiry", found),
+      Err(err) => log::warn!("build expiry: {err}, leaving it"),
+   }
+   match located::BUILD_EXPIRY_TWIN.get(ix) {
+      Ok(Some(found)) => rewrite_expiry(image, "build expiry twin", found),
+      Ok(None) => log::info!("build expiry twin: none in this build"),
+      Err(err) => log::warn!("build expiry twin: {err}, leaving it"),
+   }
+}
+
+/// Writes `found`'s own "not expiring" tail over its state site.
+fn rewrite_expiry(
+   image: &Image<'static>,
+   what: &str,
+   found: phoenix_sigs::locate::build_expiry::BuildExpiry,
+) {
    // The function's own "not expiring" tail, which reads nothing relative to
    // where it runs.
    let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
-      log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
+      log::warn!("{what}: the tail at {:#x} is not mapped, leaving it", found.tail);
       return;
    };
    // SAFETY: Discord's own code, written from `DllMain` or the constructor
    // before it runs.
    match unsafe { image.write_code(found.state, &never) } {
-      Ok(()) => log::info!("build expiry: off"),
-      Err(err) => log::error!("build expiry: {err}"),
+      Ok(()) => log::info!("{what}: off"),
+      Err(err) => log::error!("{what}: {err}"),
    }
 }
 

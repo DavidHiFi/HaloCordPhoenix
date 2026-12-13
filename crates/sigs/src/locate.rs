@@ -557,6 +557,16 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| build_expiry::state(ix).map(|found| format!("{found:x?}")),
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "build expiry twin",
+      families: DESKTOP,
+      run:      |ix| {
+         build_expiry::twin(ix).map(|found| {
+            found.map_or_else(|| "none in this build".to_owned(), |found| format!("{found:x?}"))
+         })
+      },
+   },
    Locator {
       name:     "media fetch",
       families: DESKTOP,
