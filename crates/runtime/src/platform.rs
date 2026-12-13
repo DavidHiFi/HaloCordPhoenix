@@ -1165,8 +1165,7 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
-   /// Turns left clicks on profile roles and the member list's role headings on or off. On, each
-   /// reaches [`crate::wasm_role_press`].
+   /// Turns left clicks on profile roles on or off. On, each reaches [`crate::wasm_role_press`].
    fn role_presses(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
