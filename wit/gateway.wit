@@ -79,7 +79,9 @@ interface gateway {
 
    /// Runs after Discord's handler. `event` is a dispatch name, like `MESSAGE_CREATE`, which the
    /// SDK's `Event` names. Names stay strings so a new one never changes this interface, and a
-   /// name the running build's registry lacks is `not-in-this-build`.
+   /// name the running build's registry lacks is `not-in-this-build`. The name `*` subscribes to
+   /// every event in the running build's registry instead, each delivered to `on-event` with its
+   /// own name on the payload, and `filter` applies to each one. `rewrite.intercept` refuses `*`.
    subscribe: func(tag: u32, event: string, filter: filter) -> result<subscription, gateway-error>;
 }
 

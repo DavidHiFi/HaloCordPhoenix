@@ -278,6 +278,19 @@ pub fn steam_store(url: &str) -> bool {
    })
 }
 
+/// Steam friends status links, `steam://friends/status/<status>` with a
+/// status of online, away, invisible or offline, which reach no host.
+#[must_use]
+pub fn steam_friends_status(url: &str) -> bool {
+   steam_rest(url)
+      .and_then(|rest| rest.strip_prefix("friends/status/"))
+      .is_some_and(|status| {
+         ["online", "away", "invisible", "offline"]
+            .iter()
+            .any(|known| status.eq_ignore_ascii_case(known))
+      })
+}
+
 /// The `https://` page a `steam://openurl/<page>` link opens in Steam.
 ///
 /// [`Permissions::link`] checks it like the page itself. Other `steam://`
@@ -566,11 +579,13 @@ impl Permissions {
    pub fn link(&self, url: &str) -> bool {
       url.starts_with("discord://")
          || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
-         // Apps' own links, desktop only: a music app's, Steam's store page by id, or a web
-         // page opened in Steam, which needs the same permission as opening that page.
+         // Apps' own links, desktop only: a music app's, Steam's store page by id, a Steam
+         // friends status link, or a web page opened in Steam, which needs the same
+         // permission as opening that page.
          || (cfg!(not(any(target_os = "android", target_os = "ios")))
             && (app_link(url)
                || steam_store(url)
+               || steam_friends_status(url)
                || steam_page(url).is_some_and(|page| {
                   url_hosts(page).is_some_and(|found| self.refused(&found).is_none())
                })))
@@ -646,6 +661,12 @@ mod tests {
       let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
       let desktop = cfg!(not(any(target_os = "android", target_os = "ios")));
       assert_eq!(none.link("steam://store/620"), desktop);
+      assert_eq!(none.link("steam://friends/status/online"), desktop);
+      assert_eq!(none.link("steam://friends/status/away"), desktop);
+      assert_eq!(none.link("steam://friends/status/invisible"), desktop);
+      assert_eq!(none.link("steam://friends/status/offline"), desktop);
+      assert!(!none.link("steam://friends/status/busy"));
+      assert!(!none.link("steam://friends/status/online/extra"));
       assert!(!none.link("steam://openurl/https://store.steampowered.com/app/620/"));
       assert_eq!(http.link("steam://openurl/https://store.steampowered.com/app/620/"), desktop);
       assert!(!http.link("steam://openurl/http://store.steampowered.com/app/620/"));
