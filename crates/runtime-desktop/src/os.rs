@@ -745,50 +745,6 @@ mod windows {
          }
       }
 
-      #[cfg(test)]
-      mod tests {
-         use super::UpState;
-
-         const CTRL: u32 = 0x0002;
-         const ALT: u32 = 0x0001;
-         const KEY_P: u32 = 0x50;
-         const KEY_T: u32 = 0x54;
-
-         fn state() -> UpState {
-            UpState {
-               want: vec![(CTRL, KEY_P, 7), (CTRL | ALT, KEY_T, 9)],
-               down: Vec::new(),
-            }
-         }
-
-         #[test]
-         fn release_uses_the_modifiers_held_at_key_down() {
-            let mut state = state();
-            state.down(CTRL, KEY_P);
-            assert_eq!(state.up(KEY_P), vec![7]);
-            // A second key-up for the same key releases nothing more.
-            assert_eq!(state.up(KEY_P), Vec::<u64>::new());
-         }
-
-         #[test]
-         fn wrong_modifiers_at_key_down_never_release() {
-            let mut state = state();
-            state.down(0, KEY_P);
-            state.down(CTRL | ALT, KEY_P);
-            assert_eq!(state.up(KEY_P), Vec::<u64>::new());
-         }
-
-         #[test]
-         fn releasing_an_id_forgets_only_its_key_down() {
-            let mut state = state();
-            state.down(CTRL, KEY_P);
-            state.down(CTRL | ALT, KEY_T);
-            state.release(7);
-            assert_eq!(state.up(KEY_P), Vec::<u64>::new());
-            assert_eq!(state.up(KEY_T), vec![9]);
-         }
-      }
-
       static UP: Mutex<UpState> = Mutex::new(UpState {
          want: Vec::new(),
          down: Vec::new(),
@@ -1204,6 +1160,40 @@ mod windows {
             state.down(MOD_CONTROL, 0x4D);
             assert_eq!(state.up(0x4D), Vec::<u64>::new());
             assert!(state.want.iter().any(|(_, _, id)| *id == 11));
+         }
+
+         fn mixed_state() -> UpState {
+            UpState {
+               want: vec![(MOD_CONTROL, 0x50, 7), (MOD_CONTROL | MOD_ALT, 0x54, 9)],
+               down: Vec::new(),
+            }
+         }
+
+         #[test]
+         fn release_uses_the_modifiers_held_at_key_down() {
+            let mut state = mixed_state();
+            state.down(MOD_CONTROL, 0x50);
+            assert_eq!(state.up(0x50), vec![7]);
+            // A second key-up for the same key releases nothing more.
+            assert_eq!(state.up(0x50), Vec::<u64>::new());
+         }
+
+         #[test]
+         fn wrong_modifiers_at_key_down_never_release() {
+            let mut state = mixed_state();
+            state.down(0, 0x50);
+            state.down(MOD_CONTROL | MOD_ALT, 0x50);
+            assert_eq!(state.up(0x50), Vec::<u64>::new());
+         }
+
+         #[test]
+         fn releasing_an_id_forgets_only_its_key_down() {
+            let mut state = mixed_state();
+            state.down(MOD_CONTROL, 0x50);
+            state.down(MOD_CONTROL | MOD_ALT, 0x54);
+            state.release(7);
+            assert_eq!(state.up(0x50), Vec::<u64>::new());
+            assert_eq!(state.up(0x54), vec![9]);
          }
       }
    }
