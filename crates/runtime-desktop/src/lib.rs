@@ -103,6 +103,8 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod sound_volume;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod speech;
 mod spotify;
 mod staff;
 #[cfg(all(target_os = "linux", x86_desktop))]
@@ -169,6 +171,7 @@ use phoenix_runtime::{
    Plugin,
    ShortcutSpec,
    SidebarAnchor,
+   SpeechVoice,
    Started,
    ThemeInfo,
    Tweak,
@@ -1426,6 +1429,14 @@ impl Platform for Desktop {
 
    fn play_sound(&self, wav: Option<Vec<u8>>) -> Result<(), UiRefusal> {
       Os::play_sound(wav)
+   }
+
+   fn speak(&self, text: &str, voice: Option<&str>, volume: u8, rate: f32) -> Result<(), UiRefusal> {
+      Os::speak(text, voice, volume, rate)
+   }
+
+   fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
+      Os::speech_voices()
    }
 
    fn save_file(&self, name: &str, bytes: &[u8]) -> Result<bool, UiRefusal> {
