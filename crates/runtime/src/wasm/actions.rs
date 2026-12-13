@@ -152,6 +152,14 @@ impl Guest {
       self.register_action(tag, MenuTarget::Message, action)
    }
 
+   pub(crate) fn add_search_row(
+      &mut self,
+      tag: u32,
+      action: ui::MessageAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::SearchResult, action)
+   }
+
    /// A row in one of the menus about a single thing, which only Desktop
    /// draws. It shares the message row's registry and `Action` resource.
    pub(crate) fn add_menu_row(
@@ -390,7 +398,7 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
       MenuTarget::User => Some(ui::MenuTarget::User),
       MenuTarget::Channel => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
-      MenuTarget::Message => None,
+      MenuTarget::Message | MenuTarget::SearchResult => None,
    }
 }
 

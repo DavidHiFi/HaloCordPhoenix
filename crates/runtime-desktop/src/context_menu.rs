@@ -12,6 +12,10 @@
 //! by value, so there is no input struct to read. Since 101056 the server
 //! menu is built from items of another type, whose rows get their click
 //! handlers by string id ([`ItemMenu`]).
+//!
+//! The menu on a search result is built from the message itself with the
+//! message menu's items. It gets the rows plugins add for it, and the message
+//! menu's plugin rows while a plugin holds `search-message-actions`.
 
 use std::{
    collections::{
@@ -27,6 +31,7 @@ use std::{
       PoisonError,
       RwLock,
       atomic::{
+         AtomicBool,
          AtomicU64,
          AtomicUsize,
          Ordering,
@@ -176,6 +181,10 @@ static TARGET_ROWS_SLOT: [OnceLock<usize>; 3] =
 static TARGET_ID_ARG: [OnceLock<usize>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
 /// The item type each rows step walks, when it isn't the message menu's.
 static ROWS_ITEMS: [OnceLock<ItemMenu>; 3] = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+/// [`BuildMenuFn`] too, but its input is the `&Message` itself.
+static SEARCH_ORIG: OnceLock<BuildMenuFn> = OnceLock::new();
+/// Whether a plugin holds `search-message-actions`.
+static SEARCH_MESSAGE_ROWS: AtomicBool = AtomicBool::new(false);
 static SELECT_ORIG: OnceLock<(ItemSelectFn, u64)> = OnceLock::new();
 /// The id prefix of the rows [`append_item_rows`] adds, short enough that
 /// `smol_str` keeps the whole id inline.
@@ -191,6 +200,7 @@ thread_local! {
 pub fn supports(target: MenuTarget) -> bool {
    match target {
       MenuTarget::Message => MENU_SYMS.get().is_some(),
+      MenuTarget::SearchResult => supports_search(),
       MenuTarget::User => TARGET_ORIG[0].get().is_some(),
       MenuTarget::Channel => TARGET_ORIG[1].get().is_some(),
       MenuTarget::Guild => TARGET_ORIG[2].get().is_some(),
@@ -200,6 +210,16 @@ pub fn supports(target: MenuTarget) -> bool {
 /// Whether at least one of the non-message context menus was hooked.
 pub fn supports_target_menus() -> bool {
    TARGET_ORIG.iter().any(|slot| slot.get().is_some())
+}
+
+/// Whether the menu on a search result was hooked.
+pub fn supports_search() -> bool {
+   SEARCH_ORIG.get().is_some()
+}
+
+/// Shows the message menu's plugin rows on search results too.
+pub fn search_message_rows(on: bool) {
+   SEARCH_MESSAGE_ROWS.store(on, Ordering::Release);
 }
 
 /// What a menu is on, which is what its rows act on.
@@ -229,7 +249,7 @@ impl Target {
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 4;
+const KINDS: usize = 5;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -237,6 +257,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::User => 1,
       MenuTarget::Channel => 2,
       MenuTarget::Guild => 3,
+      MenuTarget::SearchResult => 4,
    }
 }
 
@@ -267,12 +288,7 @@ pub enum Owner {
    Tab(u64),
 }
 
-static ACTIVE_COUNT: [AtomicUsize; KINDS] = [
-   AtomicUsize::new(0),
-   AtomicUsize::new(0),
-   AtomicUsize::new(0),
-   AtomicUsize::new(0),
-];
+static ACTIVE_COUNT: [AtomicUsize; KINDS] = [const { AtomicUsize::new(0) }; KINDS];
 
 /// How many rows a menu of this kind would draw.
 fn active(kind: MenuTarget) -> usize {
@@ -739,6 +755,75 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       menu.layout,
    );
    install_target_menus(image, ix);
+   install_search_menu(image, ix);
+}
+
+fn install_search_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let build = match crate::located::SEARCH_MENU.get(ix) {
+      Ok(build) => build,
+      Err(err) => {
+         log::warn!("desktop context menu: {err}, no rows on search results");
+         return;
+      },
+   };
+   // SAFETY: runs from `prepare` before Discord threads execute; the detour
+   // matches the builder's sret ABI and forwards all eight arguments, the
+   // most `menu::search_menu` lets it take.
+   if let Some(orig) = unsafe {
+      crate::hook::<BuildMenuFn>(
+         image,
+         build,
+         search_menu_detour as *const () as usize,
+         "desktop context menu: search result menu hook failed",
+      )
+   } {
+      let _ = SEARCH_ORIG.set(orig);
+      log::info!("desktop context menu: hooked the search result menu @ {build:#x}");
+   }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn search_menu_detour(
+   sret: *mut RawMenuVec,
+   message: *const c_void,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+) -> *mut RawMenuVec {
+   let Some(&build) = SEARCH_ORIG.get() else {
+      return sret;
+   };
+   let menus: &[MenuTarget] = if SEARCH_MESSAGE_ROWS.load(Ordering::Acquire) {
+      &[MenuTarget::SearchResult, MenuTarget::Message]
+   } else {
+      &[MenuTarget::SearchResult]
+   };
+   let wanted = !message.is_null() && menus.iter().any(|&menu| active(menu) > 0);
+   let found = MENU_SYMS.get().filter(|_| wanted).map(|syms| {
+      let bytes = message.cast::<u8>();
+      // SAFETY: the builder's second argument is a live `&Message`, whose id
+      // `menu::search_menu` checked sits right before its channel's.
+      unsafe {
+         let word = |offset| bytes.add(offset).cast::<u64>().read_unaligned();
+         let id = word(syms.channel_id_offset - 8);
+         remember_message(bytes, id);
+         (syms, Target::Message {
+            id,
+            channel: word(syms.channel_id_offset),
+         })
+      }
+   });
+   // SAFETY: forwards all arguments verbatim to the original builder.
+   let out = unsafe { build(sret, message, a2, a3, s0, s1, s2, s3) };
+   if let Some((syms, target)) = found
+      && !sret.is_null()
+   {
+      let _ = std::panic::catch_unwind(|| append_plugin_actions(syms, sret, target, menus));
+   }
+   out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -809,10 +894,11 @@ unsafe extern "C" fn build_context_menu_detour(
    }
 
    let _ = std::panic::catch_unwind(|| {
-      append_plugin_actions(syms, sret, Target::Message {
+      let target = Target::Message {
          id:      message_id,
          channel: channel_id,
-      });
+      };
+      append_plugin_actions(syms, sret, target, &[MenuTarget::Message]);
    });
    out
 }
@@ -988,7 +1074,7 @@ unsafe extern "C" fn rows_detour<const SLOT: usize>(
          });
       } else if let Some(menu) = MENU_SYMS.get() {
          let _ = std::panic::catch_unwind(|| {
-            append_plugin_actions(menu, items, target);
+            append_plugin_actions(menu, items, target, &[target.kind()]);
          });
       }
    }
@@ -1133,16 +1219,16 @@ fn shown(action: u64, target: Target, ask: impl FnOnce() -> Option<bool>) -> boo
    answer
 }
 
-/// The actions registered for `target`'s menu, and the top-level ones it
-/// shows.
-fn menu_actions(target: Target) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
+/// The actions registered for `menus`, and the top-level ones a menu on
+/// `target` shows.
+fn menu_actions(target: Target, menus: &[MenuTarget]) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
    let kind = target.kind();
    let actions: Vec<ActionMeta> = ACTIONS.read().map_or_else(
       |_| Vec::new(),
       |guard| {
          guard
             .iter()
-            .filter(|action| action.kind == kind)
+            .filter(|action| menus.contains(&action.kind))
             .cloned()
             .collect()
       },
@@ -1187,8 +1273,13 @@ fn menu_actions(target: Target) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
    (actions, visible)
 }
 
-fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Target) {
-   let (actions, visible) = menu_actions(target);
+fn append_plugin_actions(
+   syms: &MenuSymbols,
+   vec: *mut RawMenuVec,
+   target: Target,
+   menus: &[MenuTarget],
+) {
+   let (actions, visible) = menu_actions(target, menus);
    if visible.is_empty() {
       return;
    }
@@ -1240,7 +1331,7 @@ fn append_plugin_actions(syms: &MenuSymbols, vec: *mut RawMenuVec, target: Targe
 /// click token, which [`select_detour`] turns into the row's handler. These
 /// items have no submenus to copy, so children go flat.
 fn append_item_rows(layout: &ItemMenu, vec: *mut RawMenuVec, target: Target) {
-   let (actions, visible) = menu_actions(target);
+   let (actions, visible) = menu_actions(target, &[target.kind()]);
    // SAFETY: `sigs` found each as the function of this shape.
    let (push, new, text) = unsafe {
       (
@@ -1754,10 +1845,11 @@ mod arm64 {
          }
          if active {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-               append_plugin_actions(syms, &raw mut out, Target::Message {
-                  id:      message,
+               let target = Target::Message {
+                  id: message,
                   channel,
-               });
+               };
+               append_plugin_actions(syms, &raw mut out, target, &[MenuTarget::Message]);
             }));
          }
       }

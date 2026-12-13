@@ -180,6 +180,9 @@ pub enum Tweak {
    /// The channel permissions page opens in its advanced view until the
    /// user picks a view with its toggle. Windows only.
    AdvancedPermissions,
+   /// The menu on a message search result shows the plugin rows the message
+   /// menu has. Desktop on x86-64.
+   SearchMessageActions,
    /// The message hover bar shows this many quick reactions.
    QuickReactions(u8),
    /// Discord's own sounds play at this percentage of their volume.
@@ -230,6 +233,7 @@ impl FromStr for Tweak {
          "always-trust" => Self::AlwaysTrust,
          "original-images" => Self::OriginalImages,
          "advanced-permissions" => Self::AdvancedPermissions,
+         "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
                return percent.parse().map(Self::SoundVolume).map_err(drop);
@@ -623,6 +627,8 @@ pub enum MenuTarget {
    Channel,
    /// A server in the server list.
    Guild,
+   /// A message search result, whose callbacks are a message row's.
+   SearchResult,
 }
 
 /// A wasm plugin's row in a context menu.

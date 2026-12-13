@@ -1016,18 +1016,7 @@ pub struct TargetMenus {
 /// they outlive a menu being renamed.
 #[cfg(desktop_locators)]
 fn builder_of(ix: &Index<'_>, what: &str, ids: &[&[u8]]) -> Found<usize> {
-   let loaders = |needle: &[u8]| {
-      let mut found = ix
-         .text(needle)
-         .into_iter()
-         .flat_map(|hit| ix.loads_of(hit..hit + 1))
-         .filter_map(|(site, _)| ix.function(site))
-         .map(|func| func.start)
-         .collect::<Vec<_>>();
-      found.sort_unstable();
-      found.dedup();
-      found
-   };
+   let loaders = |needle: &[u8]| loaders(ix, needle, 0);
    let (first, rest) = ids.split_first().ok_or("no ids to look for")?;
    let mut found = loaders(first);
    for needle in rest {
@@ -1038,6 +1027,21 @@ fn builder_of(ix: &Index<'_>, what: &str, ids: &[&[u8]]) -> Found<usize> {
       found = builder_through_helpers(ix, &ids.iter().map(|id| loaders(id)).collect::<Vec<_>>());
    }
    one(&format!("the {what} menu builder"), &found)
+}
+
+/// The functions loading `needle`'s address, or one up to `before` bytes ahead.
+#[cfg(desktop_locators)]
+fn loaders(ix: &Index<'_>, needle: &[u8], before: usize) -> Vec<usize> {
+   let mut found = ix
+      .text(needle)
+      .into_iter()
+      .flat_map(|hit| ix.loads_of(hit.saturating_sub(before)..hit + 1))
+      .filter_map(|(site, _)| ix.function(site))
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   found
 }
 
 /// 100825 builds part of the channel menu's rows in a helper the builder
@@ -1183,6 +1187,53 @@ fn menu_rows(ix: &Index<'_>, build: usize, item_size: usize) -> Found<usize> {
       behind.extend(func.calls().into_iter().filter(|&step| walks(step)));
    }
    only(behind, "the menu rows step")
+}
+
+/// The builder of the menu on a message search result,
+/// `fn(out, &Message, ..) -> Vec<MenuItem>` over the message menu's items.
+///
+/// It is the callee of the function naming the menu `search-result-menu-`
+/// that loads the message rows' own ids. `channel` is
+/// `Message::channel_id`, which it reads with the message id 8 bytes before.
+#[cfg(desktop_locators)]
+pub fn search_menu(ix: &Index<'_>, channel: usize) -> Found<usize> {
+   let message = ix.isa.slot_arg(0).ok_or("ISA has no first argument register")?;
+   // The name is a format piece, so the code loads the length byte before it.
+   let openers = loaders(ix, b"search-result-menu-", 1);
+   let [links, unread] =
+      [b"COPY_MESSAGE_LINK".as_slice(), b"MARK_UNREAD"].map(|id| loaders(ix, id, 0));
+   let mut builders = openers
+      .iter()
+      .filter_map(|&opener| ix.func(opener).ok())
+      .flat_map(|opener| opener.calls())
+      .filter(|callee| links.contains(callee) && unread.contains(callee))
+      .collect::<Vec<_>>();
+   builders.sort_unstable();
+   builders.dedup();
+   let build = one("the search result menu builder", &builders)?;
+   crate::locate::hookable(ix, build)?;
+   let func = ix.func(build)?;
+   if crate::locate::stack_arity(ix, &func).is_some_and(|args| args > 8) {
+      return Err("the search result menu takes more than eight arguments".to_owned());
+   }
+   let steps = func.flat_steps();
+   let mut read = Vec::new();
+   flow::follow(ix.isa, &steps, message, |step, holds| {
+      match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if holds(base) => read.extend(usize::try_from(offset)),
+         _ => {},
+      }
+   });
+   if read.contains(&channel) && channel.checked_sub(8).is_some_and(|id| read.contains(&id)) {
+      Ok(build)
+   } else {
+      Err(format!("the search result menu reads {read:x?}, not a message's ids"))
+   }
 }
 
 /// The menus on a person, a channel and a server.

@@ -1136,6 +1136,7 @@ impl Platform for Desktop {
          Tweak::AdvancedPermissions if cfg!(all(windows, x86_desktop)) => {
             Hold::AdvancedPermissions
          },
+         Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
          },
