@@ -710,6 +710,13 @@ pub struct ComposerText {
    pub end:   usize,
 }
 
+/// The two lines of text in a desktop notification.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationText {
+   pub title: String,
+   pub body:  String,
+}
+
 /// A picker under the message box whose presses plugins take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picker {
@@ -1049,6 +1056,10 @@ pub trait Platform: Sync {
    fn composer_text(&self) -> Option<ComposerText> {
       None
    }
+
+   /// Starts asking [`crate::wasm_notification`] for the text of Discord's
+   /// notifications, where the platform can. Called once per hook.
+   fn hook_notifications(&self) {}
 
    /// The name Discord shows for settings page `page`, once that page drew.
    fn settings_page_name(&self, _page: u8) -> Option<String> {
