@@ -70,6 +70,7 @@ pub mod traffic;
 pub mod update;
 pub mod wasm;
 pub mod wav;
+pub mod websocket;
 
 pub use platform::{
    Align,
@@ -116,6 +117,7 @@ pub use platform::{
    SidebarPerson,
    SidebarRow,
    SliderMark,
+   SpeechVoice,
    Space,
    TapModifiers,
    TextStyle,

@@ -33,6 +33,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/gateway.subscription": crate::wasm::imports::Subscription,
       "sunbird:plugin/rewrite.local-override": crate::overrides::Holding,
       "sunbird:plugin/gateway-send.send-hook": crate::wasm::imports::GatewaySendHook,
+      "sunbird:plugin/http.websocket": crate::websocket::Websocket,
       "sunbird:plugin/messages.pick-hook": crate::wasm::picks::PickHook,
       "sunbird:plugin/messages.composer-hook": crate::wasm::composer::ComposerHook,
       "sunbird:plugin/messages.send-hook": crate::wasm::imports::SendHook,
