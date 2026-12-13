@@ -385,6 +385,65 @@ unsafe fn write_host_text(out: *mut RawWsMessage, text: &[u8]) -> bool {
    true
 }
 
+/// The account each gateway socket speaks for, by the socket's address, told
+/// by the credential its Identify or Resume carried. Desktop keeps a socket
+/// per signed-in account.
+static SOCKET_ACCOUNTS: Mutex<VecDeque<(usize, u64)>> = Mutex::new(VecDeque::new());
+/// Sockets remembered, the oldest forgotten first.
+const KEPT_SOCKETS: usize = 16;
+
+/// The account the socket at `at` speaks for, for a frame that may carry a
+/// presence (`None` for any other). An Identify or Resume names it by its
+/// credential, compared with each signed-in account's own and not kept; a
+/// socket never told is not counted.
+fn socket_account(at: usize, text: &str) -> Option<u64> {
+   let resumes = text.contains("\"op\":6");
+   if !phoenix_runtime::own_presence::wants(text) && !resumes {
+      return None;
+   }
+   let Some(credential) = phoenix_runtime::own_presence::credential(text) else {
+      return SOCKET_ACCOUNTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter()
+         .find(|(socket, _)| *socket == at)
+         .map(|(_, account)| *account);
+   };
+   let account = signed_in_accounts().into_iter().find(|account| {
+      crate::clients::signed_in_credentials_of(&account.to_string())
+         .iter()
+         .any(|held| held.as_slice() == credential.as_bytes())
+   });
+   drop(credential);
+   let mut sockets = SOCKET_ACCOUNTS.lock().unwrap_or_else(PoisonError::into_inner);
+   sockets.retain(|(socket, _)| *socket != at);
+   let account = account?;
+   if sockets.len() >= KEPT_SOCKETS {
+      sockets.pop_front();
+   }
+   sockets.push_back((at, account));
+   drop(sockets);
+   Some(account)
+}
+
+/// The accounts Phoenix lists as signed in (`accounts.json`).
+fn signed_in_accounts() -> Vec<u64> {
+   #[derive(serde::Deserialize)]
+   struct Account {
+      id: String,
+   }
+   let Some(state) = phoenix_runtime::state() else {
+      return Vec::new();
+   };
+   std::fs::read(state.files_dir().join("accounts.json"))
+      .ok()
+      .and_then(|bytes| serde_json::from_slice::<Vec<Account>>(&bytes).ok())
+      .unwrap_or_default()
+      .into_iter()
+      .filter_map(|account| account.id.parse().ok())
+      .collect()
+}
+
 unsafe extern "C" fn start_send_detour(
    sret: *mut c_void,
    this: *mut c_void,
@@ -417,14 +476,16 @@ unsafe extern "C" fn start_send_detour(
          }
          // The account in front as the client hands the frame over, before
          // any hook can run long enough for a switch.
-         let voice_of = (phoenix_runtime::voice_self::wants(text)
-            || phoenix_runtime::own_presence::wants(text))
-         .then(phoenix_runtime::voice_self::front)
-         .flatten();
+         let voice_of = phoenix_runtime::voice_self::wants(text)
+            .then(phoenix_runtime::voice_self::front)
+            .flatten();
+         let presence_of = socket_account(this.addr(), text);
          match observe_send(text) {
             SendAction::Pass => {
                if let Some(me) = voice_of {
                   phoenix_runtime::voice_self::sent(text, me);
+               }
+               if let Some(me) = presence_of {
                   phoenix_runtime::own_presence::sent(text, me);
                }
             },
@@ -439,9 +500,11 @@ unsafe extern "C" fn start_send_detour(
                   unsafe { replace_host_string(&mut msg.payload, new_json.as_bytes(), installed) };
                // What actually goes out: the original when the replacement
                // could not be installed.
+               let out = if replaced { &new_json } else { text };
                if let Some(me) = voice_of {
-                  let out = if replaced { &new_json } else { text };
                   phoenix_runtime::voice_self::sent(out, me);
+               }
+               if let Some(me) = presence_of {
                   phoenix_runtime::own_presence::sent(out, me);
                }
             },

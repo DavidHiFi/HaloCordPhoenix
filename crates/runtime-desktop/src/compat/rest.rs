@@ -6,7 +6,8 @@ use serde_json::{
    json,
 };
 
-fn send(account: Option<&str>, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+/// Sends as `account` only, through its own signed-in session.
+fn send(account: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
    let (headers, body) = body.map_or_else(
       || (Vec::new(), Vec::new()),
       |body| {
@@ -16,11 +17,7 @@ fn send(account: Option<&str>, method: &str, path: &str, body: Option<&Value>) -
          )
       },
    );
-   let sent = match account {
-      Some(account) => crate::discord::send_as(account, method, path, headers, body),
-      None => crate::discord::send(method, path, headers, body),
-   }
-   .map_err(|err| err.to_string())?;
+   let sent = crate::discord::send_as(account, method, path, headers, body).map_err(|err| err.to_string())?;
    if !(200..300).contains(&sent.status) {
       return Err(format!("Discord answered {}", sent.status));
    }
@@ -29,7 +26,7 @@ fn send(account: Option<&str>, method: &str, path: &str, body: Option<&Value>) -
 
 /// The DM channel with `person`, opened (or made) the way Discord's Message
 /// button does: `{channel_id}`.
-pub fn open_dm(account: Option<&str>, person: u64) -> Result<String, String> {
+pub fn open_dm(account: &str, person: u64) -> Result<String, String> {
    let channel = send(
       account,
       "POST",
@@ -46,6 +43,6 @@ pub fn open_dm(account: Option<&str>, person: u64) -> Result<String, String> {
 
 /// `auth_sessions_view`: the account's signed-in devices as Discord lists
 /// them (`GET /auth/sessions`).
-pub fn auth_sessions(account: Option<&str>) -> Result<Value, String> {
+pub fn auth_sessions(account: &str) -> Result<Value, String> {
    send(account, "GET", "/auth/sessions", None)
 }

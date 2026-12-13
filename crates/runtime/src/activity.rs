@@ -106,6 +106,74 @@ pub fn show(plugin: &str, client_id: u64, activity: &str) -> Result<Holding, Str
    Ok(holding)
 }
 
+/// Shows `activity` as application `client_id` for `hold`, then takes it
+/// down.
+///
+/// It uses a connection of its own to this process's own RPC socket, never
+/// another client's, and closing it takes the activity down. Blocks, so never
+/// call it from a UI thread.
+pub fn pulse(client_id: u64, activity: &str, hold: std::time::Duration) -> Result<(), String> {
+   let activity = serde_json::from_str::<Value>(activity)
+      .map_err(|err| format!("the activity is not JSON: {err}"))?;
+   let mut stream = connect_own()?;
+   handshake(&mut stream, client_id)?;
+   let nonce = NONCE.fetch_add(1, Ordering::Relaxed).to_string();
+   set_activity(&mut stream, std::process::id(), &nonce, &activity)?;
+   std::thread::sleep(hold);
+   Ok(())
+}
+
+/// This process's own RPC socket, told by the peer's process id, with reads
+/// that give up after a few seconds.
+#[cfg(target_os = "linux")]
+fn connect_own() -> Result<Stream, String> {
+   use std::os::fd::AsRawFd;
+
+   let own = std::process::id();
+   let folders = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+      .iter()
+      .filter_map(std::env::var_os)
+      .map(std::path::PathBuf::from)
+      .chain([std::path::PathBuf::from("/tmp")]);
+   for folder in folders {
+      for n in 0..10 {
+         let Ok(stream) = Stream::connect(folder.join(format!("discord-ipc-{n}"))) else {
+            continue;
+         };
+         let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+         let mut len = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>()).unwrap_or(0);
+         // SAFETY: a connected socket's fd and an out buffer of `len` bytes.
+         let got = unsafe {
+            libc::getsockopt(
+               stream.as_raw_fd(),
+               libc::SOL_SOCKET,
+               libc::SO_PEERCRED,
+               (&raw mut cred).cast(),
+               &raw mut len,
+            )
+         };
+         if got == 0 && u32::try_from(cred.pid).ok() == Some(own) {
+            stream
+               .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+               .map_err(|err| format!("the RPC socket: {err}"))?;
+            return Ok(stream);
+         }
+      }
+   }
+   Err("this client's own RPC socket is not open".to_owned())
+}
+
+/// Windows tells the pipe's server already.
+#[cfg(windows)]
+fn connect_own() -> Result<Stream, String> {
+   connect()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn connect_own() -> Result<Stream, String> {
+   Err("this platform can't tell its own RPC socket".to_owned())
+}
+
 /// Another count on the connection `key` already has.
 fn hold(key: &Key) -> Option<Arc<Mutex<Stream>>> {
    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);

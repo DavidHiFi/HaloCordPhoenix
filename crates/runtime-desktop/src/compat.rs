@@ -184,11 +184,15 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
             .reply()
       },
       "publish_presence" => {
-         let acting = user.or_else(front).ok_or_else(|| failed("no account in front"))?;
+         // Discord's RPC socket shows activity for the account in front.
+         let acting = front().ok_or_else(|| failed("no account in front"))?;
+         if user.is_some_and(|user| user != acting) {
+            return Err(failed("only the account in front can publish its presence"));
+         }
          publish(acting).map_err(|err| failed(&err))?
       },
       _ => {
-         return answer(account, user, name, &args)
+         return answer(user, name, &args)
             .map_err(|err| failed(&err))
             .map(|value| reply(&value));
       },
@@ -204,12 +208,14 @@ fn reply(value: &serde_json::Value) -> String {
 /// Sunbird's switches and Discord's API, as `account` (the signed-in one asked
 /// for, or the one in front).
 fn answer(
-   account: Option<&str>,
    user: Option<u64>,
    name: &str,
    args: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-   let acting = || user.or_else(front).ok_or_else(|| "no account in front".to_owned());
+   // Resolved once: every read and write of one command is this account's.
+   let acting = user.or_else(front).ok_or_else(|| "no account in front".to_owned());
+   let acting = || acting.clone();
+   let account = || acting().map(|id| id.to_string());
    let id = |key: &str| {
       snowflake(args, key)
          .and_then(|id| id.parse::<u64>().ok())
@@ -220,35 +226,35 @@ fn answer(
       "local_mute" => settings::local_mute(acting()?, id("user_id")?, args),
       "set_local_volume" => {
          let volume = settings::volume_of(args)?;
-         settings::set_local(account, acting()?, id("user_id")?, args, |audio| {
+         settings::set_local(&account()?, acting()?, id("user_id")?, args, |audio| {
             audio.volume = volume;
             Ok(())
          })
       },
       "set_local_mute" => {
          let muted = settings::muted_of(args)?;
-         settings::set_local(account, acting()?, id("user_id")?, args, |audio| {
+         settings::set_local(&account()?, acting()?, id("user_id")?, args, |audio| {
             audio.muted = muted;
             Ok(())
          })
       },
-      "voice_input_profile" => Ok(settings::voice_input_profile()),
+      "voice_input_profile" => settings::voice_input_profile(),
       "set_voice_input_profile" => settings::set_voice_input_profile(args),
       "get_locale" => settings::get_locale(acting()?),
       "get_settings" => settings::get_settings(acting()?),
-      "set_setting" => settings::set_setting(account, args),
+      "set_setting" => settings::set_setting(&account()?, args),
       "open_dm" => {
          let person = id("user_id")?;
          if user.is_some_and(|user| Some(user) != front()) {
             return Err("only the account in front can open a DM in its window".to_owned());
          }
-         let channel = rest::open_dm(account, person)?;
+         let channel = rest::open_dm(&account()?, person)?;
          let link = format!("discord://-/channels/@me/{channel}");
          let wait = phoenix_runtime::discord::command_wait().map_or(HANDED_OFF, |wait| wait.min(HANDED_OFF));
          hand_off(Some(&link), Instant::now() + wait)?;
          Ok(serde_json::json!({ "channel_id": channel }))
       },
-      "auth_sessions_view" => rest::auth_sessions(account),
+      "auth_sessions_view" => rest::auth_sessions(&account()?),
       "guild_emojis" => cache::guild_emojis(acting()?, id("guild_id")?),
       "list_guilds" => cache::list_guilds(acting()?),
       "list_unread_channels" => cache::list_unread_channels(acting()?),
@@ -274,23 +280,25 @@ fn answer(
             })
             .collect::<Option<Vec<u64>>>()
             .ok_or("guild_ids holds ids only")?;
-         mark_read(&guilds)?;
+         mark_read(&guilds, acting()?)?;
          Ok(serde_json::Value::Null)
       },
       _ => Err("not in this Discord build (it has no command layer)".to_owned()),
    }
 }
 
+/// Marks `guilds` read through the server menu, only while `acting` is in
+/// front when Discord's UI thread takes it.
 #[cfg(any(x86_desktop, target_os = "macos"))]
-fn mark_read(guilds: &[u64]) -> Result<(), String> {
+fn mark_read(guilds: &[u64], acting: u64) -> Result<(), String> {
    if guilds.is_empty() {
       return Ok(());
    }
-   crate::read_state::mark_read(guilds).map_err(|err| err.to_string())
+   crate::read_state::mark_read_for(guilds, Some(acting)).map_err(|err| err.to_string())
 }
 
 #[cfg(not(any(x86_desktop, target_os = "macos")))]
-fn mark_read(_guilds: &[u64]) -> Result<(), String> {
+fn mark_read(_guilds: &[u64], _acting: u64) -> Result<(), String> {
    Err("not in this Discord build (it has no command layer)".to_owned())
 }
 
@@ -301,7 +309,11 @@ fn join(acting: u64, channel: &str) -> Result<serde_json::Value, String> {
    let id = channel.parse::<u64>().map_err(|_| "bad channel_id")?;
    let wait = phoenix_runtime::discord::command_wait().map_or(JOINED, |wait| wait.min(JOINED));
    let deadline = Instant::now() + wait;
-   if crate::voice_join::join(id, wait)? == crate::voice_join::Joined::Started {
+   let joined = crate::voice_join::join(acting, id, wait)?;
+   if joined == crate::voice_join::Joined::OtherAccount {
+      return Err("another account came in front before Discord took the join".to_owned());
+   }
+   if joined == crate::voice_join::Joined::Started {
       let mut state = voice_self::state_of(Some(acting));
       while state.channel_id.as_deref() != Some(channel) {
          let Some(now) = voice_self::wait_user_change(acting, &state, deadline) else {
@@ -327,9 +339,7 @@ fn publish(acting: u64) -> Result<serde_json::Value, String> {
    let (application, activity) = phoenix_runtime::own_presence::application_activity(acting)
       .ok_or("no application activity in the presence sent last, so nothing to show again")?;
    let shown = rpc_activity(&activity);
-   let holding = phoenix_runtime::activity::show("sunbird-compat", application, &shown.to_string())?;
-   std::thread::sleep(SHOWN);
-   drop(holding);
+   phoenix_runtime::activity::pulse(application, &shown.to_string(), SHOWN)?;
    Ok(serde_json::Value::Null)
 }
 

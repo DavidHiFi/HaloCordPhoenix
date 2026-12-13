@@ -848,12 +848,11 @@ unsafe extern "C" fn detour_with_fallback(
 }
 
 /// Hands dispatch `name`'s `json` to the runtime's own readers: friends'
-/// presences, the account's sessions and everyone's voice states.
+/// presences and everyone's voice states.
 fn feed(name: &str, json: Option<&str>) {
    match (name, json) {
       ("READY_SUPPLEMENTAL", Some(json)) => crate::presence::ready_supplemental(json),
       ("PRESENCE_UPDATE", Some(json)) => crate::presence::presence_update(json),
-      ("SESSIONS_REPLACE", Some(json)) => crate::own_presence::sessions_replace(json),
       (name, json) => crate::voice_self::dispatched(name, json),
    }
 }

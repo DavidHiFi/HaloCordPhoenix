@@ -10,11 +10,18 @@
 //! them. Reads come from the cached copy, so a change reads back once that
 //! copy is updated.
 
-use std::time::{
-   Duration,
-   Instant,
-   SystemTime,
-   UNIX_EPOCH,
+use std::{
+   collections::HashMap,
+   sync::{
+      Mutex,
+      PoisonError,
+   },
+   time::{
+      Duration,
+      Instant,
+      SystemTime,
+      UNIX_EPOCH,
+   },
 };
 
 use phoenix_runtime::user_settings::{
@@ -29,6 +36,14 @@ use serde_json::{
 
 /// How long a change may take to read back from the cache.
 const SAVED: Duration = Duration::from_secs(4);
+/// How long a saved change stands in for the cache's copy until the cache
+/// shows it.
+const STANDS_IN: Duration = Duration::from_secs(30);
+
+/// Changes saved lately by account, context and person, held for a whole
+/// change so two never start from the same copy.
+type Saved = HashMap<(u64, u8, u64), (Audio, Instant)>;
+static CHANGES: Mutex<Option<Saved>> = Mutex::new(None);
 
 fn preloaded(user: u64) -> Result<Vec<u8>, String> {
    let found = super::cache::rows(user, user_settings::QUERY, &[])?;
@@ -70,25 +85,38 @@ pub fn local_mute(user: u64, person: u64, args: &Value) -> Result<Value, String>
 
 /// `set_local_volume {user_id, volume}` (percent, 0 to 200, Discord's
 /// slider) and `set_local_mute {user_id, muted}`: saves the person's audio
-/// with the one field changed, as `account` (the account in front when
-/// `None`), then waits for the cached copy to say so.
+/// with the one field changed, as `account` (`user`, resolved once by the
+/// caller), then waits for the cached copy to say so. One change at a time;
+/// a change saved in the last [`STANDS_IN`] that the cache does not show yet
+/// is the one the next starts from.
+#[expect(
+   clippy::significant_drop_tightening,
+   reason = "held for the whole change, so two never start from the same copy"
+)]
 pub fn set_local(
-   account: Option<&str>,
+   account: &str,
    user: u64,
    person: u64,
    args: &Value,
    change: impl FnOnce(&mut Audio) -> Result<(), String>,
 ) -> Result<Value, String> {
    let context = context(args);
-   let mut audio = saved_audio(user, context, person)?;
+   let key = (user, context as u8, person);
+   let mut changes = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+   let changes = changes.get_or_insert_with(HashMap::new);
+   changes.retain(|_, (_, at)| at.elapsed() < STANDS_IN);
+   let cached = saved_audio(user, context, person)?;
+   let mut audio = changes.get(&key).map_or(cached, |(saved, _)| *saved);
    change(&mut audio)?;
    let now = SystemTime::now()
       .duration_since(UNIX_EPOCH)
       .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
    patch(account, user_settings::audio_patch(context, person, audio, now))?;
+   changes.insert(key, (audio, Instant::now()));
    let deadline = Instant::now() + SAVED;
    while Instant::now() < deadline {
       if saved_audio(user, context, person).is_ok_and(|now| now == audio) {
+         changes.remove(&key);
          return Ok(Value::Null);
       }
       std::thread::sleep(Duration::from_millis(100));
@@ -119,15 +147,11 @@ pub fn muted_of(args: &Value) -> Result<bool, String> {
       .ok_or_else(|| "needs muted".to_owned())
 }
 
-fn patch(account: Option<&str>, body: String) -> Result<(), String> {
+/// Sends a partial settings `body` as `account` only.
+fn patch(account: &str, body: String) -> Result<(), String> {
    let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
-   let sent = match account {
-      Some(account) => {
-         crate::discord::send_as(account, "PATCH", user_settings::PATH, headers, body.into_bytes())
-      },
-      None => crate::discord::send("PATCH", user_settings::PATH, headers, body.into_bytes()),
-   }
-   .map_err(|err| err.to_string())?;
+   let sent = crate::discord::send_as(account, "PATCH", user_settings::PATH, headers, body.into_bytes())
+      .map_err(|err| err.to_string())?;
    if (200..300).contains(&sent.status) {
       Ok(())
    } else {
@@ -151,7 +175,7 @@ pub fn get_settings(user: u64) -> Result<Value, String> {
 }
 
 /// `set_setting {key, value}`, for `status.show_current_game` only.
-pub fn set_setting(account: Option<&str>, args: &Value) -> Result<Value, String> {
+pub fn set_setting(account: &str, args: &Value) -> Result<Value, String> {
    match args.get("key").and_then(Value::as_str) {
       Some("status.show_current_game") => {
          let on = args
@@ -167,12 +191,25 @@ pub fn set_setting(account: Option<&str>, args: &Value) -> Result<Value, String>
 }
 
 /// The profiles answered and taken.
+#[cfg(all(any(windows, target_os = "linux"), x86_desktop))]
 const PROFILES: [&str; 2] = ["studio", "custom"];
+
+#[cfg(not(all(any(windows, target_os = "linux"), x86_desktop)))]
+pub fn voice_input_profile() -> Result<Value, String> {
+   Err("not in this Discord build (it has no command layer)".to_owned())
+}
+
+#[cfg(not(all(any(windows, target_os = "linux"), x86_desktop)))]
+pub fn set_voice_input_profile(_args: &Value) -> Result<Value, String> {
+   Err("not in this Discord build (it has no command layer)".to_owned())
+}
 
 /// `voice_input_profile`: `{available, profile}`. `studio` while Sunbird
 /// keeps Discord's four voice filters off at each start (what Discord's
 /// Studio profile does), else the profile Discord saved.
-pub fn voice_input_profile() -> Value {
+#[cfg(all(any(windows, target_os = "linux"), x86_desktop))]
+#[expect(clippy::unnecessary_wraps, reason = "other platforms answer an error")]
+pub fn voice_input_profile() -> Result<Value, String> {
    let filters = crate::stereo::current();
    let studio = filters.manage_filters && !filters.echo && !filters.noise && !filters.krisp && !filters.agc;
    let profile = if studio {
@@ -180,10 +217,11 @@ pub fn voice_input_profile() -> Value {
    } else {
       saved_profile()
    };
-   json!({ "available": PROFILES, "profile": profile })
+   Ok(json!({ "available": PROFILES, "profile": profile }))
 }
 
 /// Discord's own saved input profile, from its device preferences.
+#[cfg(all(any(windows, target_os = "linux"), x86_desktop))]
 fn saved_profile() -> Option<String> {
    let state = phoenix_runtime::state()?;
    let prefs = std::fs::read(state.files_dir().join("device_prefs.json")).ok()?;
@@ -196,6 +234,7 @@ fn saved_profile() -> Option<String> {
 /// echo cancelling, noise suppression, Krisp and automatic gain off at each
 /// start; `custom` hands them back to Discord's own settings. Discord reads
 /// them when it starts, so the change counts from the next start.
+#[cfg(all(any(windows, target_os = "linux"), x86_desktop))]
 pub fn set_voice_input_profile(args: &Value) -> Result<Value, String> {
    let profile = args
       .get("profile")

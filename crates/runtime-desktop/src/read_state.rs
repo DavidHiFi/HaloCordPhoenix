@@ -81,6 +81,12 @@ pub unsafe fn observe_workspace(cx: *const c_void) {
 /// acks them the way the menu row does, and returns once Discord's ack went
 /// through.
 pub fn mark_read(guilds: &[u64]) -> Result<(), DiscordError> {
+   mark_read_for(guilds, None)
+}
+
+/// [`mark_read`], run only while `account` (when given) is the account in
+/// front at the moment the UI thread takes it.
+pub fn mark_read_for(guilds: &[u64], account: Option<u64>) -> Result<(), DiscordError> {
    let (shape, handler) = *HANDLER.get().ok_or(DiscordError::NotInBuild {
       what: "the server menu's Mark As Read",
    })?;
@@ -88,6 +94,10 @@ pub fn mark_read(guilds: &[u64]) -> Result<(), DiscordError> {
    let acked = phoenix_runtime::discord::await_response("POST", ACK);
    let (done, ran) = mpsc::channel();
    let task = Box::new(move |app: *mut c_void| {
+      if account.is_some_and(|account| phoenix_runtime::voice_self::front() != Some(account)) {
+         let _ = done.send(Err(DiscordError::NoWindow));
+         return;
+      }
       let held = *WORKSPACE
          .lock()
          .unwrap_or_else(std::sync::PoisonError::into_inner);

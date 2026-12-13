@@ -102,22 +102,52 @@ pub enum Joined {
    /// The account was already in that channel, or already joining it, so
    /// nothing ran: Discord would open the call in its window instead.
    AlreadyThere,
+   /// Another account came in front before the UI thread took the join.
+   OtherAccount,
 }
 
-/// Joins voice channel `channel_id` (a server's or a DM's) as the account in
-/// front, through Discord's own join on its UI thread, the function a click
-/// on the channel runs, with the window left out. That join reads the window
-/// only to open a call the account is already in or joining, so this asks
-/// Discord's own check first and then runs nothing. Plugins' voice join
-/// handlers are not asked: they run on this same UI thread and may belong to
-/// the plugin waiting on this join. Waits until `wait` for the UI thread to
-/// take it.
+/// A queued join's progress: waiting, taken by the UI thread, or given up
+/// by its caller (then the UI thread skips it).
 #[cfg(all(target_os = "linux", x86_desktop))]
-pub fn join(channel_id: u64, wait: std::time::Duration) -> Result<Joined, String> {
+const WAITING: u8 = 0;
+#[cfg(all(target_os = "linux", x86_desktop))]
+const TAKEN: u8 = 1;
+#[cfg(all(target_os = "linux", x86_desktop))]
+const GIVEN_UP: u8 = 2;
+
+/// Joins voice channel `channel_id` (a server's or a DM's) as `acting`, the
+/// account in front, through Discord's own join on its UI thread, the
+/// function a click on the channel runs, with the window left out. That join
+/// reads the window only to open a call the account is already in or
+/// joining (the locator proves it reads it nowhere else), so this asks
+/// Discord's own check first and then runs nothing. The UI thread runs it
+/// only while `acting` is still in front, and only if this call has not given
+/// up waiting (`wait`) yet. Plugins' voice join handlers are not asked: they
+/// run on this same UI thread and may belong to the plugin waiting on this
+/// join.
+#[cfg(all(target_os = "linux", x86_desktop))]
+pub fn join(acting: u64, channel_id: u64, wait: std::time::Duration) -> Result<Joined, String> {
+   use std::sync::{
+      Arc,
+      atomic::AtomicU8,
+   };
+
    let call = *CALL.get().ok_or("this build's voice join was not found")?;
    let channel = usize::try_from(channel_id).map_err(|_| "bad channel id")?;
+   let progress = Arc::new(AtomicU8::new(WAITING));
    let (done, ran) = std::sync::mpsc::channel();
+   let taken = Arc::clone(&progress);
    let task = Box::new(move |app: *mut std::ffi::c_void| {
+      if taken
+         .compare_exchange(WAITING, TAKEN, Ordering::AcqRel, Ordering::Acquire)
+         .is_err()
+      {
+         return;
+      }
+      if phoenix_runtime::voice_self::front() != Some(acting) {
+         let _ = done.send(Joined::OtherAccount);
+         return;
+      }
       // SAFETY: on the UI thread inside an App update, with the live
       // `&mut App` a listener gets. The three slots are the GOT entries the
       // join itself calls through (checked by its whole opening), resolved
@@ -145,8 +175,18 @@ pub fn join(channel_id: u64, wait: std::time::Duration) -> Result<Joined, String
    if !crate::redraw::with_app(task) {
       return Err("Discord's window is not up yet".to_owned());
    }
-   ran.recv_timeout(wait)
-      .map_err(|_| "Discord's UI thread did not take the join in time (it may still run)".to_owned())
+   if let Ok(joined) = ran.recv_timeout(wait) {
+      return Ok(joined);
+   }
+   if progress
+      .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
+      .is_ok()
+   {
+      return Err("Discord's UI thread did not take the join in time; it will not run".to_owned());
+   }
+   // Taken meanwhile: the UI thread is running it now, briefly.
+   ran.recv_timeout(std::time::Duration::from_secs(2))
+      .map_err(|_| "the join is still running on Discord's UI thread".to_owned())
 }
 
 pub fn ready() -> bool {

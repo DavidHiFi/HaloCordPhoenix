@@ -4,11 +4,11 @@
 //!
 //! Taken from what the client itself sends: the presence inside its Identify
 //! (op 2) and each Presence Update (op 3), exactly as they go out, plugins'
-//! changes included. Neither names the account, so a frame counts for the
-//! account in front when the client hands it over, as voice states do
-//! ([`crate::voice_self`]). Nothing but the presence is kept from an Identify.
-//! Until the account sent one, `SESSIONS_REPLACE`'s `all` session (Discord's
-//! merged status over the account's devices) stands in.
+//! changes included. Neither names the account, so the platform tells which
+//! account a gateway socket speaks for by the credential its Identify or
+//! Resume carries ([`credential`]) and hands each frame over with that
+//! account; a socket it can't tell is not counted. Nothing but the presence
+//! is kept from an Identify.
 
 use std::{
    collections::BTreeMap,
@@ -62,8 +62,6 @@ impl Presence {
 
 /// Sent presences by account.
 static SENT: Mutex<BTreeMap<u64, Presence>> = Mutex::new(BTreeMap::new());
-/// The last `SESSIONS_REPLACE`'s merged presence, for any account.
-static SESSIONS: Mutex<Option<Presence>> = Mutex::new(None);
 
 #[derive(Deserialize)]
 struct Frame {
@@ -81,7 +79,7 @@ pub fn wants(frame_json: &str) -> bool {
 }
 
 /// Takes the presence a frame the client sent as `frame_json` carries, for
-/// `me`, the account in front when the client handed it over.
+/// `me`, the account whose socket sent it.
 pub fn sent(frame_json: &str, me: u64) {
    if !wants(frame_json) {
       return;
@@ -99,31 +97,30 @@ pub fn sent(frame_json: &str, me: u64) {
    }
 }
 
-/// Takes a `SESSIONS_REPLACE` dispatch's `json`: the `all` session when
-/// there is one, else the first.
-pub fn sessions_replace(json: &str) {
-   let Ok(Value::Array(sessions)) = serde_json::from_str::<Value>(json) else {
-      return;
-   };
-   let session = sessions
+/// The credential an Identify (op 2) or Resume (op 6) carries, which names
+/// the account the socket speaks for; `None` for any other frame. The caller
+/// compares it and keeps nothing of it.
+#[must_use]
+pub fn credential(frame_json: &str) -> Option<String> {
+   if !["\"op\":2,", "\"op\":2}", "\"op\":6,", "\"op\":6}"]
       .iter()
-      .find(|session| session.get("session_id").and_then(Value::as_str) == Some("all"))
-      .or_else(|| sessions.first());
-   if let Some(presence) = session.and_then(Presence::of) {
-      *SESSIONS.lock().unwrap_or_else(PoisonError::into_inner) = Some(presence);
+      .any(|needle| frame_json.contains(needle))
+   {
+      return None;
    }
+   let Ok(Frame { op: 2 | 6, d: Some(d) }) = serde_json::from_str::<Frame>(frame_json) else {
+      return None;
+   };
+   d.get("token").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// `user`'s own presence as last sent, else the sessions' merged one; `None`
-/// before either was seen.
+/// `user`'s own presence as last sent; `None` before one was seen.
 #[must_use]
 pub fn of(user: u64) -> Option<Presence> {
-   let sent = SENT
-      .lock()
+   SENT.lock()
       .unwrap_or_else(PoisonError::into_inner)
       .get(&user)
-      .cloned();
-   sent.or_else(|| SESSIONS.lock().unwrap_or_else(PoisonError::into_inner).clone())
+      .cloned()
 }
 
 /// `user`'s last sent activity that names an application, with that id.
@@ -169,11 +166,10 @@ mod tests {
    }
 
    #[test]
-   fn sessions_stand_in_until_one_is_sent() {
-      let nobody = 900_000_000_000_000_503;
-      sessions_replace(
-         r#"[{"session_id":"abc","status":"online","activities":[]},{"session_id":"all","status":"idle","activities":[]}]"#,
-      );
-      assert_eq!(of(nobody).unwrap().status, "idle");
+   fn only_identify_and_resume_name_a_credential() {
+      assert_eq!(credential(r#"{"op":2,"d":{"token":"made-up","presence":{}}}"#).as_deref(), Some("made-up"));
+      assert_eq!(credential(r#"{"op":6,"d":{"token":"made-up","seq":1}}"#).as_deref(), Some("made-up"));
+      assert_eq!(credential(r#"{"op":3,"d":{"token":"made-up"}}"#), None);
+      assert_eq!(credential(r#"{"op":20,"d":{"token":"made-up"}}"#), None);
    }
 }

@@ -236,6 +236,7 @@ pub fn join_call(ix: &Index<'_>, found: &VoiceJoin) -> Found<JoinCall> {
    if code[BUSY_REL.1 + 3] != WINDOW_PATH {
       return Err(format!("the join at {join:#x} skips {:#x} bytes past its check", code[BUSY_REL.1 + 3]));
    }
+   reads_no_window_after(ix, join, BUSY_REL.1 + 4 + usize::from(WINDOW_PATH))?;
    let slot = |(rel, from): (usize, usize)| {
       let disp = i32::from_le_bytes(code[rel..rel + 4].try_into().ok()?);
       (join + from).checked_add_signed(isize::try_from(disp).ok()?)
@@ -250,6 +251,50 @@ pub fn join_call(ix: &Index<'_>, found: &VoiceJoin) -> Found<JoinCall> {
       store,
       in_or_joining,
    })
+}
+
+/// Refuses a join whose code from `join + from` (past the window path) to
+/// its end reads `r12`, where the opening keeps the window, other than the
+/// epilogue's `pop r12`: such a join would read the window on the path a
+/// plugin's join runs, which passes none.
+fn reads_no_window_after(ix: &Index<'_>, join: usize, from: usize) -> Found<()> {
+   use iced_x86::{
+      Decoder,
+      DecoderOptions,
+      Mnemonic,
+      OpKind,
+      Register,
+   };
+   let func = ix
+      .function(join)
+      .ok_or_else(|| format!("no function bounds for the join at {join:#x}"))?;
+   let start = join + from;
+   let code = ix
+      .image
+      .read(start, func.end.saturating_sub(start))
+      .ok_or_else(|| format!("the join at {join:#x} is unreadable past its check"))?;
+   let window = |reg: Register| matches!(reg, Register::R12 | Register::R12D | Register::R12W | Register::R12L);
+   let mut decoder = Decoder::with_ip(64, code, start as u64, DecoderOptions::NONE);
+   while decoder.can_decode() {
+      let insn = decoder.decode();
+      if insn.is_invalid() {
+         return Err(format!("undecodable code at {:#x} in the join", insn.ip()));
+      }
+      if insn.mnemonic() == Mnemonic::Pop && insn.op0_register() == Register::R12 {
+         continue;
+      }
+      let reads = (0..insn.op_count()).any(|at| {
+         match insn.op_kind(at) {
+            OpKind::Register => window(insn.op_register(at)),
+            OpKind::Memory => window(insn.memory_base()) || window(insn.memory_index()),
+            _ => false,
+         }
+      });
+      if reads {
+         return Err(format!("the join uses the window register at {:#x}, past its check", insn.ip()));
+      }
+   }
+   Ok(())
 }
 
 #[cfg(test)]
