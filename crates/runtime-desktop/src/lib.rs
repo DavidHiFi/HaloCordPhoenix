@@ -64,6 +64,8 @@ mod icons;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
+#[cfg(all(windows, x86_desktop))]
+mod role_click;
 mod located;
 mod looks;
 pub mod mana_theme;
@@ -573,6 +575,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("wheel", || wheel::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("message_fade", || message_fade::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("role_click", || role_click::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
@@ -1277,6 +1281,15 @@ impl Platform for Desktop {
          let _ = on;
          Err(UiRefusal::NotOnThisPlatform)
       }
+   }
+
+   #[cfg(all(windows, x86_desktop))]
+   fn role_presses(&self, on: bool) -> Result<(), UiRefusal> {
+      if on && !role_click::ready() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      role_click::enable(on);
+      Ok(())
    }
 
    fn command_added(

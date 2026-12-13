@@ -46,6 +46,7 @@ wasmtime::component::bindgen!({
       "sunbird:plugin/ui.mounted": crate::wasm::imports::Mounted,
       "sunbird:plugin/ui.node": crate::wasm::imports::Node,
       "sunbird:plugin/ui.profile-tab": crate::wasm::tabs::ProfileTab,
+      "sunbird:plugin/ui.role-hook": crate::wasm::actions::RoleHook,
       "sunbird:plugin/ui.user-panel": crate::wasm::imports::UserPanel,
       "sunbird:plugin/voice.level-watch": crate::wasm::voice::LevelWatch,
    },

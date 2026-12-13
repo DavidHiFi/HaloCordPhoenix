@@ -513,6 +513,26 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "role-handler",
+         grant:   None,
+         methods: &["role_press"],
+         items:   quote! {
+            /// A left click on a role in someone's profile, while a hook from
+            /// `hook_role_presses` is held.
+            async fn role_press(_tag: Tag, _role: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::role_handler::Guest for SunbirdExports {
+               async fn on_role_press(tag: u32, role: u64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::role_press(tag, role).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "account-handler",
          grant:   None,
          methods: &["account_switched"],

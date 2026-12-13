@@ -787,6 +787,11 @@ pub fn wasm_gif_press(action: u64, gif: PickedGif) {
    wasm::actions::gif_press(action, gif);
 }
 
+/// Tells the plugins that hooked role presses about one on `role`.
+pub fn wasm_role_press(role: u64) {
+   wasm::actions::role_press(role);
+}
+
 /// Redraws the platform's settings pages.
 pub fn refresh_settings() {
    if let Some(platform) = platform() {

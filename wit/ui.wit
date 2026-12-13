@@ -298,6 +298,9 @@ interface ui {
    /// Dropping it takes the row down.
    resource gif-action;
 
+   /// Stops its calls to `role-handler` once dropped.
+   resource role-hook;
+
    /// A row in the message box's `:` autocomplete.
    record completion {
       /// What the text after `:` matches by prefix, like `jolly`.
@@ -377,6 +380,9 @@ interface ui {
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
+   /// Sends each left click on a role in someone's profile to `role-handler.on-role-press`. A click
+   /// on the button that takes the role away is left alone. Desktop on Windows only.
+   hook-role-presses: func(tag: u32) -> result<role-hook, ui-error>;
    /// Rows in the message box's `:` autocomplete, matched by name. Desktop only.
    /// Up to 1024 rows per plugin, with nonempty names of at most 256 bytes and inserts
    /// of at most 2048 bytes. The host can also refuse rows when its shared list is full.
@@ -477,6 +483,12 @@ interface gif-handler {
    use ui.{picked-gif};
 
    on-gif-action: async func(tag: u32, gif: picked-gif);
+}
+
+interface role-handler {
+   use types.{snowflake};
+
+   on-role-press: async func(tag: u32, role: snowflake);
 }
 
 interface ui-handler {

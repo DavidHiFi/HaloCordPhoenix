@@ -3250,6 +3250,13 @@ impl ui::Host for Guest {
       self.add_gif_action(tag, row)
    }
 
+   fn hook_role_presses(
+      &mut self,
+      tag: u32,
+   ) -> Result<Resource<crate::wasm::actions::RoleHook>, ui::UiError> {
+      self.add_role_hook(tag)
+   }
+
    fn add_completions(
       &mut self,
       rows: Vec<ui::Completion>,

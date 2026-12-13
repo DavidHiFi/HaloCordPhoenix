@@ -112,6 +112,8 @@ pub mod user_link;
 pub mod user_panel;
 pub mod vec_push;
 #[cfg(desktop_locators)]
+pub mod role_click;
+#[cfg(desktop_locators)]
 pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
@@ -1197,6 +1199,22 @@ pub const LOCATORS: &[Locator] = &[
             Ok("arm64 not supported yet".to_owned())
          } else {
             message_fade::message_fade(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "role click",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            let found = role_click::role_click(ix)?;
+            Ok(format!(
+               "name at {:#x}, id at {:#x}, remove at {:#x}",
+               found.name, found.id, found.remove
+            ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
          }
       },
    },
