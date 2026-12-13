@@ -1035,6 +1035,17 @@ impl<T: Send> voice::HostWithStore<T> for HasSelf<Guest> {
       })
       .await
    }
+
+   async fn set_camera(
+      accessor: &Accessor<T, Self>,
+      enabled: bool,
+   ) -> Result<(), voice::VoiceError> {
+      engine(owner(accessor), move |engine, _| {
+         let name = if enabled { "start_camera" } else { "stop_camera" };
+         command(engine, name, json!({}))
+      })
+      .await
+   }
 }
 
 /// `join_voice`'s arguments.
