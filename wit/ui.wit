@@ -491,7 +491,8 @@ interface ui {
    /// Opens `url` through the OS: `https`, `http` (on a host the plugin may reach) and
    /// `discord://`. On desktop also a `https://discord.com/channels/...` link, in Discord itself;
    /// `spotify:`, `music:`, `itms:`, `tidal:` and `deezer:` links; and Steam's
-   /// `steam://store/<app id>` and `steam://openurl/https://...` (which needs that page's host).
+   /// `steam://store/<app id>`, `steam://friends/status/<online|away|invisible|offline>`
+   /// and `steam://openurl/https://...` (which needs that page's host).
    open-url: func(url: string) -> result<_, ui-error>;
 }
 
