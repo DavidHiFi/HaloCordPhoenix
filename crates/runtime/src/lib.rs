@@ -333,9 +333,18 @@ pub struct PluginInfo {
 #[derive(Clone, Debug, Default)]
 pub struct Header {
    pub platform:    PluginPlatform,
+   /// The human name, from `@title`, the wasm manifest's `title`, or the
+   /// catalog meta [`crate::repos::record_meta`] remembered for this plugin.
+   pub title:       Option<String>,
    pub description: Option<String>,
    pub version:     Option<String>,
    pub author:      Option<String>,
+   /// Where the plugin was ported from (HaloCord, TestCord, Equicord,
+   /// Vencord or Sunbird), from `@source`, the manifest, or the catalog.
+   pub source:      Option<String>,
+   /// Who wrote the original plugin, from `@developer`, the manifest or
+   /// the catalog. The settings page falls back to `author` for these.
+   pub developer:   Option<String>,
    /// `// @enabled false`, for plugins that stay off until the user turns
    /// them on.
    pub default_off: bool,
@@ -361,9 +370,12 @@ impl From<&str> for Header {
       let mut header = Self::default();
       for (key, value) in banner(source) {
          match key {
+            "title" => header.title = Some(value.to_owned()),
             "description" => header.description = Some(value.to_owned()),
             "version" => header.version = Some(value.to_owned()),
             "author" => header.author = Some(value.to_owned()),
+            "source" => header.source = Some(value.to_owned()),
+            "developer" => header.developer = Some(value.to_owned()),
             "platform" => {
                let targets = value.split(',').map(|target| target.trim().to_owned()).collect();
                header.platform = PluginPlatform::AnyOf(targets);
@@ -392,7 +404,7 @@ fn banner(source: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// A plugin setting as the user currently has it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Setting {
    pub key:         String,
    pub title:       String,
@@ -402,7 +414,7 @@ pub struct Setting {
    pub multiline:   bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Control {
    Switch(bool),
    Text(String),
@@ -455,7 +467,7 @@ impl Control {
 }
 
 /// One option of a select or multiselect setting.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
    pub value: String,
    pub label: String,
@@ -776,7 +788,124 @@ pub fn plugins() -> Vec<PluginInfo> {
       plugins.extend(host.plugins());
       plugins.sort_by(|left, right| left.name.cmp(&right.name));
    }
+   // A catalog entry's title, source and developer fill what the plugin
+   // file itself does not carry, so the settings page can name and filter
+   // every plugin the same way.
+   for plugin in &mut plugins {
+      if let Some(meta) = repos::meta_for(&plugin.name) {
+         if plugin.header.title.is_none() {
+            plugin.header.title = meta.title;
+         }
+         if plugin.header.source.is_none() {
+            plugin.header.source = meta.source;
+         }
+         if plugin.header.developer.is_none() {
+            plugin.header.developer = meta.developer;
+         }
+         if plugin.header.description.is_none() {
+            plugin.header.description = meta.description;
+         }
+      }
+   }
    plugins
+}
+
+/// The settings each plugin defined the last time it ran, in Sunbird's
+/// home, so a plugin that is off (and therefore never starts) can still
+/// show and change its settings. Defaults in the saved controls stand in
+/// while the plugin itself is not running to define them again.
+const SPECS_FILE: &str = "plugin-specs.json";
+
+/// Plugin name to the settings it defined last time it ran.
+static SAVED_SETTINGS: Mutex<Option<BTreeMap<String, Vec<Setting>>>> = Mutex::new(None);
+
+fn with_saved_settings<T>(f: impl FnOnce(&mut BTreeMap<String, Vec<Setting>>) -> T) -> T {
+   let mut guard = SAVED_SETTINGS
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+   if guard.is_none() {
+      let loaded = state()
+         .and_then(|state| std::fs::read(state.home.join(SPECS_FILE)).ok())
+         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+         .unwrap_or_default();
+      *guard = Some(loaded);
+   }
+   f(guard.as_mut().unwrap_or_else(|| unreachable!("just loaded")))
+}
+
+/// The settings `name` defined the last time it ran, with their defaults.
+#[must_use]
+pub fn saved_settings(name: &str) -> Vec<Setting> {
+   with_saved_settings(|saved| saved.get(name).cloned().unwrap_or_default())
+}
+
+/// Remembers the settings `name` just defined, if they changed.
+pub fn save_plugin_settings(name: &str, settings: Vec<Setting>) {
+   if settings.is_empty() {
+      return;
+   }
+   let changed = with_saved_settings(|saved| {
+      if saved.get(name) == Some(&settings) {
+         return false;
+      }
+      saved.insert(name.to_owned(), settings);
+      true
+   });
+   if changed && let Some(state) = state() {
+      let saved = with_saved_settings(BTreeMap::clone);
+      if let Ok(bytes) = serde_json::to_vec_pretty(&saved)
+         && let Err(err) = atomic_file::write_if_changed(&state.home.join(SPECS_FILE), &bytes)
+      {
+         log::warn!("saving plugin settings list: {err}");
+      }
+   }
+}
+
+/// `settings` (defaults) with the user's `chosen` values picked, the same
+/// merging the live engines do when a plugin is running.
+#[must_use]
+pub fn with_chosen(settings: &[Setting], chosen: &BTreeMap<String, Chosen>) -> Vec<Setting> {
+   settings
+      .iter()
+      .map(|setting| {
+         let mut setting = setting.clone();
+         match (&setting.control, chosen.get(&setting.key)) {
+            (Control::Switch(_), Some(Chosen::Switch(on))) => {
+               setting.control = Control::Switch(*on);
+            },
+            (Control::Text(_), Some(Chosen::Text(text))) => {
+               setting.control = Control::Text(text.clone());
+            },
+            (Control::Secret(_), Some(Chosen::Text(text))) => {
+               setting.control = Control::Secret(text.clone());
+            },
+            (
+               Control::Select { options, .. },
+               Some(Chosen::Text(text)),
+            ) if options.iter().any(|option| option.value == *text) => {
+               setting.control = Control::Select {
+                  options: options.clone(),
+                  chosen:  text.clone(),
+               };
+            },
+            (Control::Multi { options, .. }, Some(Chosen::List(picked))) => {
+               setting.control = Control::Multi {
+                  options: options.clone(),
+                  chosen:  options
+                     .iter()
+                     .filter(|option| picked.contains(&option.value))
+                     .map(|option| option.value.clone())
+                     .collect(),
+               };
+            },
+            (Control::Number(_), Some(Chosen::Number(number))) => {
+               setting.control = Control::Number(*number);
+            },
+            _ => {},
+         }
+         setting
+      })
+      .collect()
 }
 
 /// Whether the staff unlock is on.

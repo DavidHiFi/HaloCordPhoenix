@@ -104,7 +104,13 @@ impl Repo {
 struct Entry {
    name:        String,
    #[serde(default)]
+   title:       Option<String>,
+   #[serde(default)]
    description: String,
+   #[serde(default)]
+   source:      Option<String>,
+   #[serde(default)]
+   developer:   Option<String>,
    #[serde(default)]
    warning:     Option<String>,
    #[serde(default)]
@@ -151,7 +157,10 @@ impl Entry {
          .transpose()?;
       Ok(Listed {
          name: self.name,
+         title: self.title.filter(|title| !title.trim().is_empty()),
          description: self.description,
+         source: self.source.filter(|source| !source.trim().is_empty()),
+         developer: self.developer.filter(|developer| !developer.trim().is_empty()),
          warning: self.warning.filter(|warning| !warning.is_empty()),
          platform: self.platform,
          format,
@@ -352,6 +361,7 @@ pub fn add(input: &str) -> Result<String, RepoError> {
       return Err(RepoError::Duplicate(label(&url)));
    }
    let listed = fetch_index(&url).map_err(RepoError::Fetch)?;
+   record_meta(&listed);
    if listed.is_empty() {
       return Err(RepoError::Empty(label(&url)));
    }
@@ -410,7 +420,10 @@ fn fetch(url: &str) {
    let url = url.to_owned();
    thread::spawn(move || {
       let state = match fetch_index(&url) {
-         Ok(listed) => Fetch::Loaded(listed),
+         Ok(listed) => {
+            record_meta(&listed);
+            Fetch::Loaded(listed)
+         },
          Err(err) => {
             log::info!("plugin repo {url}: {err}");
             Fetch::Failed(err)
@@ -494,6 +507,92 @@ pub(crate) fn record(name: &str, repo: Option<&str>) {
    };
    if changed && let Err(err) = write_json(&path, &*sources) {
       log::error!("recording where {name} came from: {err}");
+   }
+}
+
+/// The catalog's name, source and developer for one plugin, without its
+/// download. Empty fields stay empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PluginMeta {
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub title:       Option<String>,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub description: Option<String>,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub source:      Option<String>,
+   #[serde(default, skip_serializing_if = "Option::is_none")]
+   pub developer:   Option<String>,
+}
+
+impl PluginMeta {
+   fn of(listed: &Listed) -> Self {
+      Self {
+         title:       listed.title.clone(),
+         description: (!listed.description.is_empty()).then(|| listed.description.clone()),
+         source:      listed.source.clone(),
+         developer:   listed.developer.clone(),
+      }
+   }
+
+   fn filled(&self) -> bool {
+      self.title.is_some() || self.description.is_some() || self.source.is_some() || self.developer.is_some()
+   }
+}
+
+const META_FILE: &str = "plugin-meta.json";
+
+/// Every plugin a catalog listed, by name, from `plugin-meta.json`.
+static META: Mutex<Option<BTreeMap<String, PluginMeta>>> = Mutex::new(None);
+
+fn with_meta<T>(f: impl FnOnce(&mut BTreeMap<String, PluginMeta>) -> T) -> Option<T> {
+   let path = home_file(META_FILE)?;
+   let mut guard = META.lock().unwrap_or_else(PoisonError::into_inner);
+   if guard.is_none() {
+      *guard = Some(read_json(&path));
+   }
+   guard.as_mut().map(|meta| f(meta))
+}
+
+/// The catalog meta remembered for `name`, if a catalog ever listed it.
+#[must_use]
+pub fn meta_for(name: &str) -> Option<PluginMeta> {
+   with_meta(|meta| meta.get(name).cloned().filter(PluginMeta::filled))?
+}
+
+/// Remembers what `listed` says about each plugin's name, source and
+/// developer, so the Plugins tab can show them for a plugin installed
+/// long before its catalog entry carried them.
+pub fn record_meta(listed: &[Listed]) {
+   let changed = with_meta(|meta| {
+      let mut changed = false;
+      for item in listed {
+         let fresh = PluginMeta::of(item);
+         if !fresh.filled() {
+            continue;
+         }
+         let slot = meta.entry(item.name.clone()).or_default();
+         for (slot_field, fresh_field) in [
+            (&mut slot.title, &fresh.title),
+            (&mut slot.description, &fresh.description),
+            (&mut slot.source, &fresh.source),
+            (&mut slot.developer, &fresh.developer),
+         ] {
+            if slot_field.is_none()
+               && let Some(value) = fresh_field
+            {
+               *slot_field = Some(value.clone());
+               changed = true;
+            }
+         }
+      }
+      changed
+   });
+   if changed == Some(true)
+      && let Some(path) = home_file(META_FILE)
+      && let Some(meta) = with_meta(BTreeMap::clone)
+      && let Err(err) = write_json(&path, &meta)
+   {
+      log::warn!("saving plugin catalog names: {err}");
    }
 }
 
@@ -638,12 +737,17 @@ mod tests {
    #[test]
    fn reads_site_and_release_indexes() {
       let site = br#"[
-         {"name": "translate", "description": "Translates", "warning": ""},
+         {"name": "translate", "title": "Translate", "description": "Translates",
+          "source": "Vencord", "developer": "Vendicated", "warning": ""},
          {"name": "shader", "description": "Shades", "format": "wasm",
           "platform": ["linux-x86_64"]}
       ]"#;
       let listed = parse_index(INDEX, site).unwrap();
       assert_eq!(listed.len(), 2);
+      assert_eq!(listed[0].title.as_deref(), Some("Translate"));
+      assert_eq!(listed[0].source.as_deref(), Some("Vencord"));
+      assert_eq!(listed[0].developer.as_deref(), Some("Vendicated"));
+      assert_eq!(listed[1].title, None);
       assert_eq!(listed[0].warning, None);
       assert_eq!(listed[0].repo.as_deref(), Some(INDEX));
       assert_eq!(

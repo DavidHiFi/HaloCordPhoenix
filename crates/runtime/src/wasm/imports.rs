@@ -517,6 +517,10 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
 
 impl settings::Host for Guest {
    fn define(&mut self, specs: Vec<settings::Spec>) {
+      crate::save_plugin_settings(
+         &self.plugin.name,
+         specs.iter().map(|spec| setting_of(spec, None)).collect(),
+      );
       *lock(&self.plugin.specs) = specs;
       self.sync_holds();
       crate::refresh_settings();

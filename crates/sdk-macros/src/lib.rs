@@ -98,11 +98,17 @@ impl Grant {
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
    #[serde(skip_serializing_if = "Option::is_none")]
+   title:       Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
    description: Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    version:     Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    author:      Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   source:      Option<String>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   developer:   Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    platform:    Option<Vec<String>>,
    #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,9 +149,12 @@ impl Parse for Plugin {
                   grants.push(Grant::parse(&ident)?);
                }
             },
+            "title" => manifest.title = Some(input.parse::<LitStr>()?.value()),
             "description" => manifest.description = Some(input.parse::<LitStr>()?.value()),
             "version" => manifest.version = Some(input.parse::<LitStr>()?.value()),
             "author" => manifest.author = Some(input.parse::<LitStr>()?.value()),
+            "source" => manifest.source = Some(input.parse::<LitStr>()?.value()),
+            "developer" => manifest.developer = Some(input.parse::<LitStr>()?.value()),
             "platform" => {
                let values = if input.peek(syn::token::Bracket) {
                   let content;
@@ -167,8 +176,8 @@ impl Parse for Plugin {
             _ => {
                return Err(syn::Error::new(
                   key.span(),
-                  "expected tags, settings, grants, description, version, author, enabled, \
-                   platform, warning, unlisted or min_sunbird",
+                  "expected tags, settings, grants, title, description, version, author, \
+                   source, developer, enabled, platform, warning, unlisted or min_sunbird",
                ));
             },
          }

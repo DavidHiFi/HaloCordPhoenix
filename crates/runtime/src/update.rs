@@ -404,7 +404,16 @@ pub struct Update {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct Listed {
    pub name:        String,
+   /// The human name, when the index lists one.
+   #[serde(default)]
+   pub title:       Option<String>,
    pub description: String,
+   /// Where the plugin was ported from, when the index lists one.
+   #[serde(default)]
+   pub source:      Option<String>,
+   /// Who wrote the original plugin, when the index lists one.
+   #[serde(default)]
+   pub developer:   Option<String>,
    #[serde(default)]
    pub warning:     Option<String>,
    #[serde(default, skip_serializing_if = "crate::PluginPlatform::unrestricted")]
@@ -588,6 +597,9 @@ pub fn fetch_catalog() {
          .and_then(|body| {
             serde_json::from_slice::<Vec<Listed>>(&body).map_err(|err| err.to_string())
          });
+      if let Ok(listed) = &fetched {
+         crate::repos::record_meta(listed);
+      }
       *CATALOG.lock().unwrap_or_else(PoisonError::into_inner) = match fetched {
          Ok(listed) => Catalog::Loaded(listed),
          Err(err) => {

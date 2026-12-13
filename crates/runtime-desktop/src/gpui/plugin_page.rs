@@ -19,7 +19,9 @@ use phoenix_runtime::{
 use super::{
    Action,
    DesktopCompat,
+   display_title,
    run,
+   source_of,
    supports_accessories,
 };
 use crate::modal::{
@@ -70,7 +72,7 @@ pub(super) fn open(name: &str, window: *mut c_void, app: *mut c_void) {
 static LIST_PAGE: Mutex<Option<u64>> = Mutex::new(None);
 
 /// Opens a page listing every plugin with a switch to turn it on or off, and
-/// a button to each switched-on plugin's settings.
+/// a button to each plugin's settings, on or off.
 pub(super) fn open_list() {
    if !supports_accessories() {
       log::warn!("desktop plugin list: GPUI text elements unavailable, not opening it");
@@ -86,16 +88,16 @@ fn list() -> PageModalSpec {
    let mut pages = Vec::new();
    let mut switches = Vec::new();
    for plugin in &plugins {
-      if plugin.state.is_on() && !plugin.settings.is_empty() {
+      if !plugin.settings.is_empty() {
          let owned = plugin.name.clone();
-         pages.push(page_button(&plugin.name, false, move || {
+         pages.push(page_button(&display_title(plugin), false, move || {
             open(&owned, ptr::null_mut(), ptr::null_mut());
          }));
       }
       let owned = plugin.name.clone();
       switches.push(ModalSection::Switch {
          id:          format!("sunbird-plugin-list:{}", plugin.name),
-         label:       plugin.name.clone(),
+         label:       display_title(plugin),
          description: plugin.header.description.clone(),
          checked:     plugin.state.is_on(),
          on_toggle:   Arc::new(move |on| {
@@ -177,12 +179,14 @@ fn page_button(
    }
 }
 
-/// A plugin's modal: what it is and reaches, its actions, and its settings
-/// while it is on.
+/// A plugin's modal: what it is and reaches, its actions, and its settings,
+/// on or off. An off plugin that has never run has no settings list to
+/// show, and says so instead.
 fn page(name: &str) -> Option<PageModalSpec> {
    let plugin = phoenix_runtime::plugins()
       .into_iter()
       .find(|p| p.name == name)?;
+   let title = display_title(&plugin);
    let mut sections = Vec::new();
    if let Some(desc) = &plugin.header.description {
       sections.push(ModalSection::Text {
@@ -196,25 +200,21 @@ fn page(name: &str) -> Option<PageModalSpec> {
    });
    sections.push(ModalSection::Footer(page_actions(&plugin)));
    if plugin.settings.is_empty() {
-      return Some(PageModalSpec {
-         title: plugin.name,
-         sections,
-      });
-   }
-   if plugin.state.is_on() {
-      for setting in &plugin.settings {
-         sections.push(setting_section(&plugin.name, setting));
+      if !plugin.state.is_on() {
+         sections.push(ModalSection::Text {
+            title: Some("Settings".to_owned()),
+            text:  "Turn the plugin on once to load its settings page here. After \
+                    that you can change them while it is off."
+               .to_owned(),
+         });
       }
-   } else {
-      sections.push(ModalSection::Text {
-         title: Some("Settings".to_owned()),
-         text:  "Turn the plugin on to change them.".to_owned(),
-      });
+      return Some(PageModalSpec { title, sections });
    }
-   Some(PageModalSpec {
-      title: plugin.name,
-      sections,
-   })
+   let on = plugin.state.is_on();
+   for setting in &plugin.settings {
+      sections.push(setting_section(&plugin.name, setting, on));
+   }
+   Some(PageModalSpec { title, sections })
 }
 
 /// What the plugin is, reaches, supports on desktop, and last failed with.
@@ -225,6 +225,17 @@ fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
       (Some(version), None) => about.push(format!("v{version}")),
       (None, Some(author)) => about.push(format!("By {author}")),
       (None, None) => {},
+   }
+   if let Some(source) = source_of(plugin) {
+      about.push(format!("Ported from {source}"));
+   }
+   if let Some(developer) = plugin
+      .header
+      .developer
+      .as_deref()
+      .filter(|developer| !developer.trim().is_empty())
+   {
+      about.push(format!("Original developer: {developer}"));
    }
    if plugin.permissions.is_empty() {
       about.push("No permissions".to_owned());
@@ -294,8 +305,10 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    actions
 }
 
-/// One setting on a plugin's modal. Each change shows the page again.
-fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSection {
+/// One setting on a plugin's modal. Each change shows the page again. A
+/// button setting has nothing to press while its plugin is off, so it
+/// shows as text then.
+fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting, on: bool) -> ModalSection {
    let title = |shown: Option<&str>| {
       let mut line = setting.title.clone();
       for part in [setting.description.as_deref(), shown]
@@ -329,13 +342,17 @@ fn setting_section(plugin: &str, setting: &phoenix_runtime::Setting) -> ModalSec
       Control::Multi { options, chosen } => {
          select_section(&plugin, &key, setting, options, Picked::Many(chosen))
       },
-      Control::Button => {
+      Control::Button if on => {
          ModalSection::Buttons {
             title:   setting.description.clone(),
             buttons: vec![page_button(&setting.title, false, move || {
                phoenix_runtime::press(&plugin, &key);
             })],
          }
+      },
+      Control::Button => ModalSection::Text {
+         title: title(None),
+         text:  "Turn the plugin on to use this.".to_owned(),
       },
       Control::Notice { danger } => {
          ModalSection::Notice {

@@ -507,7 +507,11 @@ struct UiState {
    tab:                 Tab,
    filter:              PluginFilter,
    filter_open:         bool,
-   catalog_filter:      Option<CatalogGroup>,
+   source_filter:          Option<String>,
+   source_filter_open:     bool,
+   developer_filter:       Option<String>,
+   developer_filter_open:  bool,
+   catalog_filter:         Option<CatalogGroup>,
    catalog_filter_open: bool,
    #[cfg(any(windows, target_os = "linux"))]
    manifest_open:       bool,
@@ -531,6 +535,10 @@ impl Default for UiState {
          tab:                 Tab::General,
          filter:              PluginFilter::All,
          filter_open:         false,
+         source_filter:       None,
+         source_filter_open:  false,
+         developer_filter:    None,
+         developer_filter_open: false,
          catalog_filter:      None,
          catalog_filter_open: false,
          #[cfg(any(windows, target_os = "linux"))]
@@ -565,6 +573,10 @@ enum Action {
    SetTab(Tab),
    SetFilter(PluginFilter),
    ToggleFilterMenu,
+   SetSourceFilter(Option<String>),
+   ToggleSourceMenu,
+   SetDeveloperFilter(Option<String>),
+   ToggleDeveloperMenu,
    SetCatalogFilter(Option<CatalogGroup>),
    ToggleCatalogFilterMenu,
    OpenPlugin(String),
@@ -771,7 +783,34 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::ToggleFilterMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.filter_open = !ui.filter_open;
+            let open = !ui.filter_open;
+            ui.filter_open = open;
+            ui.source_filter_open = false;
+            ui.developer_filter_open = false;
+         },
+         Action::SetSourceFilter(source) => {
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.source_filter = source;
+            ui.source_filter_open = false;
+         },
+         Action::ToggleSourceMenu => {
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let open = !ui.source_filter_open;
+            ui.source_filter_open = open;
+            ui.filter_open = false;
+            ui.developer_filter_open = false;
+         },
+         Action::SetDeveloperFilter(developer) => {
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.developer_filter = developer;
+            ui.developer_filter_open = false;
+         },
+         Action::ToggleDeveloperMenu => {
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let open = !ui.developer_filter_open;
+            ui.developer_filter_open = open;
+            ui.filter_open = false;
+            ui.source_filter_open = false;
          },
          Action::SetCatalogFilter(group) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2922,24 +2961,93 @@ impl CatalogGroup {
    }
 }
 
-/// Whether every word of `query` is in `name` or `description`, ignoring case
-/// and the dashes in plugin names, so "message logger" and "messagelogger"
-/// both find `message-logger`.
-fn matches_query(name: &str, description: Option<&str>, query: &str) -> bool {
+/// A plugin id as a person reads it: `hc-message-logger` is "Message Logger".
+fn humanize(name: &str) -> String {
+   name.strip_prefix("hc-")
+      .unwrap_or(name)
+      .split(['-', '_'])
+      .filter(|word| !word.is_empty())
+      .map(|word| {
+         let mut chars = word.chars();
+         match chars.next() {
+            Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+            None => String::new(),
+         }
+      })
+      .collect::<Vec<_>>()
+      .join(" ")
+}
+
+/// The name a plugin's card and page show: its listed title when it has
+/// one, else its id tidied up. Never the raw `hc-...` id.
+fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
+   plugin
+      .header
+      .title
+      .as_deref()
+      .filter(|title| !title.trim().is_empty())
+      .map_or_else(|| humanize(&plugin.name), str::to_owned)
+}
+
+/// Where `plugin` was ported from, from its catalog meta when it has one.
+/// A bundled plugin comes from Sunbird itself, and every `hc-` plugin
+/// arrived through the HaloCord catalog.
+fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
+   plugin
+      .header
+      .source
+      .as_deref()
+      .filter(|source| !source.trim().is_empty())
+      .or_else(|| {
+         if !plugin.installed {
+            Some("Sunbird")
+         } else if plugin.name.starts_with("hc-") {
+            Some("HaloCord")
+         } else {
+            None
+         }
+      })
+}
+
+/// Who wrote the original plugin, when the plugin says.
+fn developer_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
+   plugin
+      .header
+      .developer
+      .as_deref()
+      .filter(|developer| !developer.trim().is_empty())
+      .or_else(|| plugin.header.author.as_deref())
+      .filter(|developer| !developer.trim().is_empty())
+}
+
+/// Whether every word of `query` is in `name` or any of `texts` (title,
+/// description, source, developer), ignoring case and the dashes in plugin
+/// names, so "message logger" and "messagelogger" both find
+/// `message-logger`.
+fn matches_query(name: &str, texts: &[Option<&str>], query: &str) -> bool {
    let fold = |text: &str| text.to_lowercase().replace(['-', '_'], " ");
-   let name = fold(name);
-   let compact = name.replace(' ', "");
-   let text = format!("{name} {}", description.map_or_else(String::new, fold));
+   let mut haystack = fold(name);
+   for text in texts.iter().flatten() {
+      haystack.push(' ');
+      haystack.push_str(&fold(text));
+   }
+   let compact = haystack.replace(' ', "");
    fold(query)
       .split_whitespace()
-      .all(|word| text.contains(word) || compact.contains(word))
+      .all(|word| haystack.contains(word) || compact.contains(word))
 }
 
 #[cfg(test)]
 mod tests {
    use std::collections::{BTreeMap, BTreeSet};
 
-   use super::matches_query;
+   use super::{
+      developer_of,
+      display_title,
+      humanize,
+      matches_query,
+      source_of,
+   };
 
    #[test]
    fn staged_update_covers_only_the_same_release_and_plugin_contents() {
@@ -2972,7 +3080,7 @@ mod tests {
 
    #[test]
    fn search_ignores_dashes_and_word_order() {
-      let desc = Some("Keeps deleted messages and edit history");
+      let desc = [Some("Keeps deleted messages and edit history")];
       for query in [
          "message logger",
          "messagelogger",
@@ -2981,8 +3089,39 @@ mod tests {
          "edit deleted",
          "messagelogger history",
       ] {
-         assert!(matches_query("message-logger", desc, query), "{query}");
+         assert!(matches_query("message-logger", &desc, query), "{query}");
       }
-      assert!(!matches_query("message-logger", desc, "typing"));
+      assert!(!matches_query("message-logger", &desc, "typing"));
+      // Source and developer are searchable too.
+      let meta = [Some("Vencord"), Some("zt")];
+      assert!(matches_query("hc-always-trust", &meta, "vencord zt"));
+      assert!(!matches_query("hc-always-trust", &meta, "equicord"));
+   }
+
+   #[test]
+   fn names_are_human_and_sources_come_from_the_catalog_meta() {
+      assert_eq!(humanize("hc-message-logger"), "Message Logger");
+      assert_eq!(humanize("translate"), "Translate");
+      let mut plugin = phoenix_runtime::PluginInfo {
+         name:        "hc-always-trust".to_owned(),
+         state:       phoenix_runtime::PluginState::Off,
+         installed:   true,
+         header:      phoenix_runtime::Header::default(),
+         settings:    Vec::new(),
+         permissions: Vec::new(),
+      };
+      assert_eq!(display_title(&plugin), "Always Trust");
+      assert_eq!(source_of(&plugin), Some("HaloCord"));
+      assert_eq!(developer_of(&plugin), None);
+      plugin.header.title = Some("Always Trust, Properly".to_owned());
+      plugin.header.source = Some("Vencord".to_owned());
+      plugin.header.developer = Some("zt".to_owned());
+      plugin.header.author = Some("DavidHiFi".to_owned());
+      assert_eq!(display_title(&plugin), "Always Trust, Properly");
+      assert_eq!(source_of(&plugin), Some("Vencord"));
+      assert_eq!(developer_of(&plugin), Some("zt"));
+      plugin.installed = false;
+      plugin.header.source = None;
+      assert_eq!(source_of(&plugin), Some("Sunbird"));
    }
 }

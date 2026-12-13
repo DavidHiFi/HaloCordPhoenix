@@ -14,9 +14,12 @@ use super::{
    UiState,
    chain,
    chrome::Theme,
+   developer_of,
+   display_title,
    fraction,
    gpui_px,
    matches_query,
+   source_of,
 };
 
 /// Settings' gear, for a card whose plugin or theme has settings.
@@ -43,33 +46,122 @@ pub(super) fn render_tab(
    ui: &UiState,
    search: Option<crate::modal::PageField>,
 ) -> RawDiv {
+   // The catalog entries carry each plugin's title, source and developer;
+   // fetch them so those show here too, not only in the Catalog tab.
+   phoenix_runtime::repos::fetch_all(false);
+   phoenix_runtime::update::fetch_catalog();
+
    const FILTERS: [PluginFilter; 3] = [
       PluginFilter::All,
       PluginFilter::Enabled,
       PluginFilter::Disabled,
    ];
-   let dropdown = super::page::Dropdown {
-      label:   ui.filter.label(),
+   let mut dropdowns = vec![super::page::Dropdown {
+      id:      "sunbird-plugin-filter",
+      label:   ui.filter.label().to_owned(),
       open:    ui.filter_open,
       toggle:  Action::ToggleFilterMenu,
       options: FILTERS
          .into_iter()
          .map(|filter| {
             (
-               filter.label(),
+               filter.label().to_owned(),
                filter == ui.filter,
                Action::SetFilter(filter),
             )
          })
          .collect(),
-   };
-   let (root, query) = super::page::toolbar(b, root, search, &dropdown, toolbar_actions(b));
+   }];
+
+   const KNOWN_SOURCES: [&str; 5] = ["HaloCord", "TestCord", "Equicord", "Vencord", "Sunbird"];
+   let mut sources: Vec<String> = KNOWN_SOURCES
+      .into_iter()
+      .filter(|known| plugins.iter().any(|plugin| source_of(plugin) == Some(*known)))
+      .map(str::to_owned)
+      .collect();
+   let mut extra: Vec<String> = plugins
+      .iter()
+      .filter_map(|plugin| source_of(plugin).map(str::to_owned))
+      .filter(|source| !sources.contains(source))
+      .collect::<std::collections::BTreeSet<_>>()
+      .into_iter()
+      .collect();
+   sources.append(&mut extra);
+   if !sources.is_empty() {
+      let mut options = vec![(
+         "All sources".to_owned(),
+         ui.source_filter.is_none(),
+         Action::SetSourceFilter(None),
+      )];
+      options.extend(sources.into_iter().map(|source| {
+         (
+            source.clone(),
+            ui.source_filter.as_deref() == Some(source.as_str()),
+            Action::SetSourceFilter(Some(source)),
+         )
+      }));
+      dropdowns.push(super::page::Dropdown {
+         id:      "sunbird-plugin-source-filter",
+         label:   ui.source_filter.clone().unwrap_or_else(|| "All sources".to_owned()),
+         open:    ui.source_filter_open,
+         toggle:  Action::ToggleSourceMenu,
+         options,
+      });
+   }
+
+   let developers: Vec<String> = plugins
+      .iter()
+      .filter_map(|plugin| developer_of(plugin).map(str::to_owned))
+      .collect::<std::collections::BTreeSet<_>>()
+      .into_iter()
+      .collect();
+   if !developers.is_empty() {
+      let mut options = vec![(
+         "All developers".to_owned(),
+         ui.developer_filter.is_none(),
+         Action::SetDeveloperFilter(None),
+      )];
+      options.extend(developers.into_iter().map(|developer| {
+         (
+            developer.clone(),
+            ui.developer_filter.as_deref() == Some(developer.as_str()),
+            Action::SetDeveloperFilter(Some(developer)),
+         )
+      }));
+      dropdowns.push(super::page::Dropdown {
+         id:      "sunbird-plugin-developer-filter",
+         label:   ui.developer_filter.clone().unwrap_or_else(|| "All developers".to_owned()),
+         open:    ui.developer_filter_open,
+         toggle:  Action::ToggleDeveloperMenu,
+         options,
+      });
+   }
+
+   let (root, query) =
+      super::page::toolbar(b, root, search, &dropdowns, toolbar_actions(b));
 
    let cards = plugins
       .iter()
       .filter(|plugin| {
          ui.filter.keeps(plugin)
-            && matches_query(&plugin.name, plugin.header.description.as_deref(), &query)
+            && ui
+               .source_filter
+               .as_deref()
+               .is_none_or(|source| source_of(plugin) == Some(source))
+            && ui
+               .developer_filter
+               .as_deref()
+               .is_none_or(|developer| developer_of(plugin) == Some(developer))
+            && matches_query(
+               &plugin.name,
+               &[
+                  plugin.header.title.as_deref(),
+                  plugin.header.description.as_deref(),
+                  source_of(plugin),
+                  developer_of(plugin),
+               ],
+               &query,
+            )
       })
       .map(|plugin| card(b, plugin))
       .collect();
@@ -145,6 +237,18 @@ const BROKEN: [f32; 4] = [0.0, 0.85, 0.68, 1.0];
 /// the gear or info icon and its switch on the right.
 fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
    let mut desc = plugin.header.description.clone().unwrap_or_default();
+   let meta = match (source_of(plugin), developer_of(plugin)) {
+      (Some(source), Some(developer)) => format!("{source} · by {developer}"),
+      (Some(source), None) => source.to_owned(),
+      (None, Some(developer)) => format!("by {developer}"),
+      (None, None) => String::new(),
+   };
+   if !meta.is_empty() {
+      if !desc.is_empty() {
+         desc.push_str(" · ");
+      }
+      desc.push_str(&meta);
+   }
    // The modal shows the whole error; a stack trace would stretch the card.
    if let Some(err) = plugin.state.error().and_then(|err| err.lines().next()) {
       if !desc.is_empty() {
@@ -159,7 +263,7 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
    } else {
       b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
    };
-   let text = card_text(b, &plugin.name, &desc, badge);
+   let text = card_text(b, &display_title(plugin), &desc, badge);
 
    let mut controls = b.h_row(8.0, false);
    let (svg, fallback) = if plugin.settings.is_empty() {

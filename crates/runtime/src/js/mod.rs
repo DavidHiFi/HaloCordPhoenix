@@ -480,7 +480,7 @@ impl Engine {
             .plugins
             .iter()
             .map(|(name, loaded)| {
-               let settings = defined
+               let mut settings: Vec<Setting> = defined
                   .as_ref()
                   .and_then(|defined| defined.get(name))
                   .into_iter()
@@ -498,6 +498,15 @@ impl Engine {
                      }
                   })
                   .collect();
+               if settings.is_empty() {
+                  // Not running this time: the settings it defined last
+                  // time, with the user's choices picked.
+                  let saved = crate::saved_settings(name);
+                  settings = match chosen.as_ref().and_then(|chosen| chosen.get(name)) {
+                     Some(picked) => crate::with_chosen(&saved, picked),
+                     None => saved,
+                  };
+               }
                PluginInfo {
                   name: name.clone(),
                   state: loaded.state.clone(),
