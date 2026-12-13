@@ -1,14 +1,14 @@
-//! Each signed-in account's own voice state, kept from the gateway for clients
-//! without libdiscord's `voice_state` command (Discord 2.0.101321 removed the
-//! command layer).
+//! Voice states kept from the gateway for clients without libdiscord's
+//! `voice_state` command (Discord 2.0.101321 removed the command layer).
 //!
 //! Two sources: the Voice State Update frames (op 4) the client itself sends
 //! when it joins, leaves, mutes or deafens, which carry its intent at once,
-//! and Discord's `VOICE_STATE_UPDATE` dispatches about an account, which also
-//! carry the server's own mute and the Go Live flag. Op 4 has no user id, so
-//! it counts for the account in front, the one whose window acts. The reply
-//! has the command's shape: `channel_id` and `guild_id` (null outside a call),
-//! `self_mute`, `self_deaf`, `self_video`, `streaming`, `mute`, `deaf` and
+//! and Discord's `VOICE_STATE_UPDATE` dispatches, kept for every user by id,
+//! which also carry the server's mute and the Go Live flag. Op 4 has no user
+//! id, so it counts for the account in front at the moment it is sent, the
+//! one whose window acts. The reply has the command's shape: `channel_id` and
+//! `guild_id` (null outside a call), `connected`, `self_mute`, `self_deaf`,
+//! `self_video`, `streaming`, `mute` and `muted` (the server's), `deaf` and
 //! `suppress`.
 
 use std::{
@@ -18,15 +18,12 @@ use std::{
       Mutex,
       PoisonError,
    },
-   time::{
-      Duration,
-      Instant,
-   },
+   time::Duration,
 };
 
 use serde::Deserialize;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnVoice {
    pub channel_id: Option<String>,
    pub guild_id:   Option<String>,
@@ -39,29 +36,52 @@ pub struct OwnVoice {
    pub suppress:   bool,
 }
 
+impl OwnVoice {
+   /// The reply `voice_state` gave, as the voice interface and plugins read it.
+   #[must_use]
+   pub fn reply(&self) -> serde_json::Value {
+      serde_json::json!({
+         "channel_id": self.channel_id,
+         "guild_id": self.guild_id,
+         "connected": self.channel_id.is_some(),
+         "self_mute": self.self_mute,
+         "self_deaf": self.self_deaf,
+         "self_video": self.self_video,
+         "streaming": self.streaming,
+         "mute": self.mute,
+         "muted": self.mute,
+         "deaf": self.deaf,
+         "suppress": self.suppress,
+      })
+   }
+}
+
+/// Beyond this many users, those outside any call are dropped first.
+const KEPT_USERS: usize = 5000;
+
 /// By user id. Each change bumps the generation and wakes [`wait_change`].
 static STATES: Mutex<(u64, BTreeMap<u64, OwnVoice>)> = Mutex::new((0, BTreeMap::new()));
 static CHANGED: Condvar = Condvar::new();
 
 #[derive(Deserialize)]
 struct Dispatch {
-   user_id:    String,
-   channel_id: Option<String>,
-   guild_id:   Option<String>,
+   user_id:     String,
+   channel_id:  Option<String>,
+   guild_id:    Option<String>,
    #[serde(default)]
-   self_mute:  bool,
+   self_mute:   bool,
    #[serde(default)]
-   self_deaf:  bool,
+   self_deaf:   bool,
    #[serde(default)]
-   self_video: bool,
+   self_video:  bool,
    #[serde(default)]
    self_stream: bool,
    #[serde(default)]
-   mute:       bool,
+   mute:        bool,
    #[serde(default)]
-   deaf:       bool,
+   deaf:        bool,
    #[serde(default)]
-   suppress:   bool,
+   suppress:    bool,
 }
 
 #[derive(Deserialize)]
@@ -70,25 +90,13 @@ struct Frame {
    d:  Option<serde_json::Value>,
 }
 
-/// The account in front, whose window sends op 4. The platform may read a
-/// file to tell, so it is asked at most every [`FRONT_FOR`].
+/// The account in front right now, whose window sends op 4.
 fn front() -> Option<u64> {
-   let mut held = FRONT.lock().unwrap_or_else(PoisonError::into_inner);
-   if let Some((at, front)) = *held
-      && at.elapsed() < FRONT_FOR
-   {
-      return front;
-   }
-   let front = match crate::platform()?.front_account() {
+   match crate::platform()?.front_account() {
       crate::account::FrontAccount::User(id) => Some(id),
       _ => None,
-   };
-   *held = Some((Instant::now(), front));
-   front
+   }
 }
-
-static FRONT: Mutex<Option<(Instant, Option<u64>)>> = Mutex::new(None);
-const FRONT_FOR: Duration = Duration::from_secs(2);
 
 fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
    let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -99,25 +107,20 @@ fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
       states.0 += 1;
       CHANGED.notify_all();
    }
+   if states.1.len() > KEPT_USERS {
+      states.1.retain(|_, state| state.channel_id.is_some());
+   }
 }
 
-/// Takes a `VOICE_STATE_UPDATE` dispatch's `json` when it is about `me`, or
-/// about the account in front when `me` is `None`.
-pub fn dispatch(json: &str, me: Option<u64>) {
-   // Other people's states outnumber ours by far: skip them unparsed.
-   let Some(me) = me.or_else(front) else {
-      return;
-   };
-   if !json.contains(&me.to_string()) {
-      return;
-   }
+/// Takes a `VOICE_STATE_UPDATE` dispatch's `json`, for the user it names.
+pub fn dispatch(json: &str) {
    let Ok(update) = serde_json::from_str::<Dispatch>(json) else {
       return;
    };
-   if update.user_id.parse() != Ok(me) {
+   let Ok(user) = update.user_id.parse::<u64>() else {
       return;
-   }
-   change(me, |state| {
+   };
+   change(user, |state| {
       let in_call = update.channel_id.is_some();
       state.channel_id = update.channel_id;
       state.guild_id = if in_call { update.guild_id } else { None };
@@ -131,8 +134,9 @@ pub fn dispatch(json: &str, me: Option<u64>) {
    });
 }
 
-/// Takes a frame the client sends: its own Voice State Update (op 4), and
-/// Go Live's start (op 18) and end (op 19).
+/// Takes a frame the client sends, once the send hooks let it go out as
+/// `frame_json`: its own Voice State Update (op 4), and Go Live's start
+/// (op 18) and end (op 19).
 pub fn sent(frame_json: &str) {
    // Cheap: most frames are heartbeats and presence.
    let op = ["\"op\":4,", "\"op\":4}", "\"op\":18", "\"op\":19"]
@@ -215,40 +219,37 @@ mod tests {
    use super::*;
 
    #[test]
-   fn a_dispatch_counts_only_for_its_own_user() {
-      let me = 900_000_000_000_000_101;
-      dispatch(
-         r#"{"user_id":"900000000000000102","channel_id":"5","guild_id":"6","self_mute":true}"#,
-         Some(me),
-      );
+   fn a_dispatch_counts_for_the_user_it_names() {
+      let (me, other) = (900_000_000_000_000_101, 900_000_000_000_000_102);
+      dispatch(r#"{"user_id":"900000000000000102","channel_id":"5","guild_id":"6","self_mute":true}"#);
       assert_eq!(state_of(Some(me)), OwnVoice::default());
+      assert!(state_of(Some(other)).self_mute);
       dispatch(
-         r#"{"user_id":"900000000000000101","channel_id":"5","guild_id":"6","self_mute":true,"self_stream":true,"mute":false}"#,
-         Some(me),
+         r#"{"user_id":"900000000000000101","channel_id":"5","guild_id":"6","self_mute":true,"self_stream":true,"mute":true}"#,
       );
       let state = state_of(Some(me));
       assert_eq!(state.channel_id.as_deref(), Some("5"));
       assert_eq!(state.guild_id.as_deref(), Some("6"));
       assert!(state.self_mute && state.streaming && !state.self_deaf);
-      dispatch(r#"{"user_id":"900000000000000101","channel_id":null,"guild_id":"6"}"#, Some(me));
+      let reply = state.reply();
+      assert_eq!(reply["connected"], true);
+      assert_eq!(reply["muted"], true);
+      dispatch(r#"{"user_id":"900000000000000101","channel_id":null,"guild_id":"6"}"#);
       let state = state_of(Some(me));
       assert_eq!(state.channel_id, None);
       assert_eq!(state.guild_id, None);
       assert!(!state.streaming);
+      assert_eq!(state.reply()["connected"], false);
    }
 
    #[test]
    fn waits_end_on_a_change() {
-      let seen = generation();
+      let mut seen = generation();
       let me = 900_000_000_000_000_201;
       std::thread::spawn(move || {
          std::thread::sleep(Duration::from_millis(20));
-         dispatch(
-            r#"{"user_id":"900000000000000201","channel_id":"7","guild_id":null,"self_deaf":true}"#,
-            Some(me),
-         );
+         dispatch(r#"{"user_id":"900000000000000201","channel_id":"7","guild_id":null,"self_deaf":true}"#);
       });
-      let mut seen = seen;
       while !state_of(Some(me)).self_deaf {
          assert!(wait_change(seen, Duration::from_secs(5)), "no change in 5 s");
          seen = generation();

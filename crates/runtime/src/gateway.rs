@@ -345,7 +345,18 @@ struct FrameOp {
 /// they left.
 #[must_use]
 pub fn observe_send(frame_json: &str) -> SendAction {
-   crate::voice_self::sent(frame_json);
+   let action = hooked_send(frame_json);
+   // What goes out, once the hooks decided: a dropped frame never changes
+   // the voice state the compat layer reports.
+   match &action {
+      SendAction::Pass => crate::voice_self::sent(frame_json),
+      SendAction::Replace(frame) => crate::voice_self::sent(frame),
+      SendAction::Drop => {},
+   }
+   action
+}
+
+fn hooked_send(frame_json: &str) -> SendAction {
    if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 || IN_JS.get() {
       return SendAction::Pass;
    }
@@ -917,7 +928,7 @@ unsafe fn run_detour(
    match (name, data()) {
       ("READY_SUPPLEMENTAL", Some(json)) => crate::presence::ready_supplemental(json),
       ("PRESENCE_UPDATE", Some(json)) => crate::presence::presence_update(json),
-      ("VOICE_STATE_UPDATE", Some(json)) => crate::voice_self::dispatch(json, None),
+      ("VOICE_STATE_UPDATE", Some(json)) => crate::voice_self::dispatch(json),
       _ => {},
    }
 
