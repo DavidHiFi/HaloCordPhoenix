@@ -380,8 +380,9 @@ interface ui {
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
-   /// Sends each left click on a role in someone's profile to `role-handler.on-role-press`. A click
-   /// on the button that takes the role away is left alone. Desktop on Windows only.
+   /// Sends each left click on a role in someone's profile, or on a role's heading in the member
+   /// list, to `role-handler.on-role-press`. A click on the button that takes the role away is left
+   /// alone. Desktop on Windows only.
    hook-role-presses: func(tag: u32) -> result<role-hook, ui-error>;
    /// Rows in the message box's `:` autocomplete, matched by name. Desktop only.
    /// Up to 1024 rows per plugin, with nonempty names of at most 256 bytes and inserts

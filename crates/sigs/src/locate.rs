@@ -114,6 +114,8 @@ pub mod vec_push;
 #[cfg(desktop_locators)]
 pub mod role_click;
 #[cfg(desktop_locators)]
+pub mod member_heading;
+#[cfg(desktop_locators)]
 pub mod video;
 #[cfg(desktop_locators)]
 pub mod views;
@@ -1212,6 +1214,24 @@ pub const LOCATORS: &[Locator] = &[
             Ok(format!(
                "name at {:#x}, id at {:#x}, remove at {:#x}",
                found.name, found.id, found.remove
+            ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "member heading",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            let found = member_heading::member_heading(ix)?;
+            Ok(format!(
+               "{}, nodes drawn by {}, press action at {:#x}",
+               hookable(ix, found.draw)?,
+               hookable(ix, found.render)?,
+               found.press
             ))
          } else {
             Ok("Windows x86-64 only".to_owned())
