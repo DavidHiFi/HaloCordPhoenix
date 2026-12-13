@@ -494,8 +494,8 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["role_press"],
          items:   quote! {
-            /// A left click on a role in someone's profile, while a hook from
-            /// `hook_role_presses` is held.
+            /// A left click on a role in someone's profile or on its heading in
+            /// the member list, while a hook from `hook_role_presses` is held.
             async fn role_press(_tag: Tag, _role: u64) {}
          },
          forward: quote! {
