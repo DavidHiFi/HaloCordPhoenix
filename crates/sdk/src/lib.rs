@@ -197,6 +197,9 @@ names! {
       /// The channel permissions page opens in its advanced view until the user picks a
       /// view with its toggle (Windows).
       AdvancedPermissions = "advanced-permissions",
+      /// A click on the message bar's plus button opens the file picker, and a right
+      /// click opens its menu (Windows).
+      UploadButton = "upload-button",
       /// The menu on a message search result also shows the rows plugins add to the message
       /// menu (Windows and x86-64 Linux).
       SearchMessageActions = "search-message-actions",

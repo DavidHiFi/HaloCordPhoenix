@@ -109,6 +109,8 @@ pub mod user_link;
 #[cfg(desktop_locators)]
 pub mod user_panel;
 #[cfg(desktop_locators)]
+pub mod upload_button;
+#[cfg(desktop_locators)]
 pub mod user_volume;
 #[cfg(desktop_locators)]
 pub mod video;
@@ -1142,6 +1144,25 @@ pub const LOCATORS: &[Locator] = &[
                   .map(|site| format!("{site:#x}"))
                   .collect::<Vec<_>>()
                   .join(", ")
+            ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "upload button",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            let found = upload_button::upload_button(ix)?;
+            Ok(format!(
+               "toggle {}, press {:#x}, set at {:#x}, child at {:#x}",
+               hookable(ix, found.toggle)?,
+               found.press,
+               found.set,
+               found.child
             ))
          } else {
             Ok("Windows x86-64 only".to_owned())

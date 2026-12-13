@@ -70,6 +70,7 @@ pub enum Hold {
    AlwaysTrust,
    OriginalImages,
    AdvancedPermissions,
+   UploadButton,
    SearchMessageActions,
 }
 
@@ -114,6 +115,7 @@ impl Hold {
          Self::AlwaysTrust => "link prompts",
          Self::OriginalImages => "image size",
          Self::AdvancedPermissions => "permissions view",
+         Self::UploadButton => "upload button",
          Self::SearchMessageActions => "search result menu",
       }
    }
@@ -200,6 +202,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::AdvancedPermissions => crate::advanced_permissions::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::AdvancedPermissions => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::UploadButton => crate::upload_button::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::UploadButton => false,
       Hold::SearchMessageActions => crate::context_menu::supports_search(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
@@ -289,6 +295,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::AlwaysTrust
          | Hold::OriginalImages
          | Hold::AdvancedPermissions
+         | Hold::UploadButton
          | Hold::SearchMessageActions
          | Hold::StreamQuality
          | Hold::SuperReactions
@@ -355,6 +362,8 @@ fn apply(held: &[Held]) {
    crate::advanced_permissions::enable(
       held.iter().any(|entry| entry.hold == Hold::AdvancedPermissions),
    );
+   #[cfg(all(windows, x86_desktop))]
+   crate::upload_button::enable(held.iter().any(|entry| entry.hold == Hold::UploadButton));
    crate::context_menu::search_message_rows(
       held.iter().any(|entry| entry.hold == Hold::SearchMessageActions),
    );
