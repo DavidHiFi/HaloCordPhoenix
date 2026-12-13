@@ -10,6 +10,7 @@ use std::{
    sync::{
       Arc,
       Mutex,
+      OnceLock,
       PoisonError,
       atomic::{
          AtomicBool,
@@ -86,6 +87,54 @@ enum Notice {
 
 static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 
+/// Which themes the tab lists: every one, only the one showing, or the rest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThemeFilter {
+   All,
+   On,
+   Off,
+}
+
+impl ThemeFilter {
+   const ALL: [Self; 3] = [Self::All, Self::On, Self::Off];
+
+   const fn label(self) -> &'static str {
+      match self {
+         Self::All => "All",
+         Self::On => "On",
+         Self::Off => "Off",
+      }
+   }
+
+   const fn keeps(self, on: bool) -> bool {
+      match self {
+         Self::All => true,
+         Self::On => on,
+         Self::Off => !on,
+      }
+   }
+
+   const fn empty_text(self) -> &'static str {
+      match self {
+         Self::All => "Import a .theme.css file or link, or put one in the themes folder.",
+         Self::On => "No theme is on. Turn one on and it shows here.",
+         Self::Off => "Every theme is on.",
+      }
+   }
+}
+
+static THEME_FILTER: Mutex<ThemeFilter> = Mutex::new(ThemeFilter::All);
+
+fn theme_filter() -> ThemeFilter {
+   *THEME_FILTER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Picks which themes the tab lists, then redraws it.
+pub(super) fn set_filter(filter: ThemeFilter) {
+   *THEME_FILTER.lock().unwrap_or_else(PoisonError::into_inner) = filter;
+   crate::settings::refresh();
+}
+
 /// Shows `result` on the tab, and a failure as a toast too in case the page
 /// is gone, then redraws the page.
 fn report(result: Result<String, String>) {
@@ -120,6 +169,74 @@ pub(super) fn toggle(file: String, on: bool) {
    });
 }
 
+/// Switches quick CSS on or off, keeping its text, off the UI thread since
+/// it writes `themes.json`.
+pub(super) fn toggle_quick_css(on: bool) {
+   std::thread::spawn(move || {
+      let result = mana_theme::set_quick_css_on(on)
+         .map(|()| if on { "QuickCSS on" } else { "QuickCSS off" }.to_owned());
+      report(result);
+   });
+}
+
+/// Asks before deleting `file`. Where this build has no dialogs to ask with,
+/// the delete runs at once, as the tab's own button already asked for it.
+pub(super) fn confirm_delete(file: String) {
+   if !crate::modal::hooked() {
+      delete(file);
+      return;
+   }
+   use crate::modal::{
+      ModalButton,
+      ModalSection,
+      PageModalSpec,
+   };
+
+   let page_id = Arc::new(OnceLock::<u64>::new());
+   let cancel_id = Arc::clone(&page_id);
+   let delete_id = Arc::clone(&page_id);
+   let file_for_delete = file.clone();
+   let id = crate::modal::open_page(PageModalSpec {
+      title:    format!("Delete {file}?"),
+      sections: vec![
+         ModalSection::Text {
+            title: Some("The theme file goes for good".to_owned()),
+            text:  "It is removed from the themes folder, and its saved settings in themes.json \
+                    are forgotten. The text cannot be brought back."
+               .to_owned(),
+         },
+         ModalSection::Dialog {
+            subtitle: Some("Turning a theme off only hides it. Deleting removes the file.".to_owned()),
+            size:     DialogSize::Small,
+         },
+         ModalSection::Footer(vec![
+            ModalButton {
+               label:    "Cancel".to_owned(),
+               danger:   false,
+               primary:  false,
+               on_press: Arc::new(move || {
+                  if let Some(&id) = cancel_id.get() {
+                     crate::modal::close_page(id);
+                  }
+               }),
+            },
+            ModalButton {
+               label:    "Delete".to_owned(),
+               danger:   true,
+               primary:  false,
+               on_press: Arc::new(move || {
+                  if let Some(&id) = delete_id.get() {
+                     crate::modal::close_page(id);
+                  }
+                  delete(file_for_delete.clone());
+               }),
+            },
+         ]),
+      ],
+   });
+   let _ = page_id.set(id);
+}
+
 pub(super) fn delete(file: String) {
    std::thread::spawn(move || {
       if looks::active_file().as_deref() == Some(file.as_str()) {
@@ -139,6 +256,22 @@ pub(super) fn delete(file: String) {
       if let Some(shown) = shown {
          crate::modal::close_page(shown.shown);
          crate::modal::recycle_sliders(shown.tree);
+      }
+      // A code editor for this file closes with it, so its unsaved text
+      // cannot write the file back into the folder.
+      let editor = {
+         let mut slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+         if slot.as_ref().is_some_and(|editor| {
+            matches!(&editor.kind, EditorKind::ThemeCode(f) if f == &file)
+         }) {
+            slot.take()
+         } else {
+            None
+         }
+      };
+      if let Some(editor) = editor {
+         crate::modal::close_page(editor.shown);
+         crate::modal::recycle_sliders(editor.tree);
       }
       let forgot = {
          // After any save in flight and before the next, so a theme imported
@@ -239,6 +372,356 @@ fn download(url: &str) -> Result<String, String> {
 pub(super) fn open_folder() {
    let dir = looks::themes_dir();
    std::thread::spawn(move || gpui_theme::open_dir(&dir));
+}
+
+/// What an editor dialog edits: the shared quick CSS, or one theme file.
+#[derive(Clone)]
+enum EditorKind {
+   QuickCss,
+   ThemeCode(String),
+}
+
+/// The editor dialog on screen.
+struct Editor {
+   /// The modal page showing it.
+   shown: u64,
+   /// What its tree is drawn as, apart from every other page's.
+   tree:  u64,
+   kind:  EditorKind,
+   title: String,
+   /// The latest text typed. Quick CSS applies it debounced; a theme file
+   /// writes it only on Save.
+   text:  String,
+}
+
+static EDITOR: Mutex<Option<Editor>> = Mutex::new(None);
+/// Node key of the editor's one text box.
+const EDITOR_KEY: u32 = 1;
+/// How long quick CSS waits after the last keystroke before it applies, so
+/// typing does not save `themes.json` on every letter.
+const QUICKCSS_AFTER: Duration = Duration::from_millis(300);
+/// Counts the quick CSS saves asked for, so the worker sees one asked while
+/// it saved.
+static QUICKCSS_ASKED: AtomicU64 = AtomicU64::new(0);
+/// Whether the quick CSS worker runs, which takes every save asked midway.
+static QUICKCSS_SAVING: AtomicBool = AtomicBool::new(false);
+
+/// Opens the quick CSS editor over what `themes.json` holds now.
+pub(super) fn open_quick_css() {
+   open_editor(EditorKind::QuickCss);
+}
+
+/// Opens `file`'s code editor over the text it holds now.
+pub(super) fn open_theme_code(file: String) {
+   open_editor(EditorKind::ThemeCode(file));
+}
+
+fn open_editor(kind: EditorKind) {
+   std::thread::spawn(move || {
+      if !crate::modal::hooked() {
+         return report(Err(
+            "Theme editing needs Discord's dialogs, which this build doesn't have".to_owned(),
+         ));
+      }
+      let (title, initial) = match &kind {
+         EditorKind::QuickCss => ("QuickCSS".to_owned(), mana_theme::quick_css()),
+         EditorKind::ThemeCode(file) => {
+            match read_contained_theme(&looks::themes_dir(), file) {
+               Ok(text) => {
+                  let name = gpui_theme::list(&looks::themes_dir())
+                     .into_iter()
+                     .find(|theme| &theme.file == file)
+                     .map(|theme| theme.name)
+                     .filter(|name| !name.is_empty())
+                     .unwrap_or_else(|| file.clone());
+                  (name, text)
+               },
+               Err(err) => return report(Err(format!("Reading {file}: {err}"))),
+            }
+         },
+      };
+      let tree = NEXT_TREE.fetch_add(1, Ordering::Relaxed);
+      let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+      if let EditorKind::ThemeCode(file) = &kind
+         && !looks::themes_dir().join(file).is_file()
+      {
+         return report(Err(format!("{file} was deleted")));
+      }
+      let mut editor = Editor {
+         shown: 0,
+         tree,
+         kind,
+         title,
+         text: initial,
+      };
+      crate::modal::refill_page_fields();
+      let closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || close_editor(tree));
+      editor.shown = crate::modal::open_page_closing(editor_dialog(&editor), Some(closed));
+      let older = EDITOR
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .replace(editor);
+      drop(opening);
+      if let Some(older) = older {
+         crate::modal::recycle_sliders(older.tree);
+      }
+   });
+}
+
+/// Forgets the editor drawn as `tree` once it closed, saving quick CSS that
+/// is still waiting for its debounce.
+fn close_editor(tree: u64) {
+   let taken = {
+      let mut slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+      if slot.as_ref().is_some_and(|editor| editor.tree == tree) {
+         slot.take()
+      } else {
+         None
+      }
+   };
+   if let Some(editor) = taken {
+      crate::modal::recycle_sliders(editor.tree);
+      if matches!(editor.kind, EditorKind::QuickCss) {
+         let text = editor.text;
+         std::thread::spawn(move || {
+            if let Err(err) = mana_theme::set_quick_css(&text) {
+               report(Err(format!("Saving QuickCSS: {err}")));
+            }
+         });
+      }
+   }
+}
+
+/// Closes the editor drawn as `tree`, from its Done button.
+fn editor_done(tree: u64) {
+   let shown = EDITOR
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .filter(|editor| editor.tree == tree)
+      .map(|editor| editor.shown);
+   if let Some(shown) = shown {
+      crate::modal::close_page(shown);
+   }
+   close_editor(tree);
+}
+
+/// What `event` on the editor drawn as `tree` typed. Quick CSS applies it
+/// soon; a theme file keeps it until Save.
+fn editor_change(tree: u64, event: PageEvent) {
+   let PageEvent::Typed(key, text) = event else {
+      return;
+   };
+   if key != EDITOR_KEY {
+      return;
+   }
+   let quick = {
+      let mut slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(editor) = slot.as_mut().filter(|editor| editor.tree == tree) else {
+         return;
+      };
+      editor.text = text;
+      matches!(editor.kind, EditorKind::QuickCss)
+   };
+   if quick {
+      quick_css_soon();
+   }
+}
+
+/// Applies the editor's quick CSS once typing stops for [`QUICKCSS_AFTER`].
+/// One worker saves at a time and takes the saves asked while it saved too.
+fn quick_css_soon() {
+   QUICKCSS_ASKED.fetch_add(1, Ordering::AcqRel);
+   if QUICKCSS_SAVING.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   std::thread::spawn(|| {
+      loop {
+         std::thread::sleep(QUICKCSS_AFTER);
+         let asked = QUICKCSS_ASKED.load(Ordering::Acquire);
+         apply_pending_quick_css();
+         if QUICKCSS_ASKED.load(Ordering::Acquire) != asked {
+            continue;
+         }
+         QUICKCSS_SAVING.store(false, Ordering::Release);
+         if QUICKCSS_ASKED.load(Ordering::Acquire) == asked
+            || QUICKCSS_SAVING.swap(true, Ordering::AcqRel)
+         {
+            break;
+         }
+      }
+   });
+}
+
+/// Saves the quick CSS the editor holds now, where it is still open.
+fn apply_pending_quick_css() {
+   let text = {
+      let slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+      match slot.as_ref() {
+         Some(editor) if matches!(editor.kind, EditorKind::QuickCss) => Some(editor.text.clone()),
+         _ => None,
+      }
+   };
+
+   if let Some(text) = text
+      && let Err(err) = mana_theme::set_quick_css(&text)
+   {
+      report(Err(format!("Saving QuickCSS: {err}")));
+   }
+}
+
+/// Empties the quick CSS editor and applies the empty text at once.
+fn editor_clear(tree: u64) {
+   let (shown, page) = {
+      let mut slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(editor) = slot.as_mut().filter(|editor| editor.tree == tree) else {
+         return;
+      };
+      editor.text.clear();
+      (editor.shown, editor_dialog(editor))
+   };
+   crate::modal::refill_page_fields();
+   crate::modal::replace_page(shown, page);
+   std::thread::spawn(|| {
+      if let Err(err) = mana_theme::set_quick_css("") {
+         report(Err(format!("Saving QuickCSS: {err}")));
+      }
+   });
+}
+
+/// Puts the theme file's saved text back in its editor.
+fn editor_reset(tree: u64) {
+   let (shown, page) = {
+      let mut slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+      let Some(editor) = slot.as_mut().filter(|editor| editor.tree == tree) else {
+         return;
+      };
+      let EditorKind::ThemeCode(file) = editor.kind.clone() else {
+         return;
+      };
+      match read_contained_theme(&looks::themes_dir(), &file) {
+         Ok(text) => {
+            editor.text = text;
+            (editor.shown, editor_dialog(editor))
+         },
+         Err(err) => return report(Err(format!("Reading {file}: {err}"))),
+      }
+   };
+   crate::modal::refill_page_fields();
+   crate::modal::replace_page(shown, page);
+}
+
+/// Checks the editor's text like an import and writes it to `file`, then
+/// shows it again when it is the theme on screen.
+fn save_theme_text(file: &str, text: &str) -> Result<String, String> {
+   let prepared =
+      import::prepare(file, text.as_bytes()).map_err(|err| format!("Not saved: {err}"))?;
+   let theme = import::Imported {
+      file: file.to_owned(),
+      text: text.to_owned(),
+      spec: prepared.spec,
+   };
+   import::save(&looks::themes_dir(), &theme).map_err(|err| err.to_string())?;
+   if looks::active_file().as_deref() == Some(file) && mana_theme::is_supported() {
+      looks::apply_file(Owner::Settings, file)
+         .map_err(|err| format!("Saved {file}, but showing it failed: {err}"))?;
+   }
+   Ok(format!("Saved {file}"))
+}
+
+/// Writes the theme file the editor drawn as `tree` holds, off this thread.
+fn editor_save(tree: u64) {
+   let snapshot = {
+      let slot = EDITOR.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(editor) = slot.as_ref().filter(|editor| editor.tree == tree) {
+         Some((editor.kind.clone(), editor.text.clone()))
+      } else {
+         None
+      }
+   };
+   let Some((EditorKind::ThemeCode(file), text)) = snapshot else {
+      return;
+   };
+   std::thread::spawn(move || report(save_theme_text(&file, &text)));
+}
+
+/// The dialog of `editor`: one multi-line box over its text.
+fn editor_dialog(editor: &Editor) -> crate::modal::PageModalSpec {
+   let (label, placeholder, subtitle) = match &editor.kind {
+      EditorKind::QuickCss => (
+         "QuickCSS",
+         ":root { --accent-color: #cba6f7; }",
+         "Changes show right away and save in themes.json, layered over the theme showing.",
+      ),
+      EditorKind::ThemeCode(_) => (
+         "Theme code",
+         "/* Theme code */",
+         "Save checks the theme like an import, then writes this file.",
+      ),
+   };
+   let mut root = node(0, PageKind::Column {
+      gap:   Space::Lg,
+      align: Align::Stretch,
+   });
+   root.children.push(node(2, PageKind::Text {
+      text:  label.to_owned(),
+      style: TextStyle::Label,
+      color: None,
+   }));
+   root.children.push(node(EDITOR_KEY, PageKind::Input {
+      text: editor.text.clone(),
+      placeholder: placeholder.to_owned(),
+      search: false,
+      multiline: true,
+   }));
+   let tree = editor.tree;
+   let on_event: Arc<dyn Fn(PageEvent) + Send + Sync> =
+      Arc::new(move |event| editor_change(tree, event));
+   let done_tree = tree;
+   let mut buttons = Vec::new();
+   match &editor.kind {
+      EditorKind::QuickCss => buttons.push(crate::modal::ModalButton {
+         label:    "Clear".to_owned(),
+         danger:   false,
+         primary:  false,
+         on_press: Arc::new(move || editor_clear(tree)),
+      }),
+      EditorKind::ThemeCode(_) => {
+         buttons.push(crate::modal::ModalButton {
+            label:    "Reset".to_owned(),
+            danger:   false,
+            primary:  false,
+            on_press: Arc::new(move || editor_reset(tree)),
+         });
+         buttons.push(crate::modal::ModalButton {
+            label:    "Save".to_owned(),
+            danger:   false,
+            primary:  true,
+            on_press: Arc::new(move || editor_save(tree)),
+         });
+      },
+   }
+   buttons.push(crate::modal::ModalButton {
+      label:    "Done".to_owned(),
+      danger:   false,
+      primary:  matches!(editor.kind, EditorKind::QuickCss),
+      on_press: Arc::new(move || editor_done(done_tree)),
+   });
+   crate::modal::PageModalSpec {
+      title:    editor.title.clone(),
+      sections: vec![
+         crate::modal::ModalSection::Tree {
+            page: tree,
+            root,
+            on_event,
+         },
+         crate::modal::ModalSection::Dialog {
+            subtitle: Some(subtitle.to_owned()),
+            size:     DialogSize::Large,
+         },
+         crate::modal::ModalSection::Footer(buttons),
+      ],
+   }
 }
 
 /// The settings dialog on screen.
@@ -720,29 +1203,73 @@ const fn node(key: u32, kind: PageKind) -> PageNode {
    }
 }
 
-/// The import buttons and the last action's result, then a card per theme.
+/// The import buttons and the last action's result, the quick CSS card,
+/// then a card per theme the filter keeps.
 pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
    let supported = mana_theme::is_supported();
-   let root = b.push_div(root, toolbar(b, supported));
+   let installed = gpui_theme::list(&looks::themes_dir());
    let active = looks::active_file();
-   let cards = gpui_theme::list(&looks::themes_dir())
+   let on = installed
+      .iter()
+      .filter(|theme| active.as_deref() == Some(theme.file.as_str()))
+      .count();
+   let root = b.push_div(root, toolbar(b, supported, installed.len(), on));
+   let root = b.push_div(root, quick_css_card(b, supported));
+   let filter = theme_filter();
+   let cards = installed
       .into_iter()
+      .filter(|theme| filter.keeps(active.as_deref() == Some(theme.file.as_str())))
       .map(|theme| card(b, theme, active.as_deref(), supported))
       .collect();
-   b.push_div(
-      root,
-      grid(
-         b,
-         "Themes",
-         cards,
-         "Import a .theme.css file or link, or put one in the themes folder.",
-      ),
-   )
+   b.push_div(root, grid(b, "Themes", cards, filter.empty_text()))
+}
+
+/// Quick CSS's status over the theme showing, its editor button, and its
+/// on/off switch while it holds text.
+fn quick_css_card(b: &Builder, supported: bool) -> RawDiv {
+   let text = mana_theme::quick_css();
+   let on = mana_theme::quick_css_on();
+   let status = if text.trim().is_empty() {
+      "No QuickCSS yet. Edit it to layer your own rules over the theme showing.".to_owned()
+   } else if on {
+      format!(
+         "On. {} characters layered over the theme showing.",
+         text.chars().count()
+      )
+   } else {
+      format!(
+         "Off. {} characters saved but not applied.",
+         text.chars().count()
+      )
+   };
+   let label = card_text(b, "QuickCSS", &status, None);
+   let mut controls = b.h_row(8.0, false);
+   controls = b.push_button(
+      controls,
+      "sunbird-quickcss-edit",
+      "Edit QuickCSS",
+      BtnVariant::Primary,
+      BtnSize::Small,
+      Action::EditQuickCss,
+   );
+   if !text.trim().is_empty() && supported {
+      controls = b.push_div(
+         controls,
+         b.switch_row(
+            "sunbird-quickcss-toggle",
+            "",
+            None,
+            on,
+            Action::ToggleQuickCss,
+         ),
+      );
+   }
+   frame(b, label, controls)
 }
 
 /// What the switches do, the import and folder buttons, and the last
 /// action's result.
-fn toolbar(b: &Builder, supported: bool) -> RawDiv {
+fn toolbar(b: &Builder, supported: bool, count: usize, on: usize) -> RawDiv {
    let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
    let mut row = b.h_row(10.0, true);
    if let Some(about) = b.text_line(
@@ -772,11 +1299,44 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
          BtnVariant::Secondary,
          Action::OpenThemesFolder,
       ),
+      (
+         "sunbird-theme-reload",
+         "Reload",
+         BtnVariant::Secondary,
+         Action::ReloadThemes,
+      ),
    ] {
       actions = b.push_button(actions, id, label, variant, BtnSize::Small, action);
    }
    row = b.push_div(row, actions);
    bar = b.push_div(bar, row);
+
+   let noun = if count == 1 { "theme" } else { "themes" };
+   if let Some(line) = b.text_line(
+      &format!("{count} {noun} installed · {on} on"),
+      b.theme.muted,
+      13.0,
+   ) {
+      bar = b.push_div(bar, line);
+   }
+   let filter = theme_filter();
+   let mut filters = b.h_row(6.0, false);
+   for each in ThemeFilter::ALL {
+      let variant = if each == filter {
+         BtnVariant::Primary
+      } else {
+         BtnVariant::Secondary
+      };
+      filters = b.push_button(
+         filters,
+         &format!("sunbird-theme-filter-{}", each.label()),
+         each.label(),
+         variant,
+         BtnSize::Small,
+         Action::SetThemeFilter(each),
+      );
+   }
+   bar = b.push_div(bar, filters);
 
    let notice = NOTICE
       .lock()
@@ -828,6 +1388,14 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
    {
       controls = b.push_div(controls, gear);
    }
+   controls = b.push_button(
+      controls,
+      &format!("sunbird-theme-code-{}", theme.file),
+      "Code",
+      BtnVariant::Secondary,
+      BtnSize::Small,
+      Action::ThemeCode(theme.file.clone()),
+   );
    controls = b.push_button(
       controls,
       &format!("sunbird-theme-delete-{}", theme.file),

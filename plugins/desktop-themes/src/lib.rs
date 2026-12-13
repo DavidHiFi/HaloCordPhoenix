@@ -95,7 +95,7 @@ fn define_page(files: Vec<Choice>) {
          key:         "theme".to_owned(),
          title:       "Theme".to_owned(),
          description: Some(
-            "A preset, or a .theme.css file from the themes folder (reload plugins after adding \
+            "A preset, or a .theme.css file from the themes folder (or press Reload theme list below after adding \
              one)"
                .to_owned(),
          ),
@@ -110,7 +110,38 @@ fn define_page(files: Vec<Choice>) {
          description: None,
          kind:        Kind::Button(None),
       },
+      Spec {
+         key:         "reloadThemeList".to_owned(),
+         title:       "Reload theme list".to_owned(),
+         description: Some(
+            "Reads the themes folder again, so a file added there shows here without \
+             reloading plugins."
+               .to_owned(),
+         ),
+         kind:        Kind::Button(None),
+      },
    ]);
+}
+
+/// Reads the themes folder again and redraws this page, keeping the picked
+/// theme unless its file is gone.
+fn reload_list() {
+   let files = themes().unwrap_or_default();
+   let choices: Vec<Choice> = files
+      .iter()
+      .map(|theme| {
+         Choice {
+            value: format!("file:{}", theme.file),
+            label: theme.name.clone(),
+         }
+      })
+      .collect();
+   define_page(choices.clone());
+   let theme = chosen();
+   let known = theme == "off"
+      || PRESETS.iter().any(|(name, ..)| *name == theme)
+      || choices.iter().any(|choice| choice.value == theme);
+   apply(if known { &theme } else { "off" });
 }
 
 fn chosen() -> String {
@@ -126,7 +157,7 @@ struct DesktopThemes;
    platform: "desktop",
    grants: [],
    description: "Live .theme.css themes on Desktop Phoenix",
-   version: "0.2.0",
+   version: "0.3.0",
    author: "sh-ayu",
 )]
 impl Plugin for DesktopThemes {
@@ -162,6 +193,8 @@ impl Plugin for DesktopThemes {
    async fn setting_pressed(key: String) {
       if key == "openThemesDir" {
          let _ = open_themes_folder();
+      } else if key == "reloadThemeList" {
+         reload_list();
       }
    }
 }

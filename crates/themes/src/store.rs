@@ -22,19 +22,50 @@ use crate::{
 };
 
 /// Persisted theme configuration in `<sunbird-home>/themes.json`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeConfig {
    #[serde(default, skip_serializing_if = "Option::is_none")]
-   pub active:    Option<String>,
+   pub active:       Option<String>,
    #[serde(default, skip_serializing_if = "String::is_empty")]
-   pub quick_css: String,
+   pub quick_css:    String,
+   /// Whether `quick_css` layers over the active theme. Off keeps the text
+   /// and stops applying it. A file written before this field reads as on,
+   /// so saved quick CSS keeps showing.
+   #[serde(default = "quick_css_on_by_default")]
+   pub quick_css_on: bool,
    /// What was picked for each theme's `@param`s, by file. A theme keeps
    /// its own while another shows.
    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-   pub settings:  BTreeMap<String, Picked>,
+   pub settings:     BTreeMap<String, Picked>,
+}
+
+const fn quick_css_on_by_default() -> bool {
+   true
+}
+
+impl Default for ThemeConfig {
+   fn default() -> Self {
+      Self {
+         active:       None,
+         quick_css:    String::new(),
+         quick_css_on: true,
+         settings:     BTreeMap::new(),
+      }
+   }
 }
 
 impl ThemeConfig {
+   /// The quick CSS to layer over a theme, or nothing while it is switched
+   /// off.
+   #[must_use]
+   pub fn quick_css_layer(&self) -> &str {
+      if self.quick_css_on {
+         &self.quick_css
+      } else {
+         ""
+      }
+   }
+
    /// What was picked for `file`'s `@param`s.
    #[must_use]
    pub fn picked(&self, file: &str) -> Picked {
@@ -184,8 +215,8 @@ pub fn load_active_spec(themes_dir: &Path, config: &ThemeConfig) -> Option<Theme
          let spec = ThemeSpec::parse_file(file, &raw).ok()?;
          Some(spec.with_picked(config.picked(file)))
       });
-   let quick = (!config.quick_css.trim().is_empty())
-      .then(|| ThemeSpec::parse_css(&config.quick_css));
+   let layer = config.quick_css_layer();
+   let quick = (!layer.trim().is_empty()).then(|| ThemeSpec::parse_css(layer));
    let combined = match (base, quick) {
       (Some(base), Some(quick)) => base.merge(&quick),
       (Some(base), None) => base,
@@ -370,9 +401,10 @@ mod tests {
 
       let cfg_path = dir.join("themes.json");
       let mut cfg = ThemeConfig {
-         active:    Some("dracula.theme.css".to_owned()),
-         quick_css: "--accent-color: #bd93f9;".to_owned(),
-         settings:  BTreeMap::new(),
+         active:       Some("dracula.theme.css".to_owned()),
+         quick_css:    "--accent-color: #bd93f9;".to_owned(),
+         quick_css_on: true,
+         settings:     BTreeMap::new(),
       };
       save_config(&cfg_path, &cfg).expect("save");
       let loaded = load_config(&cfg_path);
@@ -408,9 +440,10 @@ mod tests {
       .expect("write css");
       let cfg_path = dir.join("themes.json");
       let cfg = ThemeConfig {
-         active:    Some("ink.theme.css".to_owned()),
-         quick_css: String::new(),
-         settings:  BTreeMap::from([(
+         active:       Some("ink.theme.css".to_owned()),
+         quick_css:    String::new(),
+         quick_css_on: true,
+         settings:     BTreeMap::from([(
             "ink.theme.css".to_owned(),
             Picked::from([("bg".to_owned(), serde_json::json!("#101010"))]),
          )]),
@@ -436,6 +469,48 @@ mod tests {
             .get("background-base-low"),
          Some(&Color::rgb(0x10, 0x10, 0x10))
       );
+      let _ = fs::remove_dir_all(&dir);
+   }
+
+   #[test]
+   fn quick_css_switch_defaults_on_and_off_keeps_the_text() {
+      // A config written before the switch existed keeps layering.
+      let older: ThemeConfig =
+         serde_json::from_str(r#"{ "quick_css": "--accent-color: #bd93f9;" }"#).expect("parses");
+      assert!(older.quick_css_on);
+      assert_eq!(older.quick_css_layer(), "--accent-color: #bd93f9;");
+      assert!(ThemeConfig::default().quick_css_on);
+
+      let dir = temp_dir("quickcss-switch");
+      let themes_dir = dir.join("themes");
+      fs::create_dir_all(&themes_dir).expect("mkdir themes");
+      fs::write(
+         themes_dir.join("base.theme.css"),
+         ":root { --bg-primary: #282a36; }",
+      )
+      .expect("write css");
+      let mut cfg = ThemeConfig {
+         active:       Some("base.theme.css".to_owned()),
+         quick_css:    "--accent-color: #bd93f9;".to_owned(),
+         quick_css_on: false,
+         settings:     BTreeMap::new(),
+      };
+      let spec = load_active_spec(&themes_dir, &cfg).expect("active spec");
+      let palette = spec.resolve(ThemeMode::Dark);
+      // Off leaves the brand color at the base theme's derived value.
+      assert_ne!(
+         palette.tokens.get("background-brand"),
+         Some(&Color::rgb(0xbd, 0x93, 0xf9))
+      );
+      cfg.quick_css_on = true;
+      let spec = load_active_spec(&themes_dir, &cfg).expect("active spec");
+      assert_eq!(
+         spec.resolve(ThemeMode::Dark)
+            .tokens
+            .get("background-brand"),
+         Some(&Color::rgb(0xbd, 0x93, 0xf9))
+      );
+
       let _ = fs::remove_dir_all(&dir);
    }
 

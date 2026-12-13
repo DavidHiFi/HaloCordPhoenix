@@ -74,6 +74,13 @@ pub fn object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>
       Function::new(ctx.clone(), crate::mana_theme::quick_css)?,
    )?;
    themes.set(
+      "setQuickCss",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>, css: String| {
+         crate::mana_theme::set_quick_css(&css)
+            .map_err(|err| Exception::throw_message(&ctx, &err))
+      })?,
+   )?;
+   themes.set(
       "openThemesDir",
       Function::new(ctx.clone(), || {
          let dir = looks::themes_dir();
