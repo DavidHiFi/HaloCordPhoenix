@@ -579,6 +579,11 @@ impl Platform for Recorder {
       self.free(&format!("shortcut {id}"));
    }
 
+   fn remove_global_shortcut_up(&self, id: u64) {
+      record(format!("remove_global_shortcut_up {id:?}"));
+      self.free(&format!("shortcut up {id}"));
+   }
+
    fn show_user_panel(&self, id: u64, panel: Option<&PanelSpec>) {
       record(format!("show_user_panel {id:?} {panel:?}"));
       match panel {
@@ -694,6 +699,21 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn add_global_shortcut_up(
+      &self,
+      id: u64,
+      shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
+      if !self.asked(
+         "add_global_shortcut_up",
+         format!("add_global_shortcut_up {id:?} {shortcut:?}"),
+      ) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      self.keep(format!("shortcut up {id}"));
+      Ok(())
+   }
+
    fn user_panels(&self) -> Result<(), UiRefusal> {
       if !self.asked("user_panels", "user_panels".to_owned()) {
          return Err(UiRefusal::NotOnThisPlatform);
@@ -739,6 +759,20 @@ impl Platform for Recorder {
       }
       self.with(|state| state.opened.push(url.to_owned()));
       Ok(())
+   }
+
+   fn launch_program(&self, program: &str, arg: &str) -> Result<(), UiRefusal> {
+      if !self.asked("launch_program", format!("launch_program {program:?} {arg:?}")) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      Ok(())
+   }
+
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
+      if !self.asked("seconds_since_input", "seconds_since_input".to_owned()) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      Ok(0)
    }
 
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {

@@ -1036,6 +1036,18 @@ pub trait Platform: Sync {
 
    fn remove_global_shortcut(&self, _id: u64) {}
 
+   /// Takes `shortcut`'s release from everywhere for wasm shortcut `id`. A
+   /// release reaches [`crate::wasm_shortcut_released`].
+   fn add_global_shortcut_up(
+      &self,
+      _id: u64,
+      _shortcut: ShortcutSpec,
+   ) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_global_shortcut_up(&self, _id: u64) {}
+
    /// Whether this platform can draw wasm user panels now.
    fn user_panels(&self) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
@@ -1102,6 +1114,18 @@ pub trait Platform: Sync {
    }
 
    fn open_url(&self, _url: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Starts `program` (an absolute `.exe` path) with `arg` as its only
+   /// argument and no console window, returning once it has started.
+   fn launch_program(&self, _program: &str, _arg: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whole seconds since the keyboard or mouse was last used anywhere on
+   /// this machine.
+   fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

@@ -765,6 +765,11 @@ pub fn wasm_button_pressed(id: u64) {
    wasm::imports::pressed(id);
 }
 
+/// Sends a shortcut release to the wasm plugin that took it up as `id`.
+pub fn wasm_shortcut_released(id: u64) {
+   wasm::imports::released(id);
+}
+
 /// Runs wasm action `action` on `message`, or its submenu row `child`.
 pub fn wasm_action_press(action: u64, child: Option<u32>, message: &str) {
    wasm::actions::press(action, child, message);
