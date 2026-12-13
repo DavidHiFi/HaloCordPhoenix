@@ -16,6 +16,7 @@ use crate::{
          Val,
       },
    },
+   layout::ANY_ELEMENT,
    locate::{
       rail,
       scale_fade::ScaleFadeLayout,
@@ -29,10 +30,13 @@ pub const FOLDER: &[u8] = b"folder";
 const MAX_SOURCE: isize = 0x40;
 /// One for a collapsed folder and one while it opens.
 const GRID_SITES: usize = 2;
+/// The grid hands its slot to `into_any_element`, and that to the element
+/// arena.
+const RETURN_DEPTH: usize = 3;
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FolderGrid {
-   /// `fn(out: &mut BlobMask, id: &ElementId, color: &(u32, Hsla), guilds:
+   /// `fn(out: &mut AnyElement, id: &ElementId, color: &(u32, Hsla), guilds:
    /// *const Arc<Guild>, count: usize, badge: &Badge, slide: f32, usize,
    /// usize, [name: &str,] cx) -> out`, with `name` where
    /// [`Self::takes_name`].
@@ -56,6 +60,11 @@ pub struct FolderGrid {
    /// Whether [`Self::grid`] takes [`MEDIA_BADGE`] as a `&str` just before
    /// `cx`, which the folder hands it since 2.0.100825.
    pub takes_name: bool,
+   /// `BlobMask::new(out: &mut BlobMask, id: &ElementId, shape) -> out`,
+   /// which the grid starts its mask from. The grid returns the finished tile
+   /// as an element, so a layer fits only in the mask this returns. `None`
+   /// where the grid builds its mask inline, as 0.1.0.2498 does.
+   pub mask_new:   Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -232,6 +241,12 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
    }
    layout.size = size;
    let folder_id = folder_id(ix, folders, grid)?;
+   let returns = returned(ix, grid, RETURN_DEPTH);
+   if returns != Some(ANY_ELEMENT) {
+      return Err(format!(
+         "{grid:#x} returns {returns:#x?} bytes, not an element of {ANY_ELEMENT:#x}"
+      ));
+   }
    Ok(FolderGrid {
       grid,
       args: crate::locate::stack_arity(ix, &ix.func(grid)?),
@@ -244,7 +259,84 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
          .then(|| id_layout(ix, folder_id))
          .transpose()?,
       takes_name,
+      mask_new: mask_new(ix, grid, mask_size)?,
    })
+}
+
+/// The most bytes `func` writes through its return slot, by itself, with a
+/// copy of constant length, or in a callee it hands the slot to.
+fn returned(ix: &Index<'_>, func: usize, depth: usize) -> Option<usize> {
+   const RDI: Reg = 7;
+   let isa = ix.isa;
+   let (slot, dest) = (isa.slot()?, isa.arg(0)?);
+   let steps = ix.func(func).ok()?.flat_steps();
+   let mut into_slot = vec![false; steps.len()];
+   let mut callees = Vec::new();
+   let mut index = 0;
+   flow::follow(isa, &steps, slot, |step, holds| {
+      into_slot[index] = holds(if crate::locate::rep_movsb(ix, step) {
+         RDI
+      } else {
+         dest
+      });
+      if let Op::Call(callee) | Op::Jump(callee) = step.op
+         && holds(slot)
+         && ix.function(callee).is_some_and(|at| at.start == callee && callee != func)
+      {
+         callees.push(callee);
+      }
+      index += 1;
+   });
+   let mut regs = Vec::with_capacity(steps.len());
+   flow::walk(isa, &steps, |_, _, at| regs.push(*at));
+   let copied = crate::locate::copies(ix, &steps, &regs)
+      .into_iter()
+      .filter(|copy| into_slot[copy.step])
+      .map(|copy| copy.len)
+      .max();
+   let passed = depth.checked_sub(1).and_then(|depth| {
+      callees
+         .into_iter()
+         .filter_map(|callee| returned(ix, callee, depth))
+         .max()
+   });
+   reach(isa, &steps, slot, true).max(copied).max(passed)
+}
+
+/// The function `grid` calls to fill a `BlobMask` in its frame, if it calls
+/// one: the callee that stores field by field up to the mask's last word.
+fn mask_new(ix: &Index<'_>, grid: usize, mask_size: usize) -> Found<Option<usize>> {
+   /// The mask ends in flags, which macOS x86 clears with an `and` that is no
+   /// store to the walk.
+   const FLAGS: usize = 8;
+   let isa = ix.isa;
+   let out = isa.slot().ok_or("no return slot register")?;
+   let mut calls = Vec::new();
+   flow::walk(isa, &ix.func(grid)?.flat_steps(), |_, step, regs| {
+      if let Op::Call(callee) = step.op
+         && matches!(regs[usize::from(out)], Val::Stack(_))
+      {
+         calls.push(callee);
+      }
+   });
+   calls.sort_unstable();
+   calls.dedup();
+   calls.retain(|&callee| {
+      ix.func(callee)
+         .ok()
+         .and_then(|func| reach(isa, &func.flat_steps(), out, true))
+         .is_some_and(|end| (mask_size.saturating_sub(FLAGS)..=mask_size).contains(&end))
+   });
+   if calls.is_empty() {
+      return Ok(None);
+   }
+   let new = one(&format!("the mask {grid:#x} starts from"), &calls)?;
+   // A detour forwards only what fits in registers.
+   if let Some(args) = crate::locate::stack_arity(ix, &ix.func(new)?) {
+      return Err(format!("the mask constructor {new:#x} reads {args} arguments"));
+   }
+   crate::locate::entry_hookable(ix, new)?;
+   Ok(Some(new))
 }
 
 /// The one call in `grid` taking a frame slot that holds a layer.
