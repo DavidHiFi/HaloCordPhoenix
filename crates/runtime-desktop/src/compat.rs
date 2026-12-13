@@ -102,7 +102,7 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
          voice_self::participants(&channel)
       },
       "leave_voice" | "start_stream" | "stop_stream" | "start_camera" | "stop_camera" => {
-         let _pressing = pressing(deadline).map_err(|err| failed(err))?;
+         let _pressing = pressing(deadline).map_err(&failed)?;
          let acting = in_call_switch(user, name, deadline).map_err(|err| failed(&err))?;
          voice_self::state_of(Some(acting)).reply()
       },
@@ -116,7 +116,7 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
          serde_json::Value::Null
       },
       "toggle_self_mute" | "toggle_self_deaf" | "set_self_mute_deaf" => {
-         let _pressing = pressing(deadline).map_err(|err| failed(err))?;
+         let _pressing = pressing(deadline).map_err(&failed)?;
          let acting = match name {
             "toggle_self_mute" => press(user, "Toggle Mute", deadline).map(|(who, _)| who),
             "toggle_self_deaf" => press(user, "Toggle Deafen", deadline).map(|(who, _)| who),
@@ -171,7 +171,7 @@ fn pressing(deadline: Instant) -> Result<std::sync::MutexGuard<'static, ()>, &'s
 
 /// The account in front right now.
 fn front() -> Option<u64> {
-   match phoenix_runtime::platform().map(|platform| platform.front_account()) {
+   match phoenix_runtime::platform().map(phoenix_runtime::Platform::front_account) {
       Some(phoenix_runtime::account::FrontAccount::User(id)) => Some(id),
       _ => None,
    }

@@ -233,7 +233,7 @@ mod tests {
       let of = |user: &'static str| {
          move |arc: usize| {
             let account = if arc == 2 { "b" } else { "a" };
-            if account == user { vec![vec![arc as u8]] } else { Vec::new() }
+            if account == user { vec![vec![u8::try_from(arc).unwrap()]] } else { Vec::new() }
          }
       };
       let held = |live: &'static [usize]| move |arc: usize| live.contains(&arc);

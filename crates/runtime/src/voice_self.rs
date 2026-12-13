@@ -25,6 +25,7 @@ use std::{
 
 use serde::Deserialize;
 
+#[expect(clippy::struct_excessive_bools, reason = "the flags of Discord's voice state")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnVoice {
    pub channel_id: Option<String>,
@@ -61,10 +62,11 @@ impl OwnVoice {
 /// Beyond this many users, those outside any call are dropped first.
 const KEPT_USERS: usize = 5000;
 
-/// By user id. Each change bumps the generation and wakes [`wait_change`].
+/// By user id, with a count of changes. Each change wakes [`wait_user_change`].
 static STATES: Mutex<(u64, BTreeMap<u64, OwnVoice>)> = Mutex::new((0, BTreeMap::new()));
 static CHANGED: Condvar = Condvar::new();
 
+#[expect(clippy::struct_excessive_bools, reason = "the flags of Discord's voice state")]
 #[derive(Deserialize)]
 struct Dispatch {
    user_id:     String,
@@ -115,8 +117,10 @@ fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
    }
 }
 
-/// A voice state inside a server's `voice_states`, whose server is the
-/// server's own id.
+/// A voice state inside a server's `voice_states`.
+///
+/// Its server is the server's own id.
+#[expect(clippy::struct_excessive_bools, reason = "the flags of Discord's voice state")]
 #[derive(Deserialize)]
 struct Seated {
    user_id:     String,
@@ -197,11 +201,16 @@ pub fn guild(json: &str) {
 /// `speaking` (never known here: always false).
 #[must_use]
 pub fn participants(channel: &str) -> serde_json::Value {
-   let states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
-   states
+   let seated = STATES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
       .1
       .iter()
       .filter(|(_, state)| state.channel_id.as_deref() == Some(channel))
+      .map(|(user, state)| (*user, state.clone()))
+      .collect::<Vec<_>>();
+   seated
+      .iter()
       .map(|(user, state)| {
          serde_json::json!({
             "user_id": user.to_string(),
@@ -246,10 +255,11 @@ pub fn wants(frame_json: &str) -> bool {
       .any(|needle| frame_json.contains(needle))
 }
 
-/// Takes a frame the client sent as `frame_json`, exactly as it went out
-/// after the send hooks, for `me`, the account in front when the client
-/// handed it over (before any hook ran): its own Voice State Update (op 4),
-/// and Go Live's start (op 18) and end (op 19).
+/// Takes a frame the client sent as `frame_json`, exactly as it went out.
+///
+/// `me` is the account in front when the client handed the frame over,
+/// before any send hook ran. Taken: its own Voice State Update (op 4), and
+/// Go Live's start (op 18) and end (op 19).
 pub fn sent(frame_json: &str, me: u64) {
    if !wants(frame_json) {
       return;
@@ -325,22 +335,6 @@ pub fn wait_user_change(user: u64, before: &OwnVoice, deadline: std::time::Insta
    }
 }
 
-/// The generation [`wait_change`] waits past.
-#[must_use]
-pub fn generation() -> u64 {
-   STATES.lock().unwrap_or_else(PoisonError::into_inner).0
-}
-
-/// Waits up to `wait` for a change after generation `seen`; whether one came.
-#[must_use]
-pub fn wait_change(seen: u64, wait: Duration) -> bool {
-   let states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
-   let (states, _) = CHANGED
-      .wait_timeout_while(states, wait, |states| states.0 == seen)
-      .unwrap_or_else(PoisonError::into_inner);
-   states.0 != seen
-}
-
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -385,15 +379,14 @@ mod tests {
 
    #[test]
    fn waits_end_on_a_change() {
-      let mut seen = generation();
       let me = 900_000_000_000_000_201;
+      let before = state_of(Some(me));
       std::thread::spawn(move || {
          std::thread::sleep(Duration::from_millis(20));
          dispatch(r#"{"user_id":"900000000000000201","channel_id":"7","guild_id":null,"self_deaf":true}"#);
       });
-      while !state_of(Some(me)).self_deaf {
-         assert!(wait_change(seen, Duration::from_secs(5)), "no change in 5 s");
-         seen = generation();
-      }
+      let deadline = std::time::Instant::now() + Duration::from_secs(5);
+      let now = wait_user_change(me, &before, deadline).expect("a change within 5 s");
+      assert!(now.self_deaf);
    }
 }

@@ -211,7 +211,6 @@ impl FromStr for Explained {
    }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm per command")]
 fn main() -> misstep::Result<()> {
    misstep::install_panic_hook();
 
