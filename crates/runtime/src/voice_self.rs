@@ -115,6 +115,106 @@ fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
    }
 }
 
+/// A voice state inside a server's `voice_states`, whose server is the
+/// server's own id.
+#[derive(Deserialize)]
+struct Seated {
+   user_id:     String,
+   channel_id:  Option<String>,
+   #[serde(default)]
+   self_mute:   bool,
+   #[serde(default)]
+   self_deaf:   bool,
+   #[serde(default)]
+   self_video:  bool,
+   #[serde(default)]
+   self_stream: bool,
+   #[serde(default)]
+   mute:        bool,
+   #[serde(default)]
+   deaf:        bool,
+   #[serde(default)]
+   suppress:    bool,
+}
+
+#[derive(Deserialize)]
+struct Guild {
+   id:           String,
+   #[serde(default)]
+   voice_states: Vec<Seated>,
+}
+
+#[derive(Deserialize)]
+struct Guilds {
+   #[serde(default)]
+   guilds: Vec<Guild>,
+}
+
+fn seat(guild: &str, seated: Seated) {
+   let Ok(user) = seated.user_id.parse::<u64>() else {
+      return;
+   };
+   change(user, |state| {
+      let in_call = seated.channel_id.is_some();
+      state.channel_id = seated.channel_id;
+      state.guild_id = in_call.then(|| guild.to_owned());
+      state.self_mute = seated.self_mute;
+      state.self_deaf = seated.self_deaf;
+      state.self_video = seated.self_video;
+      state.streaming = in_call && seated.self_stream;
+      state.mute = seated.mute;
+      state.deaf = seated.deaf;
+      state.suppress = seated.suppress;
+   });
+}
+
+/// Takes everyone already in a server's call from `READY_SUPPLEMENTAL`'s
+/// `guilds[].voice_states`.
+pub fn guilds(json: &str) {
+   if let Ok(Guilds { guilds }) = serde_json::from_str::<Guilds>(json) {
+      for guild in guilds {
+         for seated in guild.voice_states {
+            seat(&guild.id, seated);
+         }
+      }
+   }
+}
+
+/// Takes everyone in a server's calls from its `GUILD_CREATE`.
+pub fn guild(json: &str) {
+   if !json.contains("\"voice_states\":[{") {
+      return;
+   }
+   if let Ok(guild) = serde_json::from_str::<Guild>(json) {
+      for seated in guild.voice_states {
+         seat(&guild.id, seated);
+      }
+   }
+}
+
+/// Everyone in voice channel `channel`, as libdiscord's `voice_participants`
+/// listed them: `user_id`, `muted`, `deafened`, `video`, `streaming`,
+/// `speaking` (never known here: always false).
+#[must_use]
+pub fn participants(channel: &str) -> serde_json::Value {
+   let states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
+   states
+      .1
+      .iter()
+      .filter(|(_, state)| state.channel_id.as_deref() == Some(channel))
+      .map(|(user, state)| {
+         serde_json::json!({
+            "user_id": user.to_string(),
+            "muted": state.self_mute || state.mute,
+            "deafened": state.self_deaf || state.deaf,
+            "video": state.self_video,
+            "streaming": state.streaming,
+            "speaking": false,
+         })
+      })
+      .collect()
+}
+
 /// Takes a `VOICE_STATE_UPDATE` dispatch's `json`, for the user it names.
 pub fn dispatch(json: &str) {
    let Ok(update) = serde_json::from_str::<Dispatch>(json) else {
@@ -267,6 +367,20 @@ mod tests {
       assert_eq!(state.guild_id, None);
       assert!(!state.streaming);
       assert_eq!(state.reply()["connected"], false);
+   }
+
+   #[test]
+   fn ready_supplemental_seats_everyone_in_a_call() {
+      guilds(
+         r#"{"guilds":[{"id":"60","voice_states":[{"user_id":"900000000000000301","channel_id":"61","self_deaf":true},{"user_id":"900000000000000302","channel_id":"61","self_stream":true}]}]}"#,
+      );
+      let listed = participants("61");
+      let listed = listed.as_array().unwrap();
+      assert_eq!(listed.len(), 2);
+      assert_eq!(listed[0]["user_id"], "900000000000000301");
+      assert_eq!(listed[0]["deafened"], true);
+      assert_eq!(listed[1]["streaming"], true);
+      assert_eq!(state_of(Some(900_000_000_000_000_301)).guild_id.as_deref(), Some("60"));
    }
 
    #[test]

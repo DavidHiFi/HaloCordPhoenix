@@ -46,11 +46,24 @@ static PRESSING: Mutex<()> = Mutex::new(());
 const ANSWERED: &[&str] = &[
    "hello",
    "voice_state",
+   "voice_participants",
    "toggle_self_mute",
    "toggle_self_deaf",
    "set_self_mute_deaf",
+   "leave_voice",
+   "start_stream",
+   "stop_stream",
+   "start_camera",
+   "stop_camera",
+   "select_channel",
+   "jump_to_message",
+   "select_home",
+   "set_main_window_visible",
    "set_app_visible",
 ];
+
+/// How long Discord's single-instance hand-off may take.
+const HANDED_OFF: Duration = Duration::from_secs(5);
 
 /// Runs `name` with `request` (`{"type": name, ...args}`) as the account in
 /// front, or as the signed-in `account` when given, and never as another.
@@ -84,6 +97,24 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
          })
       },
       "voice_state" => voice_self::state_of(user).reply(),
+      "voice_participants" => {
+         let channel = snowflake(&args, "channel_id").ok_or_else(|| failed("needs channel_id"))?;
+         voice_self::participants(&channel)
+      },
+      "leave_voice" | "start_stream" | "stop_stream" | "start_camera" | "stop_camera" => {
+         let _pressing = pressing(deadline).map_err(|err| failed(err))?;
+         let acting = in_call_switch(user, name, deadline).map_err(|err| failed(&err))?;
+         voice_self::state_of(Some(acting)).reply()
+      },
+      "select_channel" | "jump_to_message" | "select_home" | "set_main_window_visible" => {
+         if user.is_some_and(|user| Some(user) != front()) {
+            return Err(failed("only the account in front can move its window"));
+         }
+         let link = link(name, &args).map_err(|err| failed(&err))?;
+         let wait = phoenix_runtime::discord::command_wait().map_or(HANDED_OFF, |wait| wait.min(HANDED_OFF));
+         hand_off(link.as_deref(), Instant::now() + wait).map_err(|err| failed(&err))?;
+         serde_json::Value::Null
+      },
       "toggle_self_mute" | "toggle_self_deaf" | "set_self_mute_deaf" => {
          let _pressing = pressing(deadline).map_err(|err| failed(err))?;
          let acting = match name {
@@ -180,6 +211,82 @@ fn set_mute_deaf(user: Option<u64>, args: &serde_json::Value, deadline: Instant)
    Ok(acting)
 }
 
+/// `name`'s keybind, pressed only when the account's state differs from what
+/// `name` asks: leaving only in a call, Go Live and the camera only in one and
+/// only to change them.
+fn in_call_switch(user: Option<u64>, name: &str, deadline: Instant) -> Result<u64, String> {
+   let acting = user.or_else(front).ok_or("no account in front")?;
+   let state = voice_self::state_of(Some(acting));
+   if state.channel_id.is_none() {
+      return Err("not in a call".to_owned());
+   }
+   let label = match name {
+      "leave_voice" => "Disconnect From Voice",
+      "start_stream" | "stop_stream" if state.streaming == (name == "start_stream") => return Ok(acting),
+      "start_stream" | "stop_stream" => "Toggle Screen Share",
+      "start_camera" | "stop_camera" if state.self_video == (name == "start_camera") => return Ok(acting),
+      _ => "Toggle Camera",
+   };
+   press(Some(acting), label, deadline).map(|(who, _)| who)
+}
+
+/// The id at `key` in `args`, a string or a number of digits only.
+fn snowflake(args: &serde_json::Value, key: &str) -> Option<String> {
+   let id = match args.get(key)? {
+      serde_json::Value::String(id) => id.clone(),
+      serde_json::Value::Number(id) => id.to_string(),
+      _ => return None,
+   };
+   (!id.is_empty() && id.len() <= 20 && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+}
+
+/// The Discord link `name` opens: a channel (`guild_id` or a DM's `@me`), a
+/// message in one, or Home; `None` only brings the window up.
+fn link(name: &str, args: &serde_json::Value) -> Result<Option<String>, String> {
+   let guild = || snowflake(args, "guild_id").unwrap_or_else(|| "@me".to_owned());
+   let channel = || snowflake(args, "channel_id").ok_or("needs channel_id");
+   Ok(match name {
+      "select_channel" => Some(format!("discord://-/channels/{}/{}", guild(), channel()?)),
+      "jump_to_message" => {
+         let message = snowflake(args, "message_id").ok_or("needs message_id")?;
+         Some(format!("discord://-/channels/{}/{}/{message}", guild(), channel()?))
+      },
+      "select_home" => Some("discord://-/channels/@me".to_owned()),
+      _ if args.get("visible").and_then(serde_json::Value::as_bool) == Some(false) => {
+         return Err("only showing the window is supported".to_owned());
+      },
+      _ => None,
+   })
+}
+
+/// Hands `link` (or nothing, which only brings the window up) to the
+/// running Discord through its own single-instance hand-off: Discord's own
+/// executable, started without Sunbird, passes it on and exits. Killed if it
+/// hasn't by `deadline`.
+fn hand_off(link: Option<&str>, deadline: Instant) -> Result<(), String> {
+   let exe = std::env::current_exe().map_err(|err| format!("no executable: {err}"))?;
+   let mut command = Command::new(exe);
+   command
+      .args(link)
+      .env_remove("LD_PRELOAD")
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null());
+   let mut child = command.spawn().map_err(|err| format!("hand-off: {err}"))?;
+   loop {
+      match child.try_wait() {
+         Ok(Some(status)) if status.success() => return Ok(()),
+         Ok(Some(status)) => return Err(format!("hand-off: Discord's executable ended with {status}")),
+         Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+         Ok(None) | Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("hand-off: Discord's executable didn't hand the link over in time".to_owned());
+         },
+      }
+   }
+}
+
 /// Presses the keybind Discord registered with the portal as `label`, and
 /// waits until `deadline` for the acting account's own voice state to change.
 /// Keybinds act on the window's account: the account in front is read right
@@ -225,7 +332,12 @@ fn shortcut_id<'a>(listed: &'a str, label: &str) -> Option<&'a str> {
    listed.lines().find_map(|line| {
       let (name, description) = line.split_once(" -> ")?;
       let id = name.strip_prefix(APP)?.strip_prefix(':')?;
-      (description.trim().eq_ignore_ascii_case(label) && !id.is_empty()).then_some(id)
+      // "Disconnect From Voice" may carry a word more ("... Channel").
+      let description = description.trim().to_ascii_lowercase();
+      let label = label.to_ascii_lowercase();
+      let named = description == label
+         || (label == "disconnect from voice" && description.starts_with(&label));
+      (named && !id.is_empty()).then_some(id)
    })
 }
 
@@ -280,5 +392,27 @@ mod tests {
       assert_eq!(shortcut_id(listed, "toggle mute"), Some("CTRL+SHIFT+ALT+M"));
       assert_eq!(shortcut_id(listed, "Toggle Deafen"), None);
       assert_eq!(shortcut_id(listed, "Open Soundboard (Hold)"), Some("CTRL+grave"));
+      let leave = "com.discord.libdiscord:CTRL+F8 -> Disconnect From Voice Channel\n";
+      assert_eq!(shortcut_id(leave, "Disconnect From Voice"), Some("CTRL+F8"));
+   }
+
+   #[test]
+   fn links_take_only_ids() {
+      let args = serde_json::json!({"channel_id": "123", "guild_id": 456});
+      assert_eq!(
+         link("select_channel", &args).unwrap().as_deref(),
+         Some("discord://-/channels/456/123")
+      );
+      let dm = serde_json::json!({"channel_id": "123"});
+      assert_eq!(link("select_channel", &dm).unwrap().as_deref(), Some("discord://-/channels/@me/123"));
+      let bad = serde_json::json!({"channel_id": "1/../2"});
+      assert!(link("select_channel", &bad).is_err());
+      let message = serde_json::json!({"channel_id": "1", "guild_id": "2", "message_id": "3"});
+      assert_eq!(
+         link("jump_to_message", &message).unwrap().as_deref(),
+         Some("discord://-/channels/2/1/3")
+      );
+      assert_eq!(link("set_main_window_visible", &serde_json::json!({"visible": true})).unwrap(), None);
+      assert!(link("set_main_window_visible", &serde_json::json!({"visible": false})).is_err());
    }
 }

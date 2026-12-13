@@ -247,6 +247,7 @@ extern "C" fn supplemental_parse(out: *mut u8, ptr: *const u8, len: usize) -> *m
       let text = unsafe { std::slice::from_raw_parts(ptr, len) };
       if let Ok(json) = std::str::from_utf8(text) {
          phoenix_runtime::presence::ready_supplemental(json);
+         phoenix_runtime::voice_self::guilds(json);
          if let Some(event) = gateway::event("READY_SUPPLEMENTAL") {
             gateway::observe(event, json);
          }
