@@ -209,6 +209,42 @@ fn locate_perks(ix: &Index<'_>) -> Found<(usize, u8, u8)> {
    }
 }
 
+/// Discord's voice ops that choose what a stream shares, by their entries in
+/// the op table. The client command that starts a stream takes no source,
+/// so a plugin sharing a chosen screen has to set one of these ops first:
+///
+/// - `SetVideoSource {id, kind}`
+/// - `PrepareStreamSource {source_id, kind, capture, quality}`
+///
+/// Only the table entries are located here. Dispatching an op (the op
+/// runner's call and the op value's layout) is the remaining piece, so this
+/// is deliberately not registered in the checks table until a runtime hook
+/// uses it: a check nobody runs would claim more than is proven.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct VideoSourceOp {
+   /// The `SetVideoSource id kind` op table entry.
+   pub set_video_source:       usize,
+   /// The `PrepareStreamSource source_id kind capture quality` entry.
+   pub prepare_stream_source: usize,
+}
+
+pub fn video_source_op(ix: &Index<'_>) -> Found<VideoSourceOp> {
+   let set_video_source = crate::one(
+      "set video source op",
+      &ix.image.find_data(b"SetVideoSource id kind"),
+   )?;
+   let prepare_stream_source = crate::one(
+      "prepare stream source op",
+      &ix
+         .image
+         .find_data(b"PrepareStreamSource source_id kind capture quality"),
+   )?;
+   Ok(VideoSourceOp {
+      set_video_source,
+      prepare_stream_source,
+   })
+}
+
 /// The two byte offsets `func` reads off its first argument in its opening
 /// instructions.
 fn perk_offsets(ix: &Index<'_>, func: Func<'_>) -> Option<(u8, u8)> {

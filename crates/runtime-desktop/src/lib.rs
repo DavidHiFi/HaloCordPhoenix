@@ -118,6 +118,7 @@ mod streamer_mode;
 mod sticker;
 mod stream;
 mod super_reactions;
+mod video_source;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
