@@ -260,6 +260,8 @@ pub static APP_VISIBLE: Locator<phoenix_sigs::locate::video_policy::AppVisible> 
    });
 pub static BUILD_EXPIRY: Locator<BuildExpiry> =
    Locator::new("build_expiry::state", |ix| build_expiry::state(ix));
+pub static BUILD_EXPIRY_TWIN: Locator<Option<BuildExpiry>> =
+   Locator::new("build_expiry::twin", |ix| build_expiry::twin(ix));
 pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::gpui(ix));
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub static COMPOSER_INPUT: Locator<gpui::composer_input::ComposerInput> =
@@ -439,6 +441,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &WAYLAND_FRAME,
       &SUBMENU,
       &BUILD_EXPIRY,
+      &BUILD_EXPIRY_TWIN,
       &MANA_THEME,
       &COMMANDS,
       &BUILTIN_TABLE,
