@@ -2212,6 +2212,7 @@ fn add_server_list_button<'js>(
                   id,
                   label,
                   icon: None,
+                  name: plugin.to_owned(),
                });
             }
             Ok(())
@@ -2231,6 +2232,7 @@ fn add_server_list_button<'js>(
       id,
       label,
       icon: None,
+      name: plugin.to_owned(),
    });
    Ok(remove)
 }

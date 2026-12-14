@@ -59,6 +59,9 @@ pub struct Button {
    pub id:    u64,
    pub label: String,
    pub icon:  Option<&'static str>,
+   /// The owning plugin's name, so the row draws in one stable order
+   /// instead of the order the plugins happened to start in.
+   pub name:  String,
 }
 
 /// What a button's pill holds. A blank label never becomes a text element,
@@ -264,7 +267,8 @@ extern "C" fn item(
 /// Everything is built before Home moves, so nothing that can fail runs
 /// while `sret` is empty.
 fn decorate(sret: *mut RawAnyElement) {
-   let buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
+   let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
+   buttons.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
    let pills = buttons.iter().filter_map(pill).collect::<Vec<_>>();
    drop(buttons);
    if pills.is_empty() {
