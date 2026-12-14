@@ -199,6 +199,9 @@ pub(super) fn open_folder() {
 /// filter.
 fn toolbar_actions(b: &Builder) -> RawDiv {
    let mut actions = b.h_row(6.0, false);
+   // Five buttons can still be wider than a narrow page.
+   const FLEX_WRAP: u8 = 1;
+   b.style_div(&mut actions, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
    actions = b.push_button(
       actions,
       "sunbird-toolbar-install-url",

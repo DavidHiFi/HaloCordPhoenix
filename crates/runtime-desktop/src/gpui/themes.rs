@@ -1272,6 +1272,9 @@ fn quick_css_card(b: &Builder, supported: bool) -> RawDiv {
 fn toolbar(b: &Builder, supported: bool, count: usize, on: usize) -> RawDiv {
    let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
    let mut row = b.h_row(10.0, true);
+   // The buttons fold under the text instead of running off the card.
+   const FLEX_WRAP: u8 = 1;
+   b.style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
    if let Some(about) = b.text_line(
       "One theme shows at a time. Turning it off brings back Discord's colors.",
       b.theme.muted,
