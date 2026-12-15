@@ -477,6 +477,7 @@ fn account_card(top: f32) -> Option<RawDiv> {
 ///
 /// The name button still spans to Mute under them, so they sit on the
 /// account area's color, with room ahead, and its hover box ends short of them.
+/// A press there is swallowed, so it never opens the profile under it.
 fn account_overlay() -> Option<RawDiv> {
    let row = crate::composer::buttons::account_row()?;
    let mut over = h_row(0.0, false)?;
@@ -491,6 +492,7 @@ fn account_overlay() -> Option<RawDiv> {
       let palette = mana_theme::sunbird_palette();
       s.solid_background(mana_theme::color_to_hsla(palette.bg_surface, None));
    });
+   modal::listen_mouse_down(&mut over, ptr::dangling_mut::<u8>(), &SWALLOW_VTBL);
    Some(push_div(over, row))
 }
 
@@ -644,6 +646,36 @@ static MOUSE_VTBL: RcFnVtbl = RcFnVtbl {
 };
 
 const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+
+/// A press on the account buttons' patch over the name button. GPUI bubbles
+/// front to back, so a button in the patch sees the press first.
+static SWALLOW_VTBL: RcFnVtbl = RcFnVtbl {
+   drop_in_place: noop_drop as *const c_void,
+   size:          0,
+   align:         1,
+   call_once:     swallow_press as *const c_void,
+   call_mut:      swallow_press as *const c_void,
+   call:          swallow_press as *const c_void,
+   extra:         ptr::null(),
+};
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+/// Ends a press on the patch, so the name button under it never sees it.
+unsafe fn swallow_press(
+   _data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   app: *mut u8,
+) {
+   let _ = panic::catch_unwind(|| {
+      if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
+         // SAFETY: GPUI passes mouse listeners the live `&mut App`.
+         unsafe { modal::stop_propagation(app) };
+      }
+   });
+}
 
 /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
 unsafe fn mouse_press(
