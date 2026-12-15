@@ -1216,7 +1216,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
    let root = b.push_div(root, toolbar(b, supported, installed.len(), on));
    let root = b.push_div(root, quick_css_card(b, supported));
    let filter = theme_filter();
-   let cards = installed
+   let cards: Vec<super::RawDiv> = installed
       .into_iter()
       .filter(|theme| filter.keeps(active.as_deref() == Some(theme.file.as_str())))
       .map(|theme| card(b, theme, active.as_deref(), supported))

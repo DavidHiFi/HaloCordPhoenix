@@ -312,7 +312,11 @@ fn pill(button: &Button) -> Option<RawDiv> {
    let gap = if parts.icon && parts.text.is_some() { 4.0 } else { 0.0 };
    let mut pill = h_row(gap, false)?;
    style_div(&mut pill, |s| {
-      s.length(s.at.size[0], gpui_px(BUTTON_PX));
+      // Icon buttons are a server icon wide; a text-only pill sizes to its
+      // words instead of squeezing them into the same box.
+      if parts.icon {
+         s.length(s.at.size[0], gpui_px(BUTTON_PX));
+      }
       s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(4.0));
       s.lengths(&s.at.corner_radii, gpui_px(8.0));
       s.set(s.at.justify_content, JUSTIFY_CENTER);
@@ -332,8 +336,11 @@ fn pill(button: &Button) -> Option<RawDiv> {
       return None;
    }
    if let Some(text) = parts.text {
-      let mut label = raw_div()?;
+      let mut label = h_row(0.0, false)?;
       style_div(&mut label, |s| {
+         s.length(s.at.size[1], gpui_px(ICON_PX));
+         s.set(s.at.align_items, ALIGN_CENTER);
+         s.set(s.at.justify_content, JUSTIFY_CENTER);
          s.length(s.at.font_size, gpui_px(FONT_PX));
          s.length(s.at.line_height, gpui_px(FONT_PX + 3.0));
          s.hsla(s.at.text_color, color);

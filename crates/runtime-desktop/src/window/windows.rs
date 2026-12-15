@@ -1063,7 +1063,8 @@ fn extend(hwnd: isize, whole: bool) -> bool {
       bottom: side,
    };
    // SAFETY: margins whose lifetime spans the call.
-   unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) } == 0
+   let landed = unsafe { DwmExtendFrameIntoClientArea(hwnd, &raw const margins) };
+   landed == 0
 }
 
 /// The house glass sheet on `hwnd`, or the solid fallback when `live` is

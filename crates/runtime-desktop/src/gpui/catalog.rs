@@ -101,7 +101,7 @@ pub(super) fn render_tab(
    // catalog, so the official card of a plugin installed from a repository
    // still offers the official one.
    let sources = repos::sources();
-   let cards = items
+   let cards: Vec<super::RawDiv> = items
       .filter(|item| {
          ui.catalog_filter
             .is_none_or(|group| CatalogGroup::of(item) == group)
