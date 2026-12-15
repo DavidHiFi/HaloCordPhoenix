@@ -2149,7 +2149,16 @@ impl From<crate::store::Cell> for stores::Cell {
    }
 }
 
-impl stores::Host for Guest {}
+impl stores::Host for Guest {
+   fn drawn_message(&mut self, id: u64) -> Option<stores::Drawn> {
+      crate::wasm::halo::drawn(self, id).map(|drawn| stores::Drawn {
+         channel: drawn.channel,
+         guild:   drawn.guild,
+         author:  drawn.author,
+         content: drawn.content,
+      })
+   }
+}
 
 impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
    async fn sql(
