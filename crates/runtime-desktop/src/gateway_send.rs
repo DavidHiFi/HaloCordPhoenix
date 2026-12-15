@@ -9,6 +9,10 @@ use std::{
       self,
       AssertUnwindSafe,
    },
+   path::{
+      Path,
+      PathBuf,
+   },
    ptr,
    slice,
    str,
@@ -111,7 +115,10 @@ struct Dispatch<'a, T> {
    d:  &'a T,
 }
 
-pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
+/// Hooks the gateway's sends; `home` is phoenix's home, beside Phoenix's
+/// `accounts.json`, read from the first frame on.
+pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>, home: &Path) {
+   know_home(home);
    let found = match crate::located::get("gateway::send", || gateway::send(ix)) {
       Ok(found) => found,
       Err(err) => {
@@ -387,10 +394,10 @@ unsafe fn write_host_text(out: *mut RawWsMessage, text: &[u8]) -> bool {
 
 /// The account each gateway socket speaks for, by the socket's address, told
 /// by the credential its Identify or Resume carried. Desktop keeps a socket
-/// per signed-in account.
+/// per signed-in account: an account's newer handshake retires its older
+/// socket, and nothing else does, so each binding lasts as long as its
+/// socket.
 static SOCKET_ACCOUNTS: Mutex<VecDeque<(usize, u64)>> = Mutex::new(VecDeque::new());
-/// Sockets remembered, the oldest forgotten first.
-const KEPT_SOCKETS: usize = 16;
 
 /// The account the socket at `at` speaks for, for a frame that may carry a
 /// presence or the account's own voice state, Go Live or Stream Watch (`None`
@@ -431,15 +438,26 @@ fn socket_account_in(
    };
    let account = named(&credential);
    drop(credential);
+   // A new session carries none of the account's watches; a Resume of the
+   // same one keeps them.
+   phoenix_runtime::voice_self::handshake(account, text);
    let mut sockets = sockets.lock().unwrap_or_else(PoisonError::into_inner);
    sockets.retain(|(socket, _)| *socket != at);
    let account = account?;
-   if sockets.len() >= KEPT_SOCKETS {
-      sockets.pop_front();
-   }
+   sockets.retain(|(_, held)| *held != account);
    sockets.push_back((at, account));
    drop(sockets);
    Some(account)
+}
+
+/// Phoenix's data folder, holding `accounts.json`, known from the send hook's
+/// install: Discord may identify before the runtime starts on its own thread.
+static FILES_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Takes phoenix's `home`, whose parent is Phoenix's data folder (as
+/// [`phoenix_runtime::State::files_dir`] reads it).
+fn know_home(home: &Path) {
+   let _ = FILES_DIR.set(home.parent().map_or_else(|| home.to_path_buf(), Path::to_path_buf));
 }
 
 /// The accounts Phoenix lists as signed in (`accounts.json`).
@@ -448,10 +466,14 @@ pub fn signed_in_accounts() -> Vec<u64> {
    struct Account {
       id: String,
    }
-   let Some(state) = phoenix_runtime::state() else {
+   let Some(files) = FILES_DIR
+      .get()
+      .cloned()
+      .or_else(|| phoenix_runtime::state().map(phoenix_runtime::State::files_dir))
+   else {
       return Vec::new();
    };
-   std::fs::read(state.files_dir().join("accounts.json"))
+   std::fs::read(files.join("accounts.json"))
       .ok()
       .and_then(|bytes| serde_json::from_slice::<Vec<Account>>(&bytes).ok())
       .unwrap_or_default()
@@ -644,6 +666,77 @@ mod tests {
       assert_eq!(socket_account_in(&sockets, a, watch, named), None);
    }
 
+   #[test]
+   fn a_new_session_carries_no_watches() {
+      use phoenix_runtime::voice_self;
+      let sockets = Mutex::new(VecDeque::new());
+      let me = 900_000_000_000_001_101;
+      let named = |credential: &str| (credential == "made-up-d").then_some(me);
+      let key = "guild:900000000000001102:900000000000001103:900000000000001104";
+      let watch = r#"{"op":20,"d":{"stream_key":"guild:900000000000001102:900000000000001103:900000000000001104"}}"#;
+      let identify = r#"{"op":2,"d":{"token":"made-up-d","properties":{}}}"#;
+      let resume = |session: &str| format!(r#"{{"op":6,"d":{{"token":"made-up-d","session_id":"{session}","seq":9}}}}"#);
+      assert_eq!(socket_account_in(&sockets, 0x4000, identify, named), Some(me));
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000001102","channel_id":"900000000000001103"}}"#, me);
+      voice_self::dispatch(
+         r#"{"user_id":"900000000000001104","channel_id":"900000000000001103","guild_id":"900000000000001102","self_stream":true}"#,
+      );
+      voice_self::sent(watch, me);
+      assert!(voice_self::watching(me, key));
+      // The socket dies without a Stream Delete and the account identifies
+      // again, in the same call with the streamer live.
+      assert_eq!(socket_account_in(&sockets, 0x4100, identify, named), Some(me));
+      assert!(!voice_self::watching(me, key), "a new session's repeat needs its own Stream Watch");
+      // Resuming the session its Identify started keeps the watch, and so
+      // does that session again.
+      voice_self::sent(watch, me);
+      assert_eq!(socket_account_in(&sockets, 0x4200, &resume("made-up-s1"), named), Some(me));
+      assert!(voice_self::watching(me, key));
+      assert_eq!(socket_account_in(&sockets, 0x4300, &resume("made-up-s1"), named), Some(me));
+      assert!(voice_self::watching(me, key));
+      // Another session's Resume does not.
+      assert_eq!(socket_account_in(&sockets, 0x4400, &resume("made-up-s2"), named), Some(me));
+      assert!(!voice_self::watching(me, key));
+   }
+
+   #[test]
+   fn an_early_identify_finds_its_account() {
+      // The send hook is installed before the runtime starts: Phoenix's
+      // accounts are read from the home it was installed with.
+      let files = std::env::temp_dir().join(format!("sunbird-port101321-r3fix2-{}", std::process::id()));
+      std::fs::create_dir_all(files.join("sunbird")).unwrap();
+      std::fs::write(files.join("accounts.json"), r#"[{"id":"900000000000001201"}]"#).unwrap();
+      assert!(phoenix_runtime::state().is_none());
+      know_home(&files.join("sunbird"));
+      let accounts = signed_in_accounts();
+      std::fs::remove_dir_all(&files).unwrap();
+      assert_eq!(accounts, [900_000_000_000_001_201]);
+   }
+
+   #[test]
+   fn another_accounts_reconnects_keep_a_socket() {
+      let sockets = Mutex::new(VecDeque::new());
+      let named = |credential: &str| {
+         match credential {
+            "made-up-a" => Some(21),
+            "made-up-b" => Some(22),
+            _ => None,
+         }
+      };
+      let watch = r#"{"op":20,"d":{"stream_key":"call:1:2"}}"#;
+      assert_eq!(socket_account_in(&sockets, 0x1000, r#"{"op":2,"d":{"token":"made-up-a"}}"#, named), Some(21));
+      // B reconnects at 16 new sockets while A stays connected.
+      for at in 1..=16 {
+         let resume = r#"{"op":6,"d":{"token":"made-up-b","session_id":"s","seq":1}}"#;
+         assert_eq!(socket_account_in(&sockets, 0x2000 + at, resume, named), Some(22));
+      }
+      assert_eq!(socket_account_in(&sockets, 0x1000, watch, named), Some(21), "A's socket is still A's");
+      // B's newest socket is B's; the sockets it replaced are retired.
+      assert_eq!(socket_account_in(&sockets, 0x2010, watch, named), Some(22));
+      assert_eq!(socket_account_in(&sockets, 0x2001, watch, named), None);
+      assert_eq!(sockets.lock().unwrap().len(), 2);
+   }
+
    /// `start_send`'s `Ok(())` for [`sink`].
    const OK: u64 = u64::MAX - 1;
    /// Whether [`sink`] accepts the frame.
@@ -705,6 +798,7 @@ mod tests {
          .unwrap_or_else(PoisonError::into_inner)
          .push_back((at, me));
       let expected = phoenix_runtime::voice_self::expect_watch(me, key);
+      expected.starting().mark();
       // The socket is closing: start_send fails, so nothing went out.
       ACCEPT.store(false, Ordering::SeqCst);
       assert_ne!(send(at, frame), OK);

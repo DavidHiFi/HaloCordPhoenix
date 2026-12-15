@@ -414,16 +414,20 @@ fn watch(acting: u64, place: StreamPlace) -> Result<serde_json::Value, String> {
    let key = place.key();
    let wait = phoenix_runtime::discord::command_wait().map_or(WATCHED, |wait| wait.min(WATCHED));
    let deadline = Instant::now() + wait;
-   // A repeat may send no new Stream Watch: known before the watch runs.
-   let already = voice_self::watching(acting, &key);
-   // Waiting from before the watch is queued, so its Stream Watch can't be
-   // missed, nor taken for another one.
+   // Registered before the watch is queued, by account and key.
    let expected = voice_self::expect_watch(acting, &key);
-   // The UI thread asks again: the account may have moved to another call
-   // while the watch waited for it.
-   let still = move || in_stream_call(&voice_self::state_of(Some(acting)), place);
+   let start = expected.starting();
+   // The UI thread asks again (the account may have moved to another call
+   // while the watch waited for it), then marks the start right before
+   // Discord's Watch: only Stream Watches from then count, and whether it is
+   // a repeat (which may send none) is told then.
+   let still = move || {
+      in_stream_call(&voice_self::state_of(Some(acting)), place)?;
+      start.mark();
+      Ok(())
+   };
    crate::voice_watch::watch(acting, &key, still, wait)?;
-   confirmed(&expected, deadline, already)?;
+   confirmed(&expected, deadline)?;
    Ok(voice_self::state_of(Some(acting)).reply())
 }
 
@@ -440,15 +444,16 @@ fn in_stream_call(state: &voice_self::OwnVoice, place: StreamPlace) -> Result<()
 }
 
 /// Whether a watch Discord took went through: its account's own Stream Watch
-/// for that stream went out by `deadline`, or, with none, the account was
-/// already known to watch that stream before the watch (`already`) and still
-/// is (Discord need not send another for a stream it has open).
+/// for that stream, sent after the watch started, was accepted by
+/// `deadline`, or, with none, the account was known to watch that stream when
+/// the watch started and still is (Discord need not send another for a
+/// stream it has open).
 #[cfg(all(target_os = "linux", x86_desktop))]
-fn confirmed(expected: &voice_self::WatchWait, deadline: Instant, already: bool) -> Result<(), String> {
+fn confirmed(expected: &voice_self::WatchWait, deadline: Instant) -> Result<(), String> {
    if expected.wait(deadline) {
       return Ok(());
    }
-   if already && voice_self::watching(expected.user(), expected.key()) {
+   if expected.repeat() && voice_self::watching(expected.user(), expected.key()) {
       log::info!("compat: watching a stream already open, no new Stream Watch went out");
       return Ok(());
    }
@@ -795,13 +800,16 @@ mod tests {
       let key = "guild:900000000000000803:900000000000000804:900000000000000802";
       let watch = r#"{"op":20,"d":{"stream_key":"guild:900000000000000803:900000000000000804:900000000000000802"}}"#;
       let soon = || Instant::now() + Duration::from_millis(30);
+      let started = |expected: &voice_self::WatchWait| expected.starting().mark();
       // A send hook dropped it, so nothing went out: no watch.
       let expected = voice_self::expect_watch(me, key);
-      assert!(confirmed(&expected, soon(), false).is_err());
+      started(&expected);
+      assert!(confirmed(&expected, soon()).is_err());
       // It went out.
       let expected = voice_self::expect_watch(me, key);
+      started(&expected);
       voice_self::sent(watch, me);
-      assert_eq!(confirmed(&expected, soon(), false), Ok(()));
+      assert_eq!(confirmed(&expected, soon()), Ok(()));
       // A repeat with no new Stream Watch counts while the account still
       // watches that stream, and only then.
       voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000000803","channel_id":"900000000000000804"}}"#, me);
@@ -810,14 +818,49 @@ mod tests {
       ));
       assert!(!voice_self::watching(me, key), "joining ends the watches from before");
       voice_self::sent(watch, me);
-      let already = voice_self::watching(me, key);
-      assert!(already);
+      assert!(voice_self::watching(me, key));
       let expected = voice_self::expect_watch(me, key);
-      assert_eq!(confirmed(&expected, soon(), already), Ok(()));
-      // Closed meanwhile: an error again.
+      started(&expected);
+      assert_eq!(confirmed(&expected, soon()), Ok(()));
+      // Closed after it started: an error again.
+      let expected = voice_self::expect_watch(me, key);
+      started(&expected);
       voice_self::sent(&watch.replace("\"op\":20", "\"op\":19"), me);
+      assert!(confirmed(&expected, soon()).is_err());
+   }
+
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   #[test]
+   fn a_queued_watch_never_claims_one_that_closed() {
+      let me = 900_000_000_000_000_811;
+      let key = "guild:900000000000000813:900000000000000814:900000000000000812";
+      let watch = r#"{"op":20,"d":{"stream_key":"guild:900000000000000813:900000000000000814:900000000000000812"}}"#;
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000000813","channel_id":"900000000000000814"}}"#, me);
+      voice_self::dispatch(
+         r#"{"user_id":"900000000000000812","guild_id":"900000000000000813","channel_id":"900000000000000814","self_stream":true}"#,
+      );
+      // Queued; another action opens the stream and closes it again before
+      // the UI thread starts this one, whose own Stream Watch then fails.
       let expected = voice_self::expect_watch(me, key);
-      assert!(confirmed(&expected, soon(), already).is_err());
+      voice_self::sent(watch, me);
+      voice_self::sent(&watch.replace("\"op\":20", "\"op\":19"), me);
+      expected.starting().mark();
+      assert!(confirmed(&expected, Instant::now() + Duration::from_millis(30)).is_err());
+   }
+
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   #[test]
+   fn a_watch_accepted_after_its_deadline_fails() {
+      let me = 900_000_000_000_000_821;
+      let key = "call:900000000000000822:900000000000000823";
+      // The UI thread took it just before the deadline; its Stream Watch is
+      // accepted in the grace after it.
+      let expected = voice_self::expect_watch(me, key);
+      expected.starting().mark();
+      let deadline = Instant::now();
+      std::thread::sleep(Duration::from_millis(5));
+      voice_self::sent(r#"{"op":20,"d":{"stream_key":"call:900000000000000822:900000000000000823"}}"#, me);
+      assert!(confirmed(&expected, deadline).is_err());
    }
 
    #[cfg(all(target_os = "linux", x86_desktop))]

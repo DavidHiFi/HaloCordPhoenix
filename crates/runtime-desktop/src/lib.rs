@@ -617,7 +617,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
          "discord",
          require(discord::hooked(), "the HTTP transport is not hooked"),
       );
-      feature("gateway_send", || gateway_send::install(&image, &ix));
+      feature("gateway_send", || gateway_send::install(&image, &ix, home));
       feature("dispatch_observers", || observers::install(&image, &ix));
       feature("optimistic_delete", || {
          accessories::install_optimistic_delete(&image, &ix);
@@ -672,7 +672,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       let registry = phoenix_runtime::hook(&image)?;
       let ix = located::LazyIndex::new(&image);
       discord::install(&image, &ix);
-      gateway_send::install(&image, &ix);
+      gateway_send::install(&image, &ix, &home);
       observers::install(&image, &ix);
       phoenix_runtime::start_hooked(&Desktop, image, registry, home, bundled)
    })();

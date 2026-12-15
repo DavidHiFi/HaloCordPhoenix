@@ -24,6 +24,7 @@ use std::{
       Mutex,
       PoisonError,
    },
+   time::Instant,
 };
 
 use serde::Deserialize;
@@ -106,13 +107,18 @@ pub fn front() -> Option<u64> {
    }
 }
 
+/// Applies a change to `user`'s voice state, from whatever saw it: the
+/// account's own op 4, a dispatch or a server's snapshot. A change of call
+/// (left, moved, or moved out and back by a moderator) ends every stream the
+/// user watched in the old one.
 fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
-   let stopped = {
+   let (stopped, moved) = {
       let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
       let state = states.1.entry(user).or_default();
       let before = state.clone();
       apply(state);
       let stopped = before.streaming && !state.streaming;
+      let moved = before.channel_id != state.channel_id;
       if *state != before {
          states.0 += 1;
          CHANGED.notify_all();
@@ -120,8 +126,12 @@ fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
       if states.1.len() > KEPT_USERS {
          states.1.retain(|_, state| state.channel_id.is_some());
       }
-      stopped
+      drop(states);
+      (stopped, moved)
    };
+   if moved {
+      watches().watching.remove(&user);
+   }
    if stopped {
       stream_ended(user);
    }
@@ -240,6 +250,7 @@ pub fn dispatched(name: &str, json: Option<&str>) {
       ("VOICE_STATE_UPDATE", Some(json)) => dispatch(json),
       ("READY_SUPPLEMENTAL", Some(json)) => guilds(json),
       ("GUILD_CREATE", Some(json)) => guild(json),
+      ("STREAM_DELETE", Some(json)) => stream_deleted(json),
       _ => {},
    }
 }
@@ -266,6 +277,24 @@ pub fn dispatch(json: &str) {
    });
 }
 
+/// Takes a `STREAM_DELETE` dispatch's `json`: the stream it names closed for
+/// the account whose socket got it. The dispatch doesn't say which account
+/// that is, so every account forgets watching it; one that still does sends
+/// a new Stream Watch for its next watch, so this only ever errs towards
+/// asking for one.
+fn stream_deleted(json: &str) {
+   #[derive(Deserialize)]
+   struct Deleted {
+      stream_key: String,
+   }
+   let Ok(Deleted { stream_key }) = serde_json::from_str::<Deleted>(json) else {
+      return;
+   };
+   for keys in watches().watching.values_mut() {
+      keys.remove(&stream_key);
+   }
+}
+
 /// Whether `frame_json` may be one [`sent`] takes. Cheap: most frames are
 /// heartbeats and presence.
 #[must_use]
@@ -284,27 +313,38 @@ fn stream_of(key: &str) -> Option<(&str, u64)> {
    Some((channel, user))
 }
 
-/// A watch waiting for its account's own Stream Watch, and whether one for
-/// its stream went out since it began waiting.
+/// A watch waiting for its account's own Stream Watch.
 struct Pending {
-   user: u64,
-   key:  String,
-   seen: bool,
+   user:    u64,
+   key:     String,
+   /// Set right before Discord's Watch is called ([`WatchStart::mark`]):
+   /// only a Stream Watch from then on is this watch's.
+   started: bool,
+   /// When the socket accepted the first Stream Watch for its stream since
+   /// it started.
+   seen:    Option<Instant>,
+   /// Whether the account was known to watch the stream when it started (a
+   /// repeat, for which Discord need not send another).
+   repeat:  bool,
 }
 
 /// What is known of each account's stream watching: the watches waiting for
-/// their own Stream Watch (op 20), by a number of their own, and by account
-/// the streams it sent a Stream Watch for that nothing has ended since.
+/// their own Stream Watch (op 20), by a number of their own; by account the
+/// streams it sent a Stream Watch for that nothing has ended since; and the
+/// gateway session each account's knowledge comes from (`None`: one its own
+/// Identify started, whose id is not seen).
 struct Watches {
    next:     u64,
    pending:  BTreeMap<u64, Pending>,
    watching: BTreeMap<u64, BTreeSet<String>>,
+   sessions: BTreeMap<u64, Option<String>>,
 }
 
 static WATCHES: Mutex<Watches> = Mutex::new(Watches {
    next:     0,
    pending:  BTreeMap::new(),
    watching: BTreeMap::new(),
+   sessions: BTreeMap::new(),
 });
 static WATCHED: Condvar = Condvar::new();
 
@@ -312,14 +352,16 @@ fn watches() -> std::sync::MutexGuard<'static, Watches> {
    WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `user`'s own Stream Watch for `key` went out: every watch waiting for that
-/// one sees it, whatever else went out before it looks.
+/// `user`'s own Stream Watch for `key` went out (its socket accepted it just
+/// now): every started watch waiting for that one sees it, whatever else went
+/// out before it looks.
 fn watched(user: u64, key: String) {
    {
+      let now = Instant::now();
       let mut watches = watches();
       for pending in watches.pending.values_mut() {
-         if pending.user == user && pending.key == key {
-            pending.seen = true;
+         if pending.started && pending.user == user && pending.key == key {
+            pending.seen.get_or_insert(now);
          }
       }
       watches.watching.entry(user).or_default().insert(key);
@@ -344,11 +386,11 @@ pub struct WatchWait {
    key:  String,
 }
 
-/// Starts waiting for `user`'s own Stream Watch for stream `key`.
+/// Registers a wait for `user`'s own Stream Watch for stream `key`.
 ///
-/// Called before the watch is queued, so its Stream Watch can't go out
-/// unseen; each one that goes out after this counts, whatever went out after
-/// it.
+/// Called before the watch is queued; Stream Watches count only from
+/// [`WatchStart::mark`], right before Discord's Watch is called, and each one
+/// from then counts, whatever went out after it.
 pub fn expect_watch(user: u64, key: &str) -> WatchWait {
    let mut watches = watches();
    watches.next += 1;
@@ -356,7 +398,9 @@ pub fn expect_watch(user: u64, key: &str) -> WatchWait {
    watches.pending.insert(id, Pending {
       user,
       key: key.to_owned(),
-      seen: false,
+      started: false,
+      seen: None,
+      repeat: false,
    });
    drop(watches);
    WatchWait {
@@ -379,15 +423,34 @@ impl WatchWait {
       &self.key
    }
 
-   /// Waits until `deadline` for the Stream Watch; whether it went out.
+   /// Its start, for Discord's UI thread to mark.
    #[must_use]
-   pub fn wait(&self, deadline: std::time::Instant) -> bool {
+   pub fn starting(&self) -> WatchStart {
+      WatchStart {
+         id:   self.id,
+         user: self.user,
+         key:  self.key.clone(),
+      }
+   }
+
+   /// Whether the account was known to watch the stream when the watch
+   /// started.
+   #[must_use]
+   pub fn repeat(&self) -> bool {
+      watches().pending.get(&self.id).is_some_and(|pending| pending.repeat)
+   }
+
+   /// Waits until `deadline` for the Stream Watch; whether its socket
+   /// accepted one by `deadline` (one accepted later never counts, however
+   /// soon this looks).
+   #[must_use]
+   pub fn wait(&self, deadline: Instant) -> bool {
       let mut watches = watches();
       loop {
-         if watches.pending.get(&self.id).is_some_and(|pending| pending.seen) {
-            return true;
+         if let Some(at) = watches.pending.get(&self.id).and_then(|pending| pending.seen) {
+            return at <= deadline;
          }
-         let left = deadline.saturating_duration_since(std::time::Instant::now());
+         let left = deadline.saturating_duration_since(Instant::now());
          if left.is_zero() {
             return false;
          }
@@ -405,10 +468,69 @@ impl Drop for WatchWait {
    }
 }
 
+/// A watch's start, from [`WatchWait::starting`].
+pub struct WatchStart {
+   id:   u64,
+   user: u64,
+   key:  String,
+}
+
+impl WatchStart {
+   /// Discord's Watch is about to be called: Stream Watches count from now,
+   /// none from before, and whether this is a repeat is told now.
+   pub fn mark(self) {
+      let repeat = watching(self.user, &self.key);
+      if let Some(pending) = watches().pending.get_mut(&self.id) {
+         pending.started = true;
+         pending.seen = None;
+         pending.repeat = repeat;
+      }
+   }
+}
+
+/// A gateway handshake (`frame_json`, an Identify or a Resume) went out on a
+/// socket of `user`, the account its credential named (`None`: none the
+/// loader can tell).
+///
+/// An Identify starts a new session: none of the account's watches carry
+/// over. A Resume keeps them only when it resumes the session they were seen
+/// in: the one its own last Identify started, or the session id its last
+/// Resume named.
+pub fn handshake(user: Option<u64>, frame_json: &str) {
+   let Some(user) = user else {
+      return;
+   };
+   let Ok(Frame { op: op @ (2 | 6), d }) = serde_json::from_str::<Frame>(frame_json) else {
+      return;
+   };
+   let mut watches = watches();
+   if op == 2 {
+      watches.watching.remove(&user);
+      watches.sessions.insert(user, None);
+      return;
+   }
+   let resumed = d
+      .as_ref()
+      .and_then(|d| d.get("session_id"))
+      .and_then(serde_json::Value::as_str)
+      .map(str::to_owned);
+   let same = match (watches.sessions.get(&user), &resumed) {
+      (Some(None), Some(_)) => true,
+      (Some(Some(known)), Some(id)) => known == id,
+      _ => false,
+   };
+   if !same {
+      watches.watching.remove(&user);
+   }
+   watches.sessions.insert(user, resumed);
+}
+
 /// Whether `user` is known to be watching stream `key`.
 ///
-/// Its own Stream Watch for it went out, it has not ended that watch (op 19)
-/// nor left the call since, and the streamer is still seen streaming in that
+/// Its own Stream Watch for it went out in its current gateway session, it
+/// has not ended that watch (op 19), Discord has not closed it
+/// (`STREAM_DELETE`), its call has not changed since (by its own op 4, a
+/// dispatch or a snapshot), and the streamer is still seen streaming in that
 /// call.
 #[must_use]
 pub fn watching(user: u64, key: &str) -> bool {
@@ -494,10 +616,10 @@ pub fn took(sent: Sent, me: u64) {
          self_deaf,
          self_video,
       } => {
-         let mut moved = false;
+         // Leaving or changing calls ends every watch in the old one
+         // ([`change`]).
          change(me, |state| {
             if channel_id != state.channel_id {
-               moved = true;
                state.streaming = false;
                state.mute = false;
                state.deaf = false;
@@ -515,10 +637,6 @@ pub fn took(sent: Sent, me: u64) {
                state.self_video = value;
             }
          });
-         // Leaving or changing calls ends every watch in the old one.
-         if moved {
-            watches().watching.remove(&me);
-         }
       },
       Sent::StreamStart => change(me, |state| state.streaming = state.channel_id.is_some()),
       Sent::StreamEnd(key) => {
@@ -641,6 +759,7 @@ mod tests {
       let me = 900_000_000_000_000_501;
       let key = "call:81:900000000000000502";
       let expected = expect_watch(me, key);
+      expected.starting().mark();
       std::thread::spawn(move || {
          std::thread::sleep(Duration::from_millis(20));
          sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000503"}}"#, me);
@@ -650,8 +769,11 @@ mod tests {
       assert!(expected.wait(deadline));
       // One from before the wait began, or another account's, doesn't count.
       let soon = std::time::Instant::now() + Duration::from_millis(30);
-      assert!(!expect_watch(me, key).wait(soon));
+      let later = expect_watch(me, key);
+      later.starting().mark();
+      assert!(!later.wait(soon));
       let other = expect_watch(900_000_000_000_000_504, key);
+      other.starting().mark();
       sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000502"}}"#, me);
       assert!(!other.wait(std::time::Instant::now() + Duration::from_millis(30)));
    }
@@ -662,6 +784,8 @@ mod tests {
       let (x, y) = ("call:82:900000000000000512", "call:82:900000000000000513");
       let for_x = expect_watch(me, x);
       let for_y = expect_watch(me, y);
+      for_x.starting().mark();
+      for_y.starting().mark();
       // X's Stream Watch and then Y's go out before X's watch looks.
       sent(r#"{"op":20,"d":{"stream_key":"call:82:900000000000000512"}}"#, me);
       sent(r#"{"op":20,"d":{"stream_key":"call:82:900000000000000513"}}"#, me);
@@ -701,6 +825,80 @@ mod tests {
       dispatch(r#"{"user_id":"900000000000000522","channel_id":"84","guild_id":"83","self_stream":true}"#);
       assert!(!watching(me, key));
       assert!(state_of(Some(streamer)).streaming);
+   }
+
+   #[test]
+   fn a_call_change_seen_anywhere_ends_its_watches() {
+      let me = 900_000_000_000_000_531;
+      let key = "guild:86:87:900000000000000532";
+      let watch = r#"{"op":20,"d":{"stream_key":"guild:86:87:900000000000000532"}}"#;
+      sent(r#"{"op":4,"d":{"guild_id":"86","channel_id":"87"}}"#, me);
+      dispatch(r#"{"user_id":"900000000000000532","channel_id":"87","guild_id":"86","self_stream":true}"#);
+      sent(watch, me);
+      assert!(watching(me, key));
+      // A moderator moves the viewer out and back, the streamer still live:
+      // only Discord's dispatches say so, no op 4 of its own.
+      dispatch(r#"{"user_id":"900000000000000531","channel_id":"88","guild_id":"86"}"#);
+      dispatch(r#"{"user_id":"900000000000000531","channel_id":"87","guild_id":"86"}"#);
+      assert!(!watching(me, key), "the move ended the watch");
+      // A dispatch that keeps the call (a mute) ends nothing.
+      sent(watch, me);
+      dispatch(r#"{"user_id":"900000000000000531","channel_id":"87","guild_id":"86","self_mute":true}"#);
+      assert!(watching(me, key));
+      // A server's snapshot showing the viewer elsewhere ends it too.
+      guild(r#"{"id":"86","voice_states":[{"user_id":"900000000000000531","channel_id":"89"}]}"#);
+      assert!(!watching(me, key));
+      // So does Discord closing the stream for the viewer.
+      guild(r#"{"id":"86","voice_states":[{"user_id":"900000000000000531","channel_id":"87"}]}"#);
+      sent(watch, me);
+      assert!(watching(me, key));
+      dispatched("STREAM_DELETE", Some(r#"{"stream_key":"guild:86:87:900000000000000532","reason":"stream_ended"}"#));
+      assert!(!watching(me, key));
+   }
+
+   #[test]
+   fn a_watch_counts_only_stream_watches_from_its_start() {
+      let (me, streamer) = (900_000_000_000_000_541, "900000000000000542");
+      let key = "guild:90:91:900000000000000542";
+      let watch = r#"{"op":20,"d":{"stream_key":"guild:90:91:900000000000000542"}}"#;
+      sent(r#"{"op":4,"d":{"guild_id":"90","channel_id":"91"}}"#, me);
+      dispatch(&format!(r#"{{"user_id":"{streamer}","channel_id":"91","guild_id":"90","self_stream":true}}"#));
+      let soon = || std::time::Instant::now() + Duration::from_millis(30);
+      // Queued; meanwhile another action watches the same stream and closes it.
+      let queued = expect_watch(me, key);
+      sent(watch, me);
+      sent(&watch.replace("\"op\":20", "\"op\":19"), me);
+      // The UI thread starts it; its own Stream Watch never goes out.
+      queued.starting().mark();
+      assert!(!queued.wait(soon()), "the closed earlier watch is not this one");
+      assert!(!queued.repeat());
+      // Opened again before it starts: then it is a repeat.
+      let queued = expect_watch(me, key);
+      sent(watch, me);
+      queued.starting().mark();
+      assert!(queued.repeat());
+      assert!(!queued.wait(soon()));
+   }
+
+   #[test]
+   fn a_stream_watch_accepted_late_never_counts() {
+      let me = 900_000_000_000_000_551;
+      let key = "call:92:900000000000000552";
+      let watch = r#"{"op":20,"d":{"stream_key":"call:92:900000000000000552"}}"#;
+      // Accepted after the command's deadline (the UI thread's grace).
+      let late = expect_watch(me, key);
+      late.starting().mark();
+      let deadline = std::time::Instant::now();
+      std::thread::sleep(Duration::from_millis(5));
+      sent(watch, me);
+      assert!(!late.wait(deadline));
+      // Accepted in time, but the waiter only looks after the deadline.
+      let on_time = expect_watch(me, key);
+      on_time.starting().mark();
+      sent(watch, me);
+      let deadline = std::time::Instant::now();
+      std::thread::sleep(Duration::from_millis(5));
+      assert!(on_time.wait(deadline));
    }
 
    #[test]
