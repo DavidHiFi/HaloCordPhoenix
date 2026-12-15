@@ -160,6 +160,10 @@ const ACCOUNT_ROW_PX: f32 = 49.0;
 const CARD_GAP_PX: f32 = 6.0;
 /// How round a card's corners are, like the account area's.
 const CARD_RADIUS_PX: f32 = 8.0;
+/// How far Mute's left edge is from the account row's right edge, and the
+/// row's buttons from its bottom, on 2.0.101321.
+const MUTE_RIGHT_PX: f32 = 158.0;
+const MUTE_BOTTOM_PX: f32 = 12.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -373,6 +377,11 @@ pub fn join(stack: *mut RawDiv) {
       if above && let Some(card) = account_card(top) {
          room.push(ACCOUNT_ROW_PX + gap());
          cards.push(card);
+      } else if !above
+         && own_box()
+         && let Some(row) = account_overlay()
+      {
+         cards.push(row);
       }
       if cards.is_empty() {
          return;
@@ -451,6 +460,24 @@ fn account_card(top: f32) -> Option<RawDiv> {
       s.lengths(&s.at.padding, zoomed(PAD_PX));
    });
    Some(push_div(card, row))
+}
+
+/// The account buttons laid over the account row, just ahead of Mute.
+///
+/// From 2.0.101321 Discord builds the account row outside GPUI, so no
+/// `Div::id` names `account-input-pair` for the buttons to join, and the
+/// row in front of Mute only takes them laid over it. Mute sits a fixed
+/// distance from the row's right edge, and the row ends the host div.
+fn account_overlay() -> Option<RawDiv> {
+   let row = crate::composer::buttons::account_row()?;
+   let mut over = h_row(0.0, false)?;
+   style_div(&mut over, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[1], zoomed(MUTE_RIGHT_PX));
+      s.length(s.at.inset[2], zoomed(MUTE_BOTTOM_PX));
+      s.set(s.at.align_items, ALIGN_CENTER);
+   });
+   Some(push_div(over, row))
 }
 
 /// Panel `index`: its title over its subtitle, then its buttons spread across
