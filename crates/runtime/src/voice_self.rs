@@ -259,16 +259,71 @@ pub fn dispatch(json: &str) {
 /// heartbeats and presence.
 #[must_use]
 pub fn wants(frame_json: &str) -> bool {
-   ["\"op\":4,", "\"op\":4}", "\"op\":18", "\"op\":19"]
+   ["\"op\":4,", "\"op\":4}", "\"op\":18", "\"op\":19", "\"op\":20"]
       .iter()
       .any(|needle| frame_json.contains(needle))
+}
+
+/// The user a stream key names, its last part (`guild:<server>:<channel>:<user>`
+/// or `call:<channel>:<user>`).
+fn streamer(key: &str) -> Option<u64> {
+   key.rsplit(':').next()?.parse().ok()
+}
+
+/// A count of all Stream Watch asks, and by account the last key it asked
+/// for with the count then.
+type Watches = (u64, BTreeMap<u64, (u64, String)>);
+
+/// Each account's Stream Watch asks (op 20) as they went out.
+static WATCHES: Mutex<Watches> = Mutex::new((0, BTreeMap::new()));
+static WATCHED: Condvar = Condvar::new();
+
+fn asked_to_watch(user: u64, key: String) {
+   {
+      let mut watches = WATCHES.lock().unwrap_or_else(PoisonError::into_inner);
+      watches.0 += 1;
+      let count = watches.0;
+      watches.1.insert(user, (count, key));
+   }
+   WATCHED.notify_all();
+}
+
+/// The count of Stream Watch asks so far, for [`wait_watch`].
+#[must_use]
+pub fn watch_asks() -> u64 {
+   WATCHES.lock().unwrap_or_else(PoisonError::into_inner).0
+}
+
+/// Waits until `deadline` for `user`'s own Stream Watch for `key` after ask
+/// `after` (from [`watch_asks`]); whether it went out.
+#[must_use]
+pub fn wait_watch(user: u64, key: &str, after: u64, deadline: std::time::Instant) -> bool {
+   let mut watches = WATCHES.lock().unwrap_or_else(PoisonError::into_inner);
+   loop {
+      if watches
+         .1
+         .get(&user)
+         .is_some_and(|(count, asked)| *count > after && asked == key)
+      {
+         return true;
+      }
+      let left = deadline.saturating_duration_since(std::time::Instant::now());
+      if left.is_zero() {
+         return false;
+      }
+      watches = WATCHED
+         .wait_timeout(watches, left)
+         .unwrap_or_else(PoisonError::into_inner)
+         .0;
+   }
 }
 
 /// Takes a frame the client sent as `frame_json`, exactly as it went out.
 ///
 /// `me` is the account in front when the client handed the frame over,
-/// before any send hook ran. Taken: its own Voice State Update (op 4), and
-/// Go Live's start (op 18) and end (op 19).
+/// before any send hook ran. Taken: its own Voice State Update (op 4), Go
+/// Live's start (op 18) and end (op 19, which also ends watching someone
+/// else's stream: that one names the other user), and Stream Watch (op 20).
 pub fn sent(frame_json: &str, me: u64) {
    if !wants(frame_json) {
       return;
@@ -302,7 +357,14 @@ pub fn sent(frame_json: &str, me: u64) {
          });
       },
       18 => change(me, |state| state.streaming = state.channel_id.is_some()),
-      19 => change(me, |state| state.streaming = false),
+      19 if text("stream_key").is_none_or(|key| streamer(&key) == Some(me)) => {
+         change(me, |state| state.streaming = false);
+      },
+      20 => {
+         if let Some(key) = text("stream_key") {
+            asked_to_watch(me, key);
+         }
+      },
       _ => {},
    }
 }
@@ -386,6 +448,37 @@ mod tests {
       assert_eq!(listed[0]["deafened"], true);
       assert_eq!(listed[1]["streaming"], true);
       assert_eq!(state_of(Some(900_000_000_000_000_301)).guild_id.as_deref(), Some("60"));
+   }
+
+   #[test]
+   fn ending_a_watched_stream_keeps_own_go_live() {
+      let me = 900_000_000_000_000_401;
+      sent(r#"{"op":4,"d":{"guild_id":"70","channel_id":"71","self_mute":false,"self_deaf":false}}"#, me);
+      sent(r#"{"op":18,"d":{"type":"guild","guild_id":"70","channel_id":"71"}}"#, me);
+      assert!(state_of(Some(me)).streaming);
+      sent(r#"{"op":19,"d":{"stream_key":"guild:70:71:900000000000000402"}}"#, me);
+      assert!(state_of(Some(me)).streaming, "another user's stream ended, not this one's");
+      sent(r#"{"op":19,"d":{"stream_key":"guild:70:71:900000000000000401"}}"#, me);
+      assert!(!state_of(Some(me)).streaming);
+   }
+
+   #[test]
+   fn a_watch_ask_is_seen_after_the_count_taken() {
+      let me = 900_000_000_000_000_501;
+      let key = "call:81:900000000000000502";
+      let before = watch_asks();
+      std::thread::spawn(move || {
+         std::thread::sleep(Duration::from_millis(20));
+         sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000503"}}"#, me);
+         sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000502"}}"#, me);
+      });
+      let deadline = std::time::Instant::now() + Duration::from_secs(5);
+      assert!(wait_watch(me, key, before, deadline));
+      // An ask from before the count, or another account's, doesn't count.
+      let now = watch_asks();
+      let soon = std::time::Instant::now() + Duration::from_millis(30);
+      assert!(!wait_watch(me, key, now, soon));
+      assert!(!wait_watch(900_000_000_000_000_504, key, before, soon));
    }
 
    #[test]
