@@ -258,6 +258,9 @@ fn install_headings(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) 
       };
       let _ = HEADING.set(heading);
    }
+   // Either hook is enough to take presses: a build whose profile pill is
+   // not found still has the member list headings.
+   READY.store(true, Ordering::Release);
    log::info!("role click: hooked the member list headings at {:#x}", found.draw);
 }
 
