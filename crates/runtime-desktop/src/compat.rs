@@ -13,14 +13,16 @@
 //! - `set_app_visible` has nothing left to do where the hidden-video patch
 //!   keeps video running.
 //! - `join_voice` and `join_call` run Discord's own join on its UI thread
-//!   ([`crate::voice_join::join`]).
+//!   ([`crate::voice_join::join`]); `watch_stream` runs Discord's own Watch
+//!   there the same way, for a stream in the account's own call.
 //! - `get_local_presence` is the presence the account last sent
 //!   ([`phoenix_runtime::own_presence`]); `publish_presence` shows the
 //!   application activity in it once through Discord's local RPC socket and
 //!   takes it down again, which has Discord send the presence twice.
 //! - Local volume and mute, the language and the game activity switch are
 //!   Discord's synced settings ([`settings`]); the Studio input profile is
-//!   Sunbird's voice filter switches.
+//!   Sunbird's voice filter switches; the input mode is read from Discord's
+//!   device preferences.
 //! - The server list, unread channels, server mutes, friends and server
 //!   emoji come from the cache ([`cache`]); `ack_guilds` is the server
 //!   menu's own Mark As Read.
@@ -79,6 +81,7 @@ const ANSWERED: &[&str] = &[
    "set_app_visible",
    "join_voice",
    "join_call",
+   "watch_stream",
    "get_local_presence",
    "publish_presence",
    "local_volume",
@@ -87,6 +90,7 @@ const ANSWERED: &[&str] = &[
    "set_local_mute",
    "voice_input_profile",
    "set_voice_input_profile",
+   "voice_input_mode",
    "open_dm",
    "auth_sessions_view",
    "guild_emojis",
@@ -102,6 +106,8 @@ const ANSWERED: &[&str] = &[
 
 /// How long a join may take to show in the account's voice state.
 const JOINED: Duration = Duration::from_secs(5);
+/// How long a watch may take to send the account's own Stream Watch.
+const WATCHED: Duration = Duration::from_secs(5);
 /// How long an activity `publish_presence` shows stays up.
 const SHOWN: Duration = Duration::from_millis(1500);
 
@@ -177,6 +183,20 @@ pub fn run(account: Option<&str>, name: &str, request: &str) -> Result<String, D
          }
          join(acting, &channel).map_err(|err| failed(&err))?
       },
+      "watch_stream" => {
+         let key = args
+            .get("stream_key")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| failed("needs stream_key"))?;
+         let place = stream_place(key).ok_or_else(|| {
+            failed("stream_key is guild:<server>:<channel>:<user> or call:<channel>:<user>")
+         })?;
+         let acting = front().ok_or_else(|| failed("no account in front"))?;
+         if user.is_some_and(|user| user != acting) {
+            return Err(failed("only the account in front can watch a stream"));
+         }
+         watch(acting, place).map_err(|err| failed(&err))?
+      },
       "get_local_presence" => {
          let acting = user.or_else(front).ok_or_else(|| failed("no account in front"))?;
          phoenix_runtime::own_presence::of(acting)
@@ -240,6 +260,7 @@ fn answer(
       },
       "voice_input_profile" => settings::voice_input_profile(),
       "set_voice_input_profile" => settings::set_voice_input_profile(args),
+      "voice_input_mode" => settings::voice_input_mode(),
       "get_locale" => settings::get_locale(acting()?),
       "get_settings" => settings::get_settings(acting()?),
       "set_setting" => settings::set_setting(&account()?, args),
@@ -334,6 +355,79 @@ fn join(acting: u64, channel: &str) -> Result<serde_json::Value, String> {
 
 #[cfg(not(all(target_os = "linux", x86_desktop)))]
 fn join(_acting: u64, _channel: &str) -> Result<serde_json::Value, String> {
+   Err("not in this Discord build (it has no command layer)".to_owned())
+}
+
+/// The stream a stream key names: `guild:<server>:<channel>:<user>`, or
+/// `call:<channel>:<user>` in a direct message call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StreamPlace {
+   guild:   Option<u64>,
+   channel: u64,
+   user:    u64,
+}
+
+impl StreamPlace {
+   /// The key as Discord writes it.
+   fn key(self) -> String {
+      self.guild.map_or_else(
+         || format!("call:{}:{}", self.channel, self.user),
+         |guild| format!("guild:{guild}:{}:{}", self.channel, self.user),
+      )
+   }
+}
+
+/// `key` read as a stream key, ids digits only.
+fn stream_place(key: &str) -> Option<StreamPlace> {
+   let id = |part: &str| {
+      (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+         .then(|| part.parse::<u64>().ok())
+         .flatten()
+   };
+   let parts = key.split(':').collect::<Vec<_>>();
+   match parts[..] {
+      ["guild", guild, channel, user] => {
+         Some(StreamPlace {
+            guild:   Some(id(guild)?),
+            channel: id(channel)?,
+            user:    id(user)?,
+         })
+      },
+      ["call", channel, user] => {
+         Some(StreamPlace {
+            guild:   None,
+            channel: id(channel)?,
+            user:    id(user)?,
+         })
+      },
+      _ => None,
+   }
+}
+
+/// Watches the stream at `place` as `acting`, the account in front, when it
+/// is in that call, and waits for its own Stream Watch to go out; its voice
+/// state then, the shape the voice actions answer.
+#[cfg(all(target_os = "linux", x86_desktop))]
+fn watch(acting: u64, place: StreamPlace) -> Result<serde_json::Value, String> {
+   let state = voice_self::state_of(Some(acting));
+   let channel = state.channel_id.as_deref().and_then(|id| id.parse::<u64>().ok());
+   let guild = state.guild_id.as_deref().and_then(|id| id.parse::<u64>().ok());
+   if channel != Some(place.channel) || guild != place.guild {
+      return Err("the account is not in that stream's call".to_owned());
+   }
+   let key = place.key();
+   let wait = phoenix_runtime::discord::command_wait().map_or(WATCHED, |wait| wait.min(WATCHED));
+   let deadline = Instant::now() + wait;
+   let asked = voice_self::watch_asks();
+   crate::voice_watch::watch(acting, &key, wait)?;
+   if !voice_self::wait_watch(acting, &key, asked, deadline) {
+      log::info!("compat: watching, the account's own Stream Watch has not gone out yet");
+   }
+   Ok(voice_self::state_of(Some(acting)).reply())
+}
+
+#[cfg(not(all(target_os = "linux", x86_desktop)))]
+fn watch(_acting: u64, _place: StreamPlace) -> Result<serde_json::Value, String> {
    Err("not in this Discord build (it has no command layer)".to_owned())
 }
 
@@ -646,5 +740,22 @@ mod tests {
       );
       assert_eq!(link("set_main_window_visible", &serde_json::json!({"visible": true})).unwrap(), None);
       assert!(link("set_main_window_visible", &serde_json::json!({"visible": false})).is_err());
+   }
+
+   #[test]
+   fn stream_keys_take_only_ids() {
+      let server = stream_place("guild:900000000000000601:900000000000000602:900000000000000603").unwrap();
+      assert_eq!(server.guild, Some(900_000_000_000_000_601));
+      assert_eq!(server.channel, 900_000_000_000_000_602);
+      assert_eq!(server.user, 900_000_000_000_000_603);
+      assert_eq!(server.key(), "guild:900000000000000601:900000000000000602:900000000000000603");
+      let call = stream_place("call:900000000000000602:900000000000000603").unwrap();
+      assert_eq!(call.guild, None);
+      assert_eq!(call.key(), "call:900000000000000602:900000000000000603");
+      // Leading zeros are written as Discord writes the id.
+      assert_eq!(stream_place("call:007:8").unwrap().key(), "call:7:8");
+      for bad in ["", "guild:1:2", "call:1", "call:1:2:3", "guild:+1:2:3", "call:1: 2", "call::2", "other:1:2", "guild:1:2:x"] {
+         assert_eq!(stream_place(bad), None, "{bad}");
+      }
    }
 }

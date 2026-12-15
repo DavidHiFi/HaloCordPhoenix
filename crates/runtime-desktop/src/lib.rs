@@ -127,6 +127,8 @@ mod views;
 mod voice_join;
 #[cfg(x86_desktop)]
 mod voice_users;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod voice_watch;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
 
 use std::{
@@ -561,6 +563,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("gif_paste", || gif_paste::install(&image, &ix));
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("voice_join", || voice_join::install(&image, &ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("voice_watch", || voice_watch::install(&ix));
    feature("stream", || stream::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));

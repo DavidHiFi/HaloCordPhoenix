@@ -1,7 +1,8 @@
 //! Commands answered from Discord's own synced settings
 //! ([`phoenix_runtime::user_settings`]) and from Sunbird's voice filter
 //! switches: someone's local volume and mute, the language, the game
-//! activity switch and the Studio input profile.
+//! activity switch and the Studio input profile; and the input mode from
+//! Discord's device preferences.
 //!
 //! Local volume and mute are saved in the account's settings, which is where
 //! Discord's own slider and Mute item save them: a change is the partial
@@ -260,4 +261,83 @@ pub fn set_voice_input_profile(args: &Value) -> Result<Value, String> {
    }
    crate::stereo::set(next);
    Ok(Value::Null)
+}
+
+/// The device preferences key Discord saves the input mode under. Its Voice
+/// settings write `{push_to_talk, vad_threshold_db, vad_auto_threshold,
+/// vad_use_krisp, ptt_release_delay_ms}` there, as JSON in a string like every
+/// value in that file.
+const INPUT_MODE: &str = "libdiscord.voice.input_mode";
+
+/// `voice_input_mode`: the input mode Discord saved in its device
+/// preferences, its own fields with `mode` (`push_to_talk` or
+/// `voice_activity`) and `saved` beside them; nothing saved is Discord's
+/// default, voice activity. Read only: Discord reads the file when it starts
+/// and writes it when the mode changes in its Voice settings.
+pub fn voice_input_mode() -> Result<Value, String> {
+   let state = phoenix_runtime::state().ok_or("Sunbird has not started")?;
+   let prefs = match std::fs::read(state.files_dir().join("device_prefs.json")) {
+      Ok(bytes) => {
+         serde_json::from_slice::<Value>(&bytes).map_err(|_| "Discord's device preferences are not JSON".to_owned())?
+      },
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => Value::Null,
+      Err(err) => return Err(format!("Discord's device preferences: {err}")),
+   };
+   input_mode_of(&prefs)
+}
+
+/// [`voice_input_mode`]'s answer from the device preferences `prefs`.
+fn input_mode_of(prefs: &Value) -> Result<Value, String> {
+   let saved = match prefs.get(INPUT_MODE) {
+      None | Some(Value::Null) => None,
+      Some(Value::String(text)) => {
+         Some(serde_json::from_str::<Value>(text).map_err(|_| "Discord's saved input mode is not JSON".to_owned())?)
+      },
+      Some(other) => Some(other.clone()),
+   };
+   let is_saved = saved.is_some();
+   let mut reply = match saved {
+      None => serde_json::Map::new(),
+      Some(Value::Object(fields)) => fields,
+      Some(_) => return Err("Discord's saved input mode is not the object this build saves".to_owned()),
+   };
+   let push_to_talk = match reply.get("push_to_talk") {
+      None if !is_saved => false,
+      Some(Value::Bool(on)) => *on,
+      _ => return Err("Discord's saved input mode has no push_to_talk switch".to_owned()),
+   };
+   reply.insert("push_to_talk".to_owned(), Value::Bool(push_to_talk));
+   reply.insert(
+      "mode".to_owned(),
+      json!(if push_to_talk { "push_to_talk" } else { "voice_activity" }),
+   );
+   reply.insert("saved".to_owned(), Value::Bool(is_saved));
+   Ok(Value::Object(reply))
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn the_input_mode_reads_as_discord_saves_it() {
+      let nothing = input_mode_of(&json!({"libdiscord.device_prefs.version": "1"})).unwrap();
+      assert_eq!(nothing, json!({"mode": "voice_activity", "push_to_talk": false, "saved": false}));
+      assert_eq!(input_mode_of(&Value::Null).unwrap()["saved"], false);
+
+      let saved = r#"{"push_to_talk":true,"vad_threshold_db":-60.0,"vad_auto_threshold":true,"vad_use_krisp":true,"ptt_release_delay_ms":20}"#;
+      let ptt = input_mode_of(&json!({ INPUT_MODE: saved })).unwrap();
+      assert_eq!(ptt["mode"], "push_to_talk");
+      assert_eq!(ptt["push_to_talk"], true);
+      assert_eq!(ptt["saved"], true);
+      assert_eq!(ptt["ptt_release_delay_ms"], 20);
+      assert_eq!(ptt["vad_threshold_db"], -60.0);
+
+      let vad = r#"{"push_to_talk":false,"vad_threshold_db":-50.0,"vad_auto_threshold":false,"vad_use_krisp":true,"ptt_release_delay_ms":20}"#;
+      assert_eq!(input_mode_of(&json!({ INPUT_MODE: vad })).unwrap()["mode"], "voice_activity");
+
+      for bad in ["not json", "\"push_to_talk\"", r#"{"vad_threshold_db":-60.0}"#, r#"{"push_to_talk":"yes"}"#] {
+         assert!(input_mode_of(&json!({ INPUT_MODE: bad })).is_err(), "{bad}");
+      }
+   }
 }
