@@ -168,8 +168,6 @@ const MUTE_BOTTOM_PX: f32 = 5.0;
 /// how tall that strip is, so its hover box stops short of them.
 const NAME_TRIM_PX: f32 = 24.0;
 const NAME_TRIM_HEIGHT_PX: f32 = 50.0;
-/// Room under the buttons, so they stay centered on Mute.
-const NAME_TRIM_LIFT_PX: f32 = 8.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -488,7 +486,6 @@ fn account_overlay() -> Option<RawDiv> {
       s.set(s.at.align_items, ALIGN_CENTER);
       s.length(s.at.size[1], zoomed(NAME_TRIM_HEIGHT_PX));
       s.length(s.at.padding[3], zoomed(NAME_TRIM_PX));
-      s.length(s.at.padding[2], zoomed(NAME_TRIM_LIFT_PX));
       let palette = mana_theme::sunbird_palette();
       s.solid_background(mana_theme::color_to_hsla(palette.bg_surface, None));
    });
