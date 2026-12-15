@@ -156,6 +156,10 @@ const PAD_PX: f32 = 8.0;
 /// The row the account buttons take above the account row: its padding
 /// (twice [`PAD_PX`]) and 1 px line around one 2rem (32 px) button box.
 const ACCOUNT_ROW_PX: f32 = 49.0;
+/// The room left between one card and the next, or the account area.
+const CARD_GAP_PX: f32 = 6.0;
+/// How round a card's corners are, like the account area's.
+const CARD_RADIUS_PX: f32 = 8.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -358,16 +362,16 @@ pub fn join(stack: *mut RawDiv) {
       for panel in panels.iter() {
          let px = height(panel);
          if let Some(card) = card(panel, top, px) {
-            room.push(px);
+            room.push(px + gap());
             cards.push(card);
-            top += px;
+            top += px + gap();
          }
       }
       let count = cards.len();
       drop(panels);
       let above = crate::composer::buttons::above();
       if above && let Some(card) = account_card(top) {
-         room.push(ACCOUNT_ROW_PX);
+         room.push(ACCOUNT_ROW_PX + gap());
          cards.push(card);
       }
       if cards.is_empty() {
@@ -401,23 +405,50 @@ fn spacer(px: f32) -> Option<RawDiv> {
    Some(spacer)
 }
 
+/// Whether each card is a box of its own. From 2.0.101321 the host div the
+/// cards join has no background and spans the server list too, so a card
+/// with none showed the server icons through it. Before, the cards sat in
+/// the account area's own box.
+fn own_box() -> bool {
+   ANCHOR.get() == Some(&Anchor::Host)
+}
+
+/// The room left below each card, between it and the next or the account
+/// area, as between the account area's own boxes.
+fn gap() -> f32 {
+   if own_box() { CARD_GAP_PX } else { 0.0 }
+}
+
+/// Lays a card `px` tall over the spacer from `top`: in a box like the
+/// account area's when [`own_box`], else set off by a line below it.
+fn boxed(s: &crate::gpui::Style, top: f32, px: f32) {
+   let palette = mana_theme::sunbird_palette();
+   let line = mana_theme::color_to_hsla(palette.border, None);
+   s.set(s.at.position, POSITION_ABSOLUTE);
+   s.length(s.at.inset[0], zoomed(top));
+   s.length(s.at.inset[1], gpui_px(0.0));
+   s.length(s.at.inset[3], gpui_px(0.0));
+   s.length(s.at.size[1], zoomed(px));
+   s.hsla(s.at.border_color, line);
+   if own_box() {
+      s.solid_background(mana_theme::color_to_hsla(palette.bg_surface, None));
+      s.lengths(&s.at.border_widths, gpui_px(1.0));
+      s.lengths(&s.at.corner_radii, zoomed(CARD_RADIUS_PX));
+   } else {
+      s.length(s.at.border_widths[2], gpui_px(1.0));
+   }
+}
+
 /// The account buttons' row, laid over the last spacer, right above the
-/// account row, set off by a line like the panels.
+/// account row, set off like the panels.
 fn account_card(top: f32) -> Option<RawDiv> {
    let row = crate::composer::buttons::account_row()?;
-   let line = mana_theme::color_to_hsla(mana_theme::sunbird_palette().border, None);
    let mut card = h_row(0.0, false)?;
    style_div(&mut card, |s| {
-      s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], zoomed(top));
-      s.length(s.at.inset[1], gpui_px(0.0));
-      s.length(s.at.inset[3], gpui_px(0.0));
-      s.length(s.at.size[1], zoomed(ACCOUNT_ROW_PX));
+      boxed(s, top, ACCOUNT_ROW_PX);
       s.set(s.at.align_items, ALIGN_CENTER);
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.lengths(&s.at.padding, zoomed(PAD_PX));
-      s.length(s.at.border_widths[2], gpui_px(1.0));
-      s.hsla(s.at.border_color, line);
    });
    Some(push_div(card, row))
 }
@@ -433,16 +464,10 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
    let mut card = v_stack(GAP_PX)?;
    style_div(&mut card, |s| {
-      s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], zoomed(top));
-      s.length(s.at.inset[1], gpui_px(0.0));
-      s.length(s.at.inset[3], gpui_px(0.0));
-      s.length(s.at.size[1], zoomed(px));
+      boxed(s, top, px);
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
       s.lengths(&s.at.padding, zoomed(PAD_PX));
-      s.length(s.at.border_widths[2], gpui_px(1.0));
-      s.hsla(s.at.border_color, line);
    });
    card = push_div(card, heading(panel)?);
    if let Some(progress) = &panel.progress {
