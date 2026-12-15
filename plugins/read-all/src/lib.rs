@@ -65,7 +65,7 @@ const BELL_SVG: &str = concat!(
 
 fn look() -> Component {
    Component::Button(Button {
-      label:    "Read All".to_owned(),
+      label:    String::new(),
       icon:     Some(Icon::Svg(BELL_SVG.to_owned())),
       style:    ButtonStyle::Secondary,
       active:   false,
@@ -199,7 +199,7 @@ struct ReadAll;
    grants: [discord_write],
    settings: Options,
    description: "Adds a button under Home in the server list that marks every server as read (Desktop)",
-   version: "1.1.2",
+   version: "1.1.3",
    author: "acasamit, toxin.zero",
 )]
 impl Plugin for ReadAll {
