@@ -406,24 +406,53 @@ fn stream_place(key: &str) -> Option<StreamPlace> {
 
 /// Watches the stream at `place` as `acting`, the account in front, when it
 /// is in that call, and waits for its own Stream Watch to go out; its voice
-/// state then, the shape the voice actions answer.
+/// state then, the shape the voice actions answer. Without that Stream Watch
+/// the watch failed, unless the account already watched that stream.
 #[cfg(all(target_os = "linux", x86_desktop))]
 fn watch(acting: u64, place: StreamPlace) -> Result<serde_json::Value, String> {
-   let state = voice_self::state_of(Some(acting));
+   in_stream_call(&voice_self::state_of(Some(acting)), place)?;
+   let key = place.key();
+   let wait = phoenix_runtime::discord::command_wait().map_or(WATCHED, |wait| wait.min(WATCHED));
+   let deadline = Instant::now() + wait;
+   // A repeat may send no new Stream Watch: known before the watch runs.
+   let already = voice_self::watching(acting, &key);
+   // Waiting from before the watch is queued, so its Stream Watch can't be
+   // missed, nor taken for another one.
+   let expected = voice_self::expect_watch(acting, &key);
+   // The UI thread asks again: the account may have moved to another call
+   // while the watch waited for it.
+   let still = move || in_stream_call(&voice_self::state_of(Some(acting)), place);
+   crate::voice_watch::watch(acting, &key, still, wait)?;
+   confirmed(&expected, deadline, already)?;
+   Ok(voice_self::state_of(Some(acting)).reply())
+}
+
+/// Whether `state`, an account's own voice state, is in the call of the
+/// stream at `place`.
+#[cfg(all(target_os = "linux", x86_desktop))]
+fn in_stream_call(state: &voice_self::OwnVoice, place: StreamPlace) -> Result<(), String> {
    let channel = state.channel_id.as_deref().and_then(|id| id.parse::<u64>().ok());
    let guild = state.guild_id.as_deref().and_then(|id| id.parse::<u64>().ok());
    if channel != Some(place.channel) || guild != place.guild {
       return Err("the account is not in that stream's call".to_owned());
    }
-   let key = place.key();
-   let wait = phoenix_runtime::discord::command_wait().map_or(WATCHED, |wait| wait.min(WATCHED));
-   let deadline = Instant::now() + wait;
-   let asked = voice_self::watch_asks();
-   crate::voice_watch::watch(acting, &key, wait)?;
-   if !voice_self::wait_watch(acting, &key, asked, deadline) {
-      log::info!("compat: watching, the account's own Stream Watch has not gone out yet");
+   Ok(())
+}
+
+/// Whether a watch Discord took went through: its account's own Stream Watch
+/// for that stream went out by `deadline`, or, with none, the account was
+/// already known to watch that stream before the watch (`already`) and still
+/// is (Discord need not send another for a stream it has open).
+#[cfg(all(target_os = "linux", x86_desktop))]
+fn confirmed(expected: &voice_self::WatchWait, deadline: Instant, already: bool) -> Result<(), String> {
+   if expected.wait(deadline) {
+      return Ok(());
    }
-   Ok(voice_self::state_of(Some(acting)).reply())
+   if already && voice_self::watching(expected.user(), expected.key()) {
+      log::info!("compat: watching a stream already open, no new Stream Watch went out");
+      return Ok(());
+   }
+   Err("Discord took the watch, but the account's own Stream Watch did not go out in time".to_owned())
 }
 
 #[cfg(not(all(target_os = "linux", x86_desktop)))]
@@ -757,5 +786,55 @@ mod tests {
       for bad in ["", "guild:1:2", "call:1", "call:1:2:3", "guild:+1:2:3", "call:1: 2", "call::2", "other:1:2", "guild:1:2:x"] {
          assert_eq!(stream_place(bad), None, "{bad}");
       }
+   }
+
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   #[test]
+   fn a_watch_counts_only_once_its_stream_watch_went_out() {
+      let (me, streamer) = (900_000_000_000_000_801, "900000000000000802");
+      let key = "guild:900000000000000803:900000000000000804:900000000000000802";
+      let watch = r#"{"op":20,"d":{"stream_key":"guild:900000000000000803:900000000000000804:900000000000000802"}}"#;
+      let soon = || Instant::now() + Duration::from_millis(30);
+      // A send hook dropped it, so nothing went out: no watch.
+      let expected = voice_self::expect_watch(me, key);
+      assert!(confirmed(&expected, soon(), false).is_err());
+      // It went out.
+      let expected = voice_self::expect_watch(me, key);
+      voice_self::sent(watch, me);
+      assert_eq!(confirmed(&expected, soon(), false), Ok(()));
+      // A repeat with no new Stream Watch counts while the account still
+      // watches that stream, and only then.
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000000803","channel_id":"900000000000000804"}}"#, me);
+      voice_self::dispatch(&format!(
+         r#"{{"user_id":"{streamer}","guild_id":"900000000000000803","channel_id":"900000000000000804","self_stream":true}}"#
+      ));
+      assert!(!voice_self::watching(me, key), "joining ends the watches from before");
+      voice_self::sent(watch, me);
+      let already = voice_self::watching(me, key);
+      assert!(already);
+      let expected = voice_self::expect_watch(me, key);
+      assert_eq!(confirmed(&expected, soon(), already), Ok(()));
+      // Closed meanwhile: an error again.
+      voice_self::sent(&watch.replace("\"op\":20", "\"op\":19"), me);
+      let expected = voice_self::expect_watch(me, key);
+      assert!(confirmed(&expected, soon(), already).is_err());
+   }
+
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   #[test]
+   fn a_queued_watch_asks_for_the_call_again() {
+      let me = 900_000_000_000_000_901;
+      let place = stream_place("guild:900000000000000902:900000000000000903:900000000000000904").unwrap();
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000000902","channel_id":"900000000000000903"}}"#, me);
+      assert_eq!(in_stream_call(&voice_self::state_of(Some(me)), place), Ok(()));
+      // Moved to another channel of the same server while the watch waited.
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000000902","channel_id":"900000000000000905"}}"#, me);
+      assert!(in_stream_call(&voice_self::state_of(Some(me)), place).is_err());
+      // Or to a DM call with the same channel number.
+      let call = stream_place("call:900000000000000903:900000000000000904").unwrap();
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":"900000000000000902","channel_id":"900000000000000903"}}"#, me);
+      assert!(in_stream_call(&voice_self::state_of(Some(me)), call).is_err());
+      voice_self::sent(r#"{"op":4,"d":{"guild_id":null,"channel_id":null}}"#, me);
+      assert!(in_stream_call(&voice_self::state_of(Some(me)), place).is_err());
    }
 }

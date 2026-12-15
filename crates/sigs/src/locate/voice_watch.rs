@@ -8,6 +8,12 @@
 //! The key is a `String` (`guild:<server>:<channel>:<user>` or
 //! `call:<channel>:<user>`) the function takes over: it frees it, or hands it
 //! on to the focus.
+//!
+//! That ownership was read through by hand on 2.0.100825 and 2.0.101321
+//! only. The opening and the argument count can't tell an owned `String`
+//! from a borrowed `&String` (both come by pointer, with the text at +8 and
+//! +0x10), and a build that borrowed it would leave the key the loader
+//! allocates to no one, so the watch is found only on those two builds.
 
 use std::collections::{
    BTreeSet,
@@ -48,6 +54,25 @@ const WATCH_OPENING: &str = concat!(
    "48 8b 44 24 20 48 83 f8 02",
 );
 
+/// The GNU build IDs of the Discord executables whose watch was read through
+/// and seen to take the key over: 2.0.100825, then 2.0.101321.
+pub const CHECKED_BUILDS: [&str; 2] = [
+   "d63169eff12bb3b2d558d431230859ba1d5391a4",
+   "26e9f236452a9e7954f29fdb326c02c4d29ada31",
+];
+
+/// Whether build ID `id` (lowercase hex) is one of [`CHECKED_BUILDS`].
+pub fn checked_build(id: Option<&str>) -> Result<(), String> {
+   let id = id.ok_or("this Discord file has no build ID, so its watch's key ownership is unchecked")?;
+   if CHECKED_BUILDS.contains(&id) {
+      return Ok(());
+   }
+   Err(format!(
+      "build {id} is not one whose watch was checked to take the key over (2.0.100825, \
+       2.0.101321)"
+   ))
+}
+
 /// [`WATCH_OPENING`] as bytes, `None` for `??`.
 fn opening() -> Vec<Option<u8>> {
    WATCH_OPENING
@@ -65,8 +90,10 @@ pub struct WatchStream {
 }
 
 /// The one function loading the `"watch stream"` label that reaches the
-/// watch op, when it opens as [`WATCH_OPENING`] and reads no stack argument.
+/// watch op, when it opens as [`WATCH_OPENING`] and reads no stack argument,
+/// on one of [`CHECKED_BUILDS`] only.
 pub fn watch_stream(ix: &Index<'_>) -> Found<WatchStream> {
+   checked_build(ix.image.build_id.as_ref().map(ToString::to_string).as_deref())?;
    let labelled = ix
       .literal(WATCH_LABEL)
       .iter()
@@ -147,5 +174,42 @@ mod tests {
          .collect::<Vec<_>>();
       assert_eq!(open, [0x23, 0x24, 0x25, 0x26]);
       assert_eq!(opening[0x21..0x23], [Some(0xff), Some(0x15)]);
+   }
+
+   #[test]
+   fn only_the_checked_builds_are_watched() {
+      for id in CHECKED_BUILDS {
+         assert_eq!(checked_build(Some(id)), Ok(()));
+      }
+      // The same opening on another build may borrow the key: refused.
+      for other in [
+         None,
+         Some(""),
+         Some("d63169eff12bb3b2d558d431230859ba1d5391a5"),
+         Some("D63169EFF12BB3B2D558D431230859BA1D5391A4"),
+         Some("26e9f236452a9e7954f29fdb326c02c4d29ada31ff"),
+      ] {
+         assert!(checked_build(other).is_err(), "{other:?}");
+      }
+   }
+
+   #[test]
+   fn the_locator_asks_the_build_first() {
+      let hex = |id: &str| {
+         (0..id.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&id[at..at + 2], 16).unwrap())
+            .collect::<Vec<_>>()
+      };
+      let mut image = crate::index::test_image::image(phoenix_hook::image::Format::Elf, vec![0xC3; 0x100]);
+      let found = |image: &phoenix_hook::image::Image<'_>| {
+         watch_stream(&Index::new(image, crate::index::Isa::Aarch64)).unwrap_err()
+      };
+      assert!(found(&image).contains("no build ID"));
+      image.build_id = phoenix_hook::image::BuildId::from_bytes(&hex("d63169eff12bb3b2d558d431230859ba1d5391a5"));
+      assert!(found(&image).contains("not one whose watch was checked"));
+      // A checked build goes on to the search itself.
+      image.build_id = phoenix_hook::image::BuildId::from_bytes(&hex(CHECKED_BUILDS[1]));
+      assert!(found(&image).contains("no function loads"));
    }
 }

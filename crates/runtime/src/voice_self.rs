@@ -5,8 +5,9 @@
 //! when it joins, leaves, mutes or deafens, which carry its intent at once,
 //! and Discord's `VOICE_STATE_UPDATE` dispatches, kept for every user by id,
 //! which also carry the server's mute and the Go Live flag. Op 4 has no user
-//! id, so it counts for the account in front at the moment it is sent, the
-//! one whose window acts. The reply has the command's shape: `channel_id` and
+//! id, so it counts for the account whose gateway socket sent it (the caller
+//! tells, from the socket's Identify or Resume), and only once the socket took
+//! it. The reply has the command's shape: `channel_id` and
 //! `guild_id` (null outside a call), `connected`, `self_mute`, `self_deaf`,
 //! `self_video`, `streaming`, `mute` and `muted` (the server's), `deaf` and
 //! `suppress`. libdiscord's `muted` also counted the input device's own mute
@@ -14,7 +15,10 @@
 //! mute alone.
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    sync::{
       Condvar,
       Mutex,
@@ -103,16 +107,23 @@ pub fn front() -> Option<u64> {
 }
 
 fn change(user: u64, apply: impl FnOnce(&mut OwnVoice)) {
-   let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
-   let state = states.1.entry(user).or_default();
-   let before = state.clone();
-   apply(state);
-   if *state != before {
-      states.0 += 1;
-      CHANGED.notify_all();
-   }
-   if states.1.len() > KEPT_USERS {
-      states.1.retain(|_, state| state.channel_id.is_some());
+   let stopped = {
+      let mut states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
+      let state = states.1.entry(user).or_default();
+      let before = state.clone();
+      apply(state);
+      let stopped = before.streaming && !state.streaming;
+      if *state != before {
+         states.0 += 1;
+         CHANGED.notify_all();
+      }
+      if states.1.len() > KEPT_USERS {
+         states.1.retain(|_, state| state.channel_id.is_some());
+      }
+      stopped
+   };
+   if stopped {
+      stream_ended(user);
    }
 }
 
@@ -264,108 +275,271 @@ pub fn wants(frame_json: &str) -> bool {
       .any(|needle| frame_json.contains(needle))
 }
 
-/// The user a stream key names, its last part (`guild:<server>:<channel>:<user>`
-/// or `call:<channel>:<user>`).
-fn streamer(key: &str) -> Option<u64> {
-   key.rsplit(':').next()?.parse().ok()
+/// The channel and the user a stream key names, its last two parts
+/// (`guild:<server>:<channel>:<user>` or `call:<channel>:<user>`).
+fn stream_of(key: &str) -> Option<(&str, u64)> {
+   let mut parts = key.rsplit(':');
+   let user = parts.next()?.parse().ok()?;
+   let channel = parts.next().filter(|channel| !channel.is_empty())?;
+   Some((channel, user))
 }
 
-/// A count of all Stream Watch asks, and by account the last key it asked
-/// for with the count then.
-type Watches = (u64, BTreeMap<u64, (u64, String)>);
+/// A watch waiting for its account's own Stream Watch, and whether one for
+/// its stream went out since it began waiting.
+struct Pending {
+   user: u64,
+   key:  String,
+   seen: bool,
+}
 
-/// Each account's Stream Watch asks (op 20) as they went out.
-static WATCHES: Mutex<Watches> = Mutex::new((0, BTreeMap::new()));
+/// What is known of each account's stream watching: the watches waiting for
+/// their own Stream Watch (op 20), by a number of their own, and by account
+/// the streams it sent a Stream Watch for that nothing has ended since.
+struct Watches {
+   next:     u64,
+   pending:  BTreeMap<u64, Pending>,
+   watching: BTreeMap<u64, BTreeSet<String>>,
+}
+
+static WATCHES: Mutex<Watches> = Mutex::new(Watches {
+   next:     0,
+   pending:  BTreeMap::new(),
+   watching: BTreeMap::new(),
+});
 static WATCHED: Condvar = Condvar::new();
 
-fn asked_to_watch(user: u64, key: String) {
+fn watches() -> std::sync::MutexGuard<'static, Watches> {
+   WATCHES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `user`'s own Stream Watch for `key` went out: every watch waiting for that
+/// one sees it, whatever else went out before it looks.
+fn watched(user: u64, key: String) {
    {
-      let mut watches = WATCHES.lock().unwrap_or_else(PoisonError::into_inner);
-      watches.0 += 1;
-      let count = watches.0;
-      watches.1.insert(user, (count, key));
+      let mut watches = watches();
+      for pending in watches.pending.values_mut() {
+         if pending.user == user && pending.key == key {
+            pending.seen = true;
+         }
+      }
+      watches.watching.entry(user).or_default().insert(key);
    }
    WATCHED.notify_all();
 }
 
-/// The count of Stream Watch asks so far, for [`wait_watch`].
-#[must_use]
-pub fn watch_asks() -> u64 {
-   WATCHES.lock().unwrap_or_else(PoisonError::into_inner).0
-}
-
-/// Waits until `deadline` for `user`'s own Stream Watch for `key` after ask
-/// `after` (from [`watch_asks`]); whether it went out.
-#[must_use]
-pub fn wait_watch(user: u64, key: &str, after: u64, deadline: std::time::Instant) -> bool {
-   let mut watches = WATCHES.lock().unwrap_or_else(PoisonError::into_inner);
-   loop {
-      if watches
-         .1
-         .get(&user)
-         .is_some_and(|(count, asked)| *count > after && asked == key)
-      {
-         return true;
-      }
-      let left = deadline.saturating_duration_since(std::time::Instant::now());
-      if left.is_zero() {
-         return false;
-      }
-      watches = WATCHED
-         .wait_timeout(watches, left)
-         .unwrap_or_else(PoisonError::into_inner)
-         .0;
+/// `user` stopped streaming: nobody watches their stream any more.
+fn stream_ended(user: u64) {
+   let mut watches = watches();
+   for keys in watches.watching.values_mut() {
+      keys.retain(|key| stream_of(key).is_none_or(|(_, streamer)| streamer != user));
    }
 }
 
-/// Takes a frame the client sent as `frame_json`, exactly as it went out.
+/// A watch waiting for its account's own Stream Watch for one stream, from
+/// [`expect_watch`]. It stops waiting when dropped.
+#[must_use]
+pub struct WatchWait {
+   id:   u64,
+   user: u64,
+   key:  String,
+}
+
+/// Starts waiting for `user`'s own Stream Watch for stream `key`.
 ///
-/// `me` is the account in front when the client handed the frame over,
-/// before any send hook ran. Taken: its own Voice State Update (op 4), Go
-/// Live's start (op 18) and end (op 19, which also ends watching someone
-/// else's stream: that one names the other user), and Stream Watch (op 20).
-pub fn sent(frame_json: &str, me: u64) {
+/// Called before the watch is queued, so its Stream Watch can't go out
+/// unseen; each one that goes out after this counts, whatever went out after
+/// it.
+pub fn expect_watch(user: u64, key: &str) -> WatchWait {
+   let mut watches = watches();
+   watches.next += 1;
+   let id = watches.next;
+   watches.pending.insert(id, Pending {
+      user,
+      key: key.to_owned(),
+      seen: false,
+   });
+   drop(watches);
+   WatchWait {
+      id,
+      user,
+      key: key.to_owned(),
+   }
+}
+
+impl WatchWait {
+   /// The account it waits for.
+   #[must_use]
+   pub const fn user(&self) -> u64 {
+      self.user
+   }
+
+   /// The stream it waits for.
+   #[must_use]
+   pub fn key(&self) -> &str {
+      &self.key
+   }
+
+   /// Waits until `deadline` for the Stream Watch; whether it went out.
+   #[must_use]
+   pub fn wait(&self, deadline: std::time::Instant) -> bool {
+      let mut watches = watches();
+      loop {
+         if watches.pending.get(&self.id).is_some_and(|pending| pending.seen) {
+            return true;
+         }
+         let left = deadline.saturating_duration_since(std::time::Instant::now());
+         if left.is_zero() {
+            return false;
+         }
+         watches = WATCHED
+            .wait_timeout(watches, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+      }
+   }
+}
+
+impl Drop for WatchWait {
+   fn drop(&mut self) {
+      watches().pending.remove(&self.id);
+   }
+}
+
+/// Whether `user` is known to be watching stream `key`.
+///
+/// Its own Stream Watch for it went out, it has not ended that watch (op 19)
+/// nor left the call since, and the streamer is still seen streaming in that
+/// call.
+#[must_use]
+pub fn watching(user: u64, key: &str) -> bool {
+   let Some((channel, streamer)) = stream_of(key) else {
+      return false;
+   };
+   if !watches().watching.get(&user).is_some_and(|keys| keys.contains(key)) {
+      return false;
+   }
+   let states = STATES.lock().unwrap_or_else(PoisonError::into_inner);
+   let in_call = |id| {
+      states
+         .1
+         .get(&id)
+         .filter(|state| state.channel_id.as_deref() == Some(channel))
+   };
+   in_call(user).is_some() && in_call(streamer).is_some_and(|state| state.streaming)
+}
+
+/// What a voice frame the client sends changes, read before the frame goes
+/// out (the socket takes its text over) and applied by [`took`] once the
+/// socket accepted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent {
+   /// Voice State Update (op 4): the channel (none: left) and its server,
+   /// and the switches it carries.
+   VoiceState {
+      channel_id: Option<String>,
+      guild_id:   Option<String>,
+      self_mute:  Option<bool>,
+      self_deaf:  Option<bool>,
+      self_video: Option<bool>,
+   },
+   /// Go Live's start (op 18).
+   StreamStart,
+   /// Stream Delete (op 19), with its stream key: the account's own Go Live
+   /// ending, or its watch of someone else's stream.
+   StreamEnd(Option<String>),
+   /// Stream Watch (op 20), with its stream key.
+   StreamWatch(String),
+}
+
+/// What `frame_json`, a frame the client sends, changes; `None` for a frame
+/// that changes nothing here.
+///
+/// Read: its own Voice State Update (op 4), Go Live's start (op 18) and end
+/// (op 19, which also ends watching someone else's stream: that one names the
+/// other user), and Stream Watch (op 20).
+#[must_use]
+pub fn read_sent(frame_json: &str) -> Option<Sent> {
    if !wants(frame_json) {
-      return;
+      return None;
    }
    let Ok(Frame { op, d: Some(d) }) = serde_json::from_str::<Frame>(frame_json) else {
-      return;
+      return None;
    };
    let text = |key: &str| d.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
    let flag = |key: &str| d.get(key).and_then(serde_json::Value::as_bool);
    match op {
       4 => {
+         Some(Sent::VoiceState {
+            channel_id: text("channel_id"),
+            guild_id:   text("guild_id"),
+            self_mute:  flag("self_mute"),
+            self_deaf:  flag("self_deaf"),
+            self_video: flag("self_video"),
+         })
+      },
+      18 => Some(Sent::StreamStart),
+      19 => Some(Sent::StreamEnd(text("stream_key"))),
+      20 => text("stream_key").map(Sent::StreamWatch),
+      _ => None,
+   }
+}
+
+/// Applies `sent` for `me`, the account whose gateway socket accepted it.
+pub fn took(sent: Sent, me: u64) {
+   match sent {
+      Sent::VoiceState {
+         channel_id,
+         guild_id,
+         self_mute,
+         self_deaf,
+         self_video,
+      } => {
+         let mut moved = false;
          change(me, |state| {
-            let channel = text("channel_id");
-            if channel != state.channel_id {
+            if channel_id != state.channel_id {
+               moved = true;
                state.streaming = false;
                state.mute = false;
                state.deaf = false;
                state.suppress = false;
             }
-            state.guild_id = if channel.is_some() { text("guild_id") } else { None };
-            state.channel_id = channel;
-            if let Some(value) = flag("self_mute") {
+            state.guild_id = if channel_id.is_some() { guild_id } else { None };
+            state.channel_id = channel_id;
+            if let Some(value) = self_mute {
                state.self_mute = value;
             }
-            if let Some(value) = flag("self_deaf") {
+            if let Some(value) = self_deaf {
                state.self_deaf = value;
             }
-            if let Some(value) = flag("self_video") {
+            if let Some(value) = self_video {
                state.self_video = value;
             }
          });
-      },
-      18 => change(me, |state| state.streaming = state.channel_id.is_some()),
-      19 if text("stream_key").is_none_or(|key| streamer(&key) == Some(me)) => {
-         change(me, |state| state.streaming = false);
-      },
-      20 => {
-         if let Some(key) = text("stream_key") {
-            asked_to_watch(me, key);
+         // Leaving or changing calls ends every watch in the old one.
+         if moved {
+            watches().watching.remove(&me);
          }
       },
-      _ => {},
+      Sent::StreamStart => change(me, |state| state.streaming = state.channel_id.is_some()),
+      Sent::StreamEnd(key) => {
+         if let Some(key) = &key
+            && let Some(keys) = watches().watching.get_mut(&me)
+         {
+            keys.remove(key);
+         }
+         if key.as_deref().is_none_or(|key| stream_of(key).map(|(_, user)| user) == Some(me)) {
+            change(me, |state| state.streaming = false);
+         }
+      },
+      Sent::StreamWatch(key) => watched(me, key),
+   }
+}
+
+/// Takes a frame the client sent as `frame_json`, exactly as it went out, for
+/// `me`, the account whose socket sent it: [`read_sent`], then [`took`].
+pub fn sent(frame_json: &str, me: u64) {
+   if let Some(sent) = read_sent(frame_json) {
+      took(sent, me);
    }
 }
 
@@ -463,22 +637,81 @@ mod tests {
    }
 
    #[test]
-   fn a_watch_ask_is_seen_after_the_count_taken() {
+   fn a_watch_waits_for_its_own_stream_watch() {
       let me = 900_000_000_000_000_501;
       let key = "call:81:900000000000000502";
-      let before = watch_asks();
+      let expected = expect_watch(me, key);
       std::thread::spawn(move || {
          std::thread::sleep(Duration::from_millis(20));
          sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000503"}}"#, me);
          sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000502"}}"#, me);
       });
       let deadline = std::time::Instant::now() + Duration::from_secs(5);
-      assert!(wait_watch(me, key, before, deadline));
-      // An ask from before the count, or another account's, doesn't count.
-      let now = watch_asks();
+      assert!(expected.wait(deadline));
+      // One from before the wait began, or another account's, doesn't count.
       let soon = std::time::Instant::now() + Duration::from_millis(30);
-      assert!(!wait_watch(me, key, now, soon));
-      assert!(!wait_watch(900_000_000_000_000_504, key, before, soon));
+      assert!(!expect_watch(me, key).wait(soon));
+      let other = expect_watch(900_000_000_000_000_504, key);
+      sent(r#"{"op":20,"d":{"stream_key":"call:81:900000000000000502"}}"#, me);
+      assert!(!other.wait(std::time::Instant::now() + Duration::from_millis(30)));
+   }
+
+   #[test]
+   fn two_watches_on_one_account_each_see_their_own() {
+      let me = 900_000_000_000_000_511;
+      let (x, y) = ("call:82:900000000000000512", "call:82:900000000000000513");
+      let for_x = expect_watch(me, x);
+      let for_y = expect_watch(me, y);
+      // X's Stream Watch and then Y's go out before X's watch looks.
+      sent(r#"{"op":20,"d":{"stream_key":"call:82:900000000000000512"}}"#, me);
+      sent(r#"{"op":20,"d":{"stream_key":"call:82:900000000000000513"}}"#, me);
+      let now = std::time::Instant::now();
+      assert!(for_x.wait(now), "Y's Stream Watch must not erase X's");
+      assert!(for_y.wait(now));
+      // A finished wait is gone.
+      let id = for_x.id;
+      drop(for_x);
+      assert!(!watches().pending.contains_key(&id));
+   }
+
+   #[test]
+   fn watching_lasts_until_something_ends_it() {
+      let (me, streamer) = (900_000_000_000_000_521, 900_000_000_000_000_522);
+      let key = "guild:83:84:900000000000000522";
+      sent(r#"{"op":4,"d":{"guild_id":"83","channel_id":"84"}}"#, me);
+      dispatch(r#"{"user_id":"900000000000000522","channel_id":"84","guild_id":"83","self_stream":true}"#);
+      assert!(!watching(me, key), "no Stream Watch went out yet");
+      sent(r#"{"op":20,"d":{"stream_key":"guild:83:84:900000000000000522"}}"#, me);
+      assert!(watching(me, key));
+      assert!(!watching(900_000_000_000_000_523, key));
+      // Closing it (op 19 with the streamer's key) ends it.
+      sent(r#"{"op":19,"d":{"stream_key":"guild:83:84:900000000000000522"}}"#, me);
+      assert!(!watching(me, key));
+      // So does leaving the call.
+      sent(r#"{"op":20,"d":{"stream_key":"guild:83:84:900000000000000522"}}"#, me);
+      assert!(watching(me, key));
+      sent(r#"{"op":4,"d":{"guild_id":"83","channel_id":"85"}}"#, me);
+      sent(r#"{"op":4,"d":{"guild_id":"83","channel_id":"84"}}"#, me);
+      assert!(!watching(me, key));
+      // And the streamer stopping, even once they go live again.
+      sent(r#"{"op":20,"d":{"stream_key":"guild:83:84:900000000000000522"}}"#, me);
+      assert!(watching(me, key));
+      dispatch(r#"{"user_id":"900000000000000522","channel_id":"84","guild_id":"83","self_stream":false}"#);
+      assert!(!watching(me, key));
+      dispatch(r#"{"user_id":"900000000000000522","channel_id":"84","guild_id":"83","self_stream":true}"#);
+      assert!(!watching(me, key));
+      assert!(state_of(Some(streamer)).streaming);
+   }
+
+   #[test]
+   fn a_frame_is_read_whole_before_it_goes_out() {
+      assert_eq!(
+         read_sent(r#"{"op":20,"d":{"stream_key":"call:1:2"}}"#),
+         Some(Sent::StreamWatch("call:1:2".to_owned()))
+      );
+      assert_eq!(read_sent(r#"{"op":19,"d":{}}"#), Some(Sent::StreamEnd(None)));
+      assert_eq!(read_sent(r#"{"op":20,"d":{}}"#), None);
+      assert_eq!(read_sent(r#"{"op":1,"d":4}"#), None);
    }
 
    #[test]

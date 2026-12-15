@@ -564,7 +564,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(any(x86_desktop, arm64_desktop))]
    feature("voice_join", || voice_join::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
-   feature("voice_watch", || voice_watch::install(&ix));
+   feature("voice_watch", || voice_watch::install(&image, &ix));
    feature("stream", || stream::install(&image, &ix));
    #[cfg(all(target_os = "linux", x86_desktop))]
    feature("wheel", || wheel::install(&image, &ix));

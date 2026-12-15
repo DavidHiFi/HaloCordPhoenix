@@ -393,29 +393,45 @@ static SOCKET_ACCOUNTS: Mutex<VecDeque<(usize, u64)>> = Mutex::new(VecDeque::new
 const KEPT_SOCKETS: usize = 16;
 
 /// The account the socket at `at` speaks for, for a frame that may carry a
-/// presence (`None` for any other). An Identify or Resume names it by its
-/// credential, compared with each signed-in account's own and not kept; a
-/// socket never told is not counted.
+/// presence or the account's own voice state, Go Live or Stream Watch (`None`
+/// for any other). An Identify or Resume names it by its credential, compared
+/// with each signed-in account's own and not kept; a socket never told is not
+/// counted.
 fn socket_account(at: usize, text: &str) -> Option<u64> {
+   socket_account_in(&SOCKET_ACCOUNTS, at, text, |credential| {
+      signed_in_accounts().into_iter().find(|account| {
+         crate::clients::signed_in_credentials_of(&account.to_string())
+            .iter()
+            .any(|held| held.as_slice() == credential.as_bytes())
+      })
+   })
+}
+
+/// [`socket_account`] over `sockets`, with `named` telling the signed-in
+/// account a credential belongs to.
+fn socket_account_in(
+   sockets: &Mutex<VecDeque<(usize, u64)>>,
+   at: usize,
+   text: &str,
+   named: impl FnOnce(&str) -> Option<u64>,
+) -> Option<u64> {
    let resumes = text.contains("\"op\":6");
-   if !phoenix_runtime::own_presence::wants(text) && !resumes {
+   let counted =
+      phoenix_runtime::own_presence::wants(text) || phoenix_runtime::voice_self::wants(text);
+   if !counted && !resumes {
       return None;
    }
    let Some(credential) = phoenix_runtime::own_presence::credential(text) else {
-      return SOCKET_ACCOUNTS
+      return sockets
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
          .iter()
          .find(|(socket, _)| *socket == at)
          .map(|(_, account)| *account);
    };
-   let account = signed_in_accounts().into_iter().find(|account| {
-      crate::clients::signed_in_credentials_of(&account.to_string())
-         .iter()
-         .any(|held| held.as_slice() == credential.as_bytes())
-   });
+   let account = named(&credential);
    drop(credential);
-   let mut sockets = SOCKET_ACCOUNTS.lock().unwrap_or_else(PoisonError::into_inner);
+   let mut sockets = sockets.lock().unwrap_or_else(PoisonError::into_inner);
    sockets.retain(|(socket, _)| *socket != at);
    let account = account?;
    if sockets.len() >= KEPT_SOCKETS {
@@ -454,6 +470,10 @@ unsafe extern "C" fn start_send_detour(
       .expect("start_send_detour only runs after INSTALLED is set");
 
    let mut dropped = false;
+   // A voice frame's change and the account whose socket sends it, read
+   // before the socket takes the frame's text over and applied only once it
+   // accepted the frame.
+   let mut voice = None;
    if !item.is_null()
       && panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: item is an owned WsMessage passed indirectly to start_send.
@@ -474,17 +494,18 @@ unsafe extern "C" fn start_send_detour(
          if !text.trim_start().starts_with('{') {
             return;
          }
-         // The account in front as the client hands the frame over, before
-         // any hook can run long enough for a switch.
-         let voice_of = phoenix_runtime::voice_self::wants(text)
-            .then(phoenix_runtime::voice_self::front)
-            .flatten();
-         let presence_of = socket_account(this.addr(), text);
+         // The account this socket speaks for, never the one in front: an
+         // account's socket may send after another came in front.
+         let account = socket_account(this.addr(), text);
+         let voice_of = phoenix_runtime::voice_self::wants(text).then_some(account).flatten();
+         let presence_of = account;
+         let voice_in = |out: &str| {
+            let me = voice_of?;
+            Some((phoenix_runtime::voice_self::read_sent(out)?, me))
+         };
          match observe_send(text) {
             SendAction::Pass => {
-               if let Some(me) = voice_of {
-                  phoenix_runtime::voice_self::sent(text, me);
-               }
+               voice = voice_in(text);
                if let Some(me) = presence_of {
                   phoenix_runtime::own_presence::sent(text, me);
                }
@@ -501,9 +522,7 @@ unsafe extern "C" fn start_send_detour(
                // What actually goes out: the original when the replacement
                // could not be installed.
                let out = if replaced { &new_json } else { text };
-               if let Some(me) = voice_of {
-                  phoenix_runtime::voice_self::sent(out, me);
-               }
+               voice = voice_in(out);
                if let Some(me) = presence_of {
                   phoenix_runtime::own_presence::sent(out, me);
                }
@@ -524,7 +543,19 @@ unsafe extern "C" fn start_send_detour(
    }
 
    // SAFETY: forwards to original SocketSink::start_send with the original or rewritten message.
-   unsafe { (installed.start_send)(sret, this, item) }
+   let result = unsafe { (installed.start_send)(sret, this, item) };
+   if let Some((sent, me)) = voice {
+      // SAFETY: start_send wrote its Result<(), WsError> to sret, whose
+      // first word is ok_tag for Ok(()) and anything else for an error.
+      let accepted = !sret.is_null() && unsafe { sret.cast::<u64>().read() } == installed.ok_tag;
+      if accepted
+         && panic::catch_unwind(AssertUnwindSafe(|| phoenix_runtime::voice_self::took(sent, me)))
+            .is_err()
+      {
+         log::error!("gateway send: keeping a sent voice frame panicked");
+      }
+   }
+   result
 }
 
 unsafe fn free_host_vec(vec: &mut RawVec, installed: &Installed) {
@@ -569,5 +600,120 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
    vec.ptr = new_ptr;
    vec.len = new_len;
    true
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::atomic::{
+      AtomicBool,
+      Ordering,
+   };
+
+   use super::*;
+
+   #[test]
+   fn voice_frames_count_for_their_own_socket() {
+      let sockets = Mutex::new(VecDeque::new());
+      let named = |credential: &str| {
+         match credential {
+            "made-up-a" => Some(11),
+            "made-up-b" => Some(12),
+            _ => None,
+         }
+      };
+      let (a, b) = (0x1000, 0x2000);
+      let identify = r#"{"op":2,"d":{"token":"made-up-a","properties":{}}}"#;
+      assert_eq!(socket_account_in(&sockets, a, identify, named), Some(11));
+      let resume = r#"{"op":6,"d":{"token":"made-up-b","session_id":"s","seq":1}}"#;
+      assert_eq!(socket_account_in(&sockets, b, resume, named), Some(12));
+      // A's Stream Watch, Stream Delete and Voice State Update stay A's,
+      // whoever is in front when its socket sends them.
+      let watch = r#"{"op":20,"d":{"stream_key":"call:1:2"}}"#;
+      assert_eq!(socket_account_in(&sockets, a, watch, named), Some(11));
+      let ended = r#"{"op":19,"d":{"stream_key":"call:1:11"}}"#;
+      assert_eq!(socket_account_in(&sockets, a, ended, named), Some(11));
+      assert_eq!(socket_account_in(&sockets, b, ended, named), Some(12));
+      let left = r#"{"op":4,"d":{"channel_id":null,"guild_id":null}}"#;
+      assert_eq!(socket_account_in(&sockets, a, left, named), Some(11));
+      // A socket never told counts for no one, and a heartbeat for nobody.
+      assert_eq!(socket_account_in(&sockets, 0x3000, watch, named), None);
+      assert_eq!(socket_account_in(&sockets, a, r#"{"op":1,"d":5}"#, named), None);
+      // An Identify no signed-in account's credential matches forgets it.
+      let stranger = r#"{"op":2,"d":{"token":"made-up-c"}}"#;
+      assert_eq!(socket_account_in(&sockets, a, stranger, named), None);
+      assert_eq!(socket_account_in(&sockets, a, watch, named), None);
+   }
+
+   /// `start_send`'s `Ok(())` for [`sink`].
+   const OK: u64 = u64::MAX - 1;
+   /// Whether [`sink`] accepts the frame.
+   static ACCEPT: AtomicBool = AtomicBool::new(false);
+
+   /// A socket's `start_send`: it takes the frame over and accepts it, or
+   /// fails as a closing socket does, as [`ACCEPT`] says.
+   unsafe extern "C" fn sink(sret: *mut c_void, _this: *mut c_void, item: *mut RawWsMessage) -> *mut c_void {
+      // SAFETY: [`send`]'s frame, the parts of a `Vec` it gave up.
+      let message = unsafe { item.read() };
+      // SAFETY: as above.
+      drop(unsafe { Vec::from_raw_parts(message.payload.ptr, message.payload.len, message.payload.cap) });
+      let tag = if ACCEPT.load(Ordering::SeqCst) { OK } else { 0 };
+      // SAFETY: [`send`]'s result word.
+      unsafe { sret.cast::<u64>().write(tag) };
+      sret
+   }
+
+   /// Sends `frame` through the send hook on the socket at `at`; the word
+   /// `start_send` answered.
+   fn send(at: usize, frame: &str) -> u64 {
+      INSTALLED.get_or_init(|| {
+         Installed {
+            start_send:   sink,
+            ok_tag:       OK,
+            host_alloc:   None,
+            host_dealloc: None,
+         }
+      });
+      let mut bytes = std::mem::ManuallyDrop::new(frame.as_bytes().to_vec());
+      let mut message = RawWsMessage {
+         tag:     WS_MESSAGE_TEXT_TAG,
+         payload: RawVec {
+            cap: bytes.capacity(),
+            ptr: bytes.as_mut_ptr(),
+            len: bytes.len(),
+         },
+      };
+      let mut result = 0_u64;
+      // SAFETY: an owned text frame and a result word, as the gateway passes
+      // them; `sink` takes the frame over.
+      unsafe {
+         start_send_detour(
+            (&raw mut result).cast(),
+            ptr::without_provenance_mut(at),
+            &raw mut message,
+         );
+      }
+      result
+   }
+
+   #[test]
+   fn a_stream_watch_counts_once_the_socket_took_it() {
+      let (at, me) = (0x7000, 900_000_000_000_001_001);
+      let key = "call:900000000000001002:900000000000001003";
+      let frame = r#"{"op":20,"d":{"stream_key":"call:900000000000001002:900000000000001003"}}"#;
+      SOCKET_ACCOUNTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .push_back((at, me));
+      let expected = phoenix_runtime::voice_self::expect_watch(me, key);
+      // The socket is closing: start_send fails, so nothing went out.
+      ACCEPT.store(false, Ordering::SeqCst);
+      assert_ne!(send(at, frame), OK);
+      assert!(!expected.wait(Instant::now()), "seen before the socket accepted it");
+      // Accepted: it counts, for the socket's own account (nobody is in
+      // front in a test).
+      ACCEPT.store(true, Ordering::SeqCst);
+      assert_eq!(send(at, frame), OK);
+      assert!(expected.wait(Instant::now()));
+   }
 }
 
