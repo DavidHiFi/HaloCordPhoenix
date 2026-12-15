@@ -621,6 +621,9 @@ fn check(
                         )
                      })
                });
+               checks.report("voice watch stream", || {
+                  locate::voice_watch::watch_stream(ix).map(|found| at(found.watch))
+               });
                checks.report("va scaler lookup", || {
                   locate::video::va_scaler(ix).map(|skip| at(skip.site))
                });

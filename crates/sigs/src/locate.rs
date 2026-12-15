@@ -118,6 +118,7 @@ pub mod views;
 #[cfg(desktop_locators)]
 pub mod video_policy;
 pub mod voice_join;
+pub mod voice_watch;
 #[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
