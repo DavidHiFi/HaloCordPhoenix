@@ -268,20 +268,13 @@ impl Websocket {
             },
          }
       }
-      loop {
-         match self.next_frame() {
-            Ok(Some(Received::Text(text))) => return Received::Text(text),
-            Ok(Some(Received::Waiting)) => return Received::Waiting,
-            Ok(Some(Received::Closed)) => {
-               self.closed = true;
-               return Received::Closed;
-            },
-            Ok(None) => return Received::Waiting,
-            Err(()) => {
-               self.closed = true;
-               return Received::Closed;
-            },
-         }
+      match self.next_frame() {
+         Ok(Some(Received::Text(text))) => Received::Text(text),
+         Ok(Some(Received::Waiting) | None) => Received::Waiting,
+         Ok(Some(Received::Closed)) | Err(()) => {
+            self.closed = true;
+            Received::Closed
+         },
       }
    }
 
