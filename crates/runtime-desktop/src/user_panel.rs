@@ -161,9 +161,15 @@ const CARD_GAP_PX: f32 = 6.0;
 /// How round a card's corners are, like the account area's.
 const CARD_RADIUS_PX: f32 = 8.0;
 /// How far Mute's left edge is from the account row's right edge, and the
-/// row's buttons from its bottom, on 2.0.101321.
+/// name button's hover box from the row's bottom, on 2.0.101321.
 const MUTE_RIGHT_PX: f32 = 158.0;
-const MUTE_BOTTOM_PX: f32 = 12.0;
+const MUTE_BOTTOM_PX: f32 = 5.0;
+/// How much of the name button's right end the account buttons hide, and
+/// how tall that strip is, so its hover box stops short of them.
+const NAME_TRIM_PX: f32 = 24.0;
+const NAME_TRIM_HEIGHT_PX: f32 = 50.0;
+/// Room under the buttons, so they stay centered on Mute.
+const NAME_TRIM_LIFT_PX: f32 = 8.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -468,6 +474,9 @@ fn account_card(top: f32) -> Option<RawDiv> {
 /// `Div::id` names `account-input-pair` for the buttons to join, and the
 /// row in front of Mute only takes them laid over it. Mute sits a fixed
 /// distance from the row's right edge, and the row ends the host div.
+///
+/// The name button still spans to Mute under them, so they sit on the
+/// account area's color, with room ahead, and its hover box ends short of them.
 fn account_overlay() -> Option<RawDiv> {
    let row = crate::composer::buttons::account_row()?;
    let mut over = h_row(0.0, false)?;
@@ -476,6 +485,11 @@ fn account_overlay() -> Option<RawDiv> {
       s.length(s.at.inset[1], zoomed(MUTE_RIGHT_PX));
       s.length(s.at.inset[2], zoomed(MUTE_BOTTOM_PX));
       s.set(s.at.align_items, ALIGN_CENTER);
+      s.length(s.at.size[1], zoomed(NAME_TRIM_HEIGHT_PX));
+      s.length(s.at.padding[3], zoomed(NAME_TRIM_PX));
+      s.length(s.at.padding[2], zoomed(NAME_TRIM_LIFT_PX));
+      let palette = mana_theme::sunbird_palette();
+      s.solid_background(mana_theme::color_to_hsla(palette.bg_surface, None));
    });
    Some(push_div(over, row))
 }
