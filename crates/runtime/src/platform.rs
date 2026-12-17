@@ -49,6 +49,8 @@ pub enum MountSlot {
    AccountActions,
    HeaderActions,
    ServerList,
+   /// The title bar row over the window's content, at its right end. Desktop only.
+   TitleBar,
    /// Beside the search bar in the GIF picker.
    GifPicker,
 }

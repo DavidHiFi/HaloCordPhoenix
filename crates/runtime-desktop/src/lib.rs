@@ -121,6 +121,8 @@ mod streamer_mode;
 mod sticker;
 mod stream;
 mod super_reactions;
+#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has the strip to draw in"))]
+mod title_bar;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
@@ -292,6 +294,16 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
       title: page.title.clone(),
       sections,
    }
+}
+
+/// The channel header's icon for `button`. The toolbar draws only Mana icons,
+/// so anything else shows the plugin glyph.
+fn toolbar_glyph(button: &ButtonSpec) -> Option<u16> {
+   let name = match &button.icon {
+      Some(IconSpec::Mana(name)) => Some(name.as_str()),
+      Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
+   };
+   context_menu::map_icon(name).or_else(|| context_menu::map_icon(None))
 }
 
 /// The buttons in a dialog's `footer` tree, in order. A disabled one draws as
@@ -930,6 +942,7 @@ impl Platform for Desktop {
          MountSlot::AccountActions => buttons::account_hooked(),
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
+         MountSlot::TitleBar => title_bar::ready(),
          MountSlot::GifPicker => gif_picker::buttons_ready(),
       };
       if !drawn {
@@ -982,15 +995,19 @@ impl Platform for Desktop {
                icon,
             });
          },
+         Some(MountSlot::TitleBar) => title_bar::set(
+            buttons::Button {
+               id,
+               label,
+               tint,
+               background,
+               icon: button.icon.as_ref().and_then(icons::path),
+            },
+            toolbar_glyph(button),
+            owner,
+         ),
          Some(MountSlot::HeaderActions) => {
-            let name = match &button.icon {
-               Some(IconSpec::Mana(name)) => Some(name.as_str()),
-               Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
-            };
-            // The toolbar draws only Mana icons, so anything else shows the
-            // plugin glyph.
-            let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
-            if let Some(icon) = icon {
+            if let Some(icon) = toolbar_glyph(button) {
                toolbar::set(id, icon, label, 0);
             }
          },
@@ -1023,6 +1040,7 @@ impl Platform for Desktop {
       match slot {
          Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
+         Some(MountSlot::TitleBar) => title_bar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
          None => folder_icons::remove(id),

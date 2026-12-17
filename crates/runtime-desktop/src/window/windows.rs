@@ -220,6 +220,15 @@ struct Point {
 }
 
 #[repr(C)]
+#[derive(Default)]
+struct Rect {
+   left:   i32,
+   top:    i32,
+   right:  i32,
+   bottom: i32,
+}
+
+#[repr(C)]
 struct MinMaxInfo {
    reserved:      Point,
    max_size:      Point,
@@ -296,6 +305,8 @@ unsafe extern "system" {
       flags: u32,
    ) -> isize;
    fn GetDpiForWindow(hwnd: isize) -> u32;
+   fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
+   fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
    fn GetDpiForSystem() -> u32;
    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
    fn GetSystemMetrics(index: i32) -> i32;
@@ -346,6 +357,8 @@ static NATIVE: AtomicBool = AtomicBool::new(false);
 static NO_MIN: AtomicBool = AtomicBool::new(false);
 /// Discord's title row hides under Windows' caption.
 static HIDE_ROW: AtomicBool = AtomicBool::new(false);
+/// Plugin buttons draw in the strip that row leaves.
+static TITLE_BUTTONS: AtomicBool = AtomicBool::new(false);
 /// A window has Windows' frame now, so the strip hides.
 static FRAMED: AtomicBool = AtomicBool::new(false);
 /// The glass backdrop is confirmed on the windows, not only wanted. While
@@ -505,9 +518,33 @@ unsafe extern "C" fn row(
       let _ = panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: the render wrote a whole `Div` to `out`.
          crate::gpui::style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
+         if title_buttons() {
+            // SAFETY: as above; the div moves into the buttons' row and `out`
+            // gets that row back, or the div itself.
+            unsafe {
+               ptr::write(out, match crate::title_bar::draw(ptr::read(out)) {
+                  Ok(div) | Err(div) => div,
+               });
+            }
+         } else {
+            crate::title_bar::cleared();
+         }
       }));
    }
    ret
+}
+
+/// Whether Discord's title row is hooked.
+pub fn row_ready() -> bool {
+   ROW.get().is_some()
+}
+
+/// Whether plugin buttons draw in the strip Discord's hidden title row leaves.
+pub fn title_buttons() -> bool {
+   row_ready()
+      && hide_under_caption()
+      && HIDE_ROW.load(Ordering::Acquire)
+      && TITLE_BUTTONS.load(Ordering::Acquire)
 }
 
 unsafe extern "C" fn controls(
@@ -561,6 +598,7 @@ fn store(config: &WindowConfig) {
       Ordering::Release,
    );
    HIDE_ROW.store(config.hide_title_row, Ordering::Release);
+   TITLE_BUTTONS.store(config.title_buttons, Ordering::Release);
    NO_MIN.store(config.no_min_size, Ordering::Release);
    SHADE.store(config.shade_alpha(), Ordering::Release);
    TRAY_ON.store(config.tray_icon, Ordering::Release);
@@ -846,13 +884,15 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
             return hit;
          }
          // GPUI's own edges and buttons sat where Windows' frame is now, and
-         // Discord's drag strip lies over the top of the content once its
-         // title row hides, where a drag would steal clicks.
+         // Discord's drag strip stays over the strip its title row leaves,
+         // where a drag would steal clicks from the plugin buttons in it.
          match forward() {
             HTLEFT..=HTBOTTOMRIGHT | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP => {
                HTCLIENT
             },
-            HTCAPTION if HIDE_ROW.load(Ordering::Acquire) => HTCLIENT,
+            HTCAPTION if HIDE_ROW.load(Ordering::Acquire) => {
+               if title_buttons() && over_empty_strip(hwnd, lparam) { HTCAPTION } else { HTCLIENT }
+            },
             hit => hit,
          }
       },
@@ -890,6 +930,30 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
       },
       _ => forward(),
    }
+}
+
+/// Whether `lparam`, a hit test's screen point, is over the part of the title
+/// strip in `hwnd` that holds no plugin button.
+fn over_empty_strip(hwnd: isize, lparam: isize) -> bool {
+   // The point is two signed 16-bit halves, negative left of and above the
+   // primary monitor.
+   let [x_low, x_high, y_low, y_high, ..] = lparam.to_le_bytes();
+   let mut point = Point {
+      x: i32::from(i16::from_le_bytes([x_low, x_high])),
+      y: i32::from(i16::from_le_bytes([y_low, y_high])),
+   };
+   let mut client = Rect::default();
+   // SAFETY: `hwnd` is the live window this message came for, and both
+   // pointers are to locals these calls fill.
+   let (known, dpi) = unsafe {
+      (
+         ScreenToClient(hwnd, &raw mut point) != 0 && GetClientRect(hwnd, &raw mut client) != 0,
+         GetDpiForWindow(hwnd).max(96),
+      )
+   };
+   #[expect(clippy::cast_precision_loss, reason = "a DPI is far below 2^23")]
+   let scale = dpi as f32 / 96.0;
+   known && crate::title_bar::drags(point.x, point.y, client.right, scale)
 }
 
 /// Gives `hwnd` Windows' frame or GPUI's, per the setting.
