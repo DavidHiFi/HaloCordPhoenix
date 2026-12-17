@@ -58,7 +58,8 @@ struct Loaded {
 
 type Notified = unsafe extern "system" fn(u32, *const Loaded, *mut c_void);
 
-#[link(name = "ntdll")]
+// `ntdll.lib` leaves this function out, so it binds by name.
+#[link(name = "ntdll", kind = "raw-dylib")]
 unsafe extern "system" {
    fn LdrRegisterDllNotification(
       flags: u32,
