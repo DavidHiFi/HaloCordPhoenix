@@ -291,6 +291,9 @@ pub enum Decoration {
 /// `uri` as it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Glyph {
+   /// What [`crate::wasm_decoration_press`] takes for a left click on it, when
+   /// its plugin wants them.
+   pub press:    Option<u64>,
    /// SVG sources, one unless it animates.
    pub frames:   Vec<String>,
    pub frame_ms: u32,

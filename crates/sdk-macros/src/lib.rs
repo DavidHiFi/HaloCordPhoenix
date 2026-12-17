@@ -510,6 +510,26 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "decoration-handler",
+         grant:   None,
+         methods: &["decoration_press"],
+         items:   quote! {
+            /// A left click on the icon at `_icon` of what decorator `_tag`
+            /// drew for `_id`, after its `take_presses`.
+            async fn decoration_press(_tag: Tag, _id: u64, _icon: u32) {}
+         },
+         forward: quote! {
+            impl #handlers::decoration_handler::Guest for SunbirdExports {
+               async fn on_decoration_press(tag: u32, id: u64, icon: u32) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::decoration_press(tag, id, icon).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "shortcut-handler",
          grant:   None,
          methods: &["shortcut_released"],
