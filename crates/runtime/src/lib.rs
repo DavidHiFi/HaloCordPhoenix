@@ -1128,7 +1128,9 @@ fn add(
    origin: &str,
    repo: Option<&str>,
 ) -> Result<installer::Installed, Error> {
-   native::forget(&name);
+   // A reinstall keeps the user's yes to its native code (only an uninstall
+   // forgets it), so a rebuilt copy dropped in doesn't ask again.
+   native::pin(&name);
    let previous = plugins().into_iter().find(|plugin| plugin.name == name);
    if bytes.starts_with(WASM_MAGIC) {
       {
