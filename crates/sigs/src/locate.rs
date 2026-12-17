@@ -782,6 +782,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "gif favorites first",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            gif_picker::favorites_first(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "stay after forward",
       families: DESKTOP,
       run:      |ix| forward::stay_after_forward(ix).map(|patch| format!("{patch:x?}")),

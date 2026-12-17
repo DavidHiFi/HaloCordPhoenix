@@ -956,6 +956,18 @@ impl Image<'static> {
          .collect()
    }
 
+   /// The module mapped at `base`, an `HMODULE`'s value.
+   ///
+   /// # Safety
+   ///
+   /// A module is mapped at `base` and stays loaded while the image lives.
+   #[must_use]
+   pub unsafe fn mapped(base: usize) -> Option<Self> {
+      // SAFETY: GetCurrentProcess returns a valid pseudo-handle, and the rest
+      // is forwarded from the caller.
+      unsafe { Self::from_hmodule(win32::GetCurrentProcess(), base as *mut c_void) }
+   }
+
    /// # Safety
    ///
    /// `module` is a live `HMODULE` mapped into `process`.

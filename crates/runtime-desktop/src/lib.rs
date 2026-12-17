@@ -62,6 +62,8 @@ mod icons;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
+#[cfg(all(windows, x86_desktop))]
+mod krisp_block;
 #[cfg(target_os = "linux")]
 mod linux_calls;
 #[cfg(all(windows, x86_desktop))]
@@ -72,6 +74,8 @@ mod upload_button;
 #[cfg(x86_desktop)]
 mod rail_height;
 mod role_click;
+#[cfg(all(windows, x86_desktop))]
+mod gif_favorites;
 #[cfg(all(windows, x86_desktop))]
 mod gif_quality;
 #[cfg(all(windows, x86_desktop))]
@@ -617,6 +621,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("image_size", || image_size::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("gif_quality", || gif_quality::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("gif_favorites", || gif_favorites::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("krisp_block", || krisp_block::install(home));
    #[cfg(all(windows, x86_desktop))]
    feature("advanced_permissions", || advanced_permissions::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
@@ -1224,6 +1232,8 @@ impl Platform for Desktop {
          Tweak::TrustDownloads if cfg!(all(windows, x86_desktop)) => Hold::TrustDownloads,
          Tweak::OriginalImages if cfg!(all(windows, x86_desktop)) => Hold::OriginalImages,
          Tweak::FullImages if cfg!(all(windows, x86_desktop)) => Hold::FullImages,
+         Tweak::GifFavoritesFirst if cfg!(all(windows, x86_desktop)) => Hold::GifFavoritesFirst,
+         Tweak::BlockKrisp if cfg!(all(windows, x86_desktop)) => Hold::BlockKrisp,
          Tweak::AdvancedPermissions if cfg!(all(windows, x86_desktop)) => {
             Hold::AdvancedPermissions
          },
@@ -1270,6 +1280,8 @@ impl Platform for Desktop {
          | Tweak::TrustDownloads
          | Tweak::OriginalImages
          | Tweak::FullImages
+         | Tweak::GifFavoritesFirst
+         | Tweak::BlockKrisp
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom => {
