@@ -244,6 +244,7 @@ impl Painter<'_> {
             Span {
                item: Item::Text(text),
                style,
+               ..
             },
          ] = &line.spans[..]
          && style.is_plain()
@@ -372,9 +373,14 @@ impl Painter<'_> {
             }
          },
       }
+      // A hidden spoiler's press only shows it.
+      let link = span.link.as_ref().filter(|_| !matches!(spoiler, Some((_, false))));
       for mut piece in pieces {
          if let Some((key, open)) = spoiler {
             self.spoiler_box(&mut piece, key, open);
+         }
+         if let Some(url) = link {
+            self.pressable(&mut piece, crate::markup::link_key(url));
          }
          row = b.push_div(row, piece);
       }
@@ -401,6 +407,14 @@ impl Painter<'_> {
          let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(key).unwrap_or(1));
          crate::modal::listen_mouse_down(piece, data, &PRESS);
       }
+   }
+
+   /// Opens the link behind `key` on a press on `piece`.
+   fn pressable(&self, piece: &mut RawDiv, key: u64) {
+      static PRESS: RcFnVtbl = RcFnVtbl::zst(link_press as *const c_void);
+      self.b.style_div(piece, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+      let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(key).unwrap_or(1));
+      crate::modal::listen_mouse_down(piece, data, &PRESS);
    }
 
    /// `label` in a rounded box like Discord's mentions.
@@ -484,6 +498,24 @@ unsafe fn spoiler_press(
       if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
          crate::markup::reveal(data.addr() as u64);
          crate::accessories::redraw();
+      }
+   });
+}
+
+/// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
+unsafe fn link_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         // SAFETY: GPUI hands the listener its live `App`.
+         unsafe { crate::modal::stop_propagation(app) };
+         crate::markup::follow(data.addr() as u64);
       }
    });
 }

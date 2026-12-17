@@ -226,7 +226,8 @@ interface ui {
    }
 
    /// An icon a decoration draws, its shape filled with `color`. Phones draw no SVG and show
-   /// `uri` (PNG, WebP or `data:`) as it is.
+   /// `uri` (PNG, WebP or `data:`) as it is. Desktop shows `uri` when the `svg` is empty and the
+   /// plugin may load images from its host.
    record glyph {
       art: glyph-art,
       color: option<argb>,
@@ -292,6 +293,10 @@ interface ui {
    resource decorator {
       /// Asks again for `id`, or for every item without one.
       invalidate: func(id: option<snowflake>);
+      /// Sends each left click on an icon it draws to `decoration-handler.on-decoration-press`,
+      /// in place of what Discord does with a click there. `refused` without that export. Icons
+      /// take clicks where they draw beside names and in rows, on Desktop.
+      take-presses: func() -> result<_, ui-error>;
    }
 
    /// A row in a menu or a picker.
@@ -552,6 +557,26 @@ interface ui {
       channel: snowflake,
       message: option<snowflake>,
    );
+   /// The window corner a `banner` sits in.
+   enum corner { bottom-right, bottom-left, top-right, top-left }
+   record banner {
+      title: string,
+      body: option<string>,
+      /// An `https` picture on the left, when the plugin may load images from its host.
+      picture: option<tuple<string, picture-shape>>,
+      corner: corner,
+      /// How long it stays, or 0 until it is closed.
+      duration-ms: u32,
+      /// How solid its background is, in percent.
+      opacity: u8,
+      /// The most banners its corner shows while this is the newest there. The others wait.
+      at-most: u8,
+      /// Whether a press on it closes it and sends `press` to the tag.
+      pressable: bool,
+   }
+   /// Shows `banner` inside Discord until it runs out, is closed, or the result is dropped.
+   /// Desktop only.
+   show-banner: func(tag: u32, banner: banner) -> result<mounted, ui-error>;
    copy: func(text: string);
    /// Starts `program`, an absolute path to a `.exe` that exists, with `arg` as its only
    /// argument and no console window, and returns once it has started. No shell is involved,
@@ -594,6 +619,14 @@ interface click-handler {
    /// name a gesture has it run. Asked on Discord's UI thread, so anything slow belongs in
    /// `lifecycle.deferred`.
    clicked: func(tag: u32, message: borrow<message>, click: click) -> option<gesture>;
+}
+
+interface decoration-handler {
+   use types.{snowflake};
+
+   /// A left click on the icon at `icon`, counted from 0 over all pieces, of what decorator `tag`
+   /// drew for `id`, after `decorator.take-presses`.
+   on-decoration-press: async func(tag: u32, id: snowflake, icon: u32);
 }
 
 interface shortcut-handler {

@@ -99,6 +99,7 @@ world plugin {
    export gif-handler;
    export role-handler;
    export click-handler;
+   export decoration-handler;
    export shortcut-handler;
    export account-handler;
    export gateway-send-handler;

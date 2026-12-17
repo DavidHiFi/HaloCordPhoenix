@@ -794,6 +794,7 @@ fn channel_pieces(kind: Kind) -> Vec<Piece> {
             color: None,
             uri: None,
             radius: 0,
+            press: None,
          }],
       });
    }
@@ -832,6 +833,7 @@ fn user_icon() -> Option<Icon> {
          color: None,
          uri: None,
          radius: 0,
+         press: None,
       })
    }).clone()
 }
