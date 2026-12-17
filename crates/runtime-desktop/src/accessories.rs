@@ -196,6 +196,23 @@ impl RenderedAccessory {
 fn icon_of(glyph: &Glyph) -> Option<gpui::Icon> {
    /// Frames an animated icon keeps, so one plugin cannot fill the icon store.
    const MAX_FRAMES: usize = 60;
+   /// What a picture falls back to where it cannot be drawn.
+   const BLANK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"/>"#;
+   let uri = glyph
+      .uri
+      .as_deref()
+      .filter(|_| glyph.frames.iter().all(String::is_empty))
+      .map(std::sync::Arc::from);
+   if uri.is_some() {
+      return Some(gpui::Icon {
+         frames: std::sync::Arc::new([crate::icons::register(BLANK)?]),
+         frame_ms: 100,
+         color: None,
+         uri,
+         radius: 0,
+         press: glyph.press,
+      });
+   }
    let frames = glyph
       .frames
       .iter()
@@ -203,14 +220,13 @@ fn icon_of(glyph: &Glyph) -> Option<gpui::Icon> {
       .map(|svg| crate::icons::register(svg))
       .collect::<Option<std::sync::Arc<[_]>>>()
       .filter(|frames| !frames.is_empty())?;
-   // A wasm glyph's `uri` stays undrawn: nothing here knows the plugin's
-   // permissions to check it against.
    Some(gpui::Icon {
       frames,
       frame_ms: glyph.frame_ms.clamp(16, 10_000),
       color: glyph.color,
       uri: None,
       radius: 0,
+      press: glyph.press,
    })
 }
 

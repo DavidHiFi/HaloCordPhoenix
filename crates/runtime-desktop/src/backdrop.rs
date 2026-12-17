@@ -140,6 +140,7 @@ pub fn check() {
       pressable: false,
       picture: None,
       actions,
+      place: notices::Place::default(),
    });
    if shown.is_none() {
       // Banners can't draw yet, so the next check tries again.

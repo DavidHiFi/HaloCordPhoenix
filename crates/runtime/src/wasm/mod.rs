@@ -205,6 +205,7 @@ pub struct Guest {
    holds:    BTreeMap<String, imports::Held>,
    gif_handler: bool,
    role_handler: bool,
+   decoration_handler: bool,
    shortcut_handler: bool,
    blocking: bool,
    /// Time the guest has run since its tasks last all waited on the host,
@@ -251,6 +252,7 @@ pub struct Exports {
    gif:           Option<handlers::gif_handler::Guest>,
    role:          Option<handlers::role_handler::Guest>,
    click:         Option<handlers::click_handler::Guest>,
+   decoration:    Option<handlers::decoration_handler::Guest>,
    shortcut:      Option<handlers::shortcut_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
@@ -294,6 +296,7 @@ impl Exports {
          gif:           optional!(gif_handler),
          role:          optional!(role_handler),
          click:         optional!(click_handler),
+         decoration:    optional!(decoration_handler),
          shortcut:      optional!(shortcut_handler),
          account:       optional!(account_handler),
          gateway_send:  optional!(gateway_send_handler),
@@ -752,6 +755,7 @@ impl Host {
          holds:    BTreeMap::new(),
          gif_handler: false,
          role_handler: false,
+         decoration_handler: false,
          shortcut_handler: false,
          blocking: false,
          burst:    Duration::ZERO,
@@ -782,6 +786,7 @@ impl Host {
          }
          store.data_mut().gif_handler = instance.gif.is_some();
          store.data_mut().role_handler = instance.role.is_some();
+         store.data_mut().decoration_handler = instance.decoration.is_some();
          store.data_mut().shortcut_handler = instance.shortcut.is_some();
          session.start(Live { store, instance });
          *state = Lifecycle::Running {

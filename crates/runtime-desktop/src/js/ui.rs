@@ -323,6 +323,7 @@ fn parse_icons(obj: &Object<'_>, may_load: MayLoad<'_>) -> Vec<crate::gpui::Icon
             color,
             uri,
             radius,
+            press: None,
          })
       })
       .collect()
@@ -2468,6 +2469,7 @@ fn notify<'js>(
       pressable: on_press.is_some(),
       picture,
       actions: Vec::new(),
+      place: notices::Place::default(),
    }) else {
       phoenix_ui_desktop::notify(&title, body.as_deref());
       return noop_handle(ctx);

@@ -2,13 +2,21 @@
 //! channels and server tooltips, asked for per item by the platforms'
 //! drawing workers.
 
-use std::sync::{
-   Mutex,
-   Weak,
-   atomic::{
-      AtomicU64,
-      AtomicUsize,
-      Ordering,
+use std::{
+   collections::HashMap,
+   hash::{
+      BuildHasher,
+      RandomState,
+   },
+   sync::{
+      LazyLock,
+      Mutex,
+      Weak,
+      atomic::{
+         AtomicU64,
+         AtomicUsize,
+         Ordering,
+      },
    },
 };
 
@@ -32,7 +40,41 @@ struct Registration {
    decorator: WasmDecorator,
    session:   Weak<Session>,
    tag:       u32,
+   /// Whether its icons take clicks.
+   presses:   bool,
 }
+
+/// An icon that takes clicks: its decorator, the item it was drawn for and its
+/// place among the item's icons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Pressed {
+   decorator: u64,
+   id:        u64,
+   icon:      u32,
+}
+
+/// The icons behind [`Glyph::press`].
+#[derive(Default)]
+struct Presses {
+   hasher: RandomState,
+   icons:  HashMap<u64, Pressed>,
+}
+
+impl Presses {
+   const LIMIT: usize = 8192;
+
+   /// A nonzero key for `icon`, the same each time it is drawn.
+   fn key(&mut self, icon: Pressed) -> u64 {
+      let key = self.hasher.hash_one(icon) | 1;
+      if self.icons.len() >= Self::LIMIT && !self.icons.contains_key(&key) {
+         self.icons.clear();
+      }
+      self.icons.insert(key, icon);
+      key
+   }
+}
+
+static PRESSES: LazyLock<Mutex<Presses>> = LazyLock::new(Mutex::default);
 
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
@@ -113,6 +155,7 @@ impl Guest {
          decorator: decorator.clone(),
          session: self.session.clone(),
          tag,
+         presses: false,
       });
       if let Some(platform) = crate::platform() {
          platform.decorator_added(&decorator);
@@ -128,6 +171,25 @@ impl ui::HostDecorator for Guest {
       {
          platform.redecorate(&decorator.0, id);
       }
+   }
+
+   fn take_presses(&mut self, decorator: Resource<Decorator>) -> Result<(), ui::UiError> {
+      let decorator = self
+         .table
+         .get(&decorator)
+         .map_err(|_| ui::UiError::Failed)?;
+      if !self.decoration_handler {
+         return Err(ui::UiError::Refused);
+      }
+      for registration in lock(&REGISTRATIONS).iter_mut() {
+         if registration.decorator.id == decorator.0.id {
+            registration.presses = true;
+         }
+      }
+      if let Some(platform) = crate::platform() {
+         platform.redecorate(&decorator.0, None);
+      }
+      Ok(())
    }
 
    fn drop(&mut self, decorator: Resource<Decorator>) -> wasmtime::Result<()> {
@@ -166,7 +228,7 @@ pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
 /// decorators, so the lock goes before calling them.
 #[must_use]
 pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
-   let (session, tag, priority) = lock(&REGISTRATIONS)
+   let (session, tag, priority, presses) = lock(&REGISTRATIONS)
       .iter()
       .find(|registration| registration.decorator.id == decorator)
       .map(|registration| {
@@ -174,14 +236,36 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
             registration.session.clone(),
             registration.tag,
             registration.decorator.priority,
+            registration.presses,
          )
       })?;
-   let rendered = session.upgrade()?.blocking(async |accessor, exports| {
+   let session = session.upgrade()?;
+   let rendered = session.blocking(async |accessor, exports| {
       match exports.ui.as_ref() {
          Some(handler) => handler.call_render(accessor, tag, id).await,
          None => Ok(None),
       }
    })??;
+   let mut icons = 0;
+   let mut glyph = |glyph: ui::Glyph| {
+      let mut glyph = Glyph::from(glyph);
+      if glyph
+         .uri
+         .as_deref()
+         .is_some_and(|uri| !session.shared.permissions.image(uri))
+      {
+         glyph.uri = None;
+      }
+      if presses {
+         glyph.press = Some(lock(&PRESSES).key(Pressed {
+            decorator,
+            id,
+            icon: icons,
+         }));
+      }
+      icons += 1;
+      glyph
+   };
    let pieces = rendered
       .pieces
       .into_iter()
@@ -189,7 +273,7 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
          Piece {
             text:  piece.text,
             color: piece.color,
-            icons: piece.icons.into_iter().map(Glyph::from).collect(),
+            icons: piece.icons.into_iter().map(&mut glyph).collect(),
          }
       })
       .filter(|piece| !piece.text.is_empty() || !piece.icons.is_empty())
@@ -199,6 +283,32 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
       pieces,
       tint: rendered.tint,
    })
+}
+
+/// Runs the plugin that drew the icon behind `key`.
+pub fn press(key: u64) {
+   let Some(icon) = lock(&PRESSES).icons.get(&key).copied() else {
+      return;
+   };
+   let found = lock(&REGISTRATIONS)
+      .iter()
+      .find(|registration| registration.decorator.id == icon.decorator)
+      .and_then(|registration| Some((registration.session.upgrade()?, registration.tag)));
+   let Some((session, tag)) = found else {
+      return;
+   };
+   session.run(Box::new(move |accessor, instance| {
+      Box::pin(async move {
+         match instance.decoration.as_ref() {
+            Some(handler) => {
+               handler
+                  .call_on_decoration_press(accessor, tag, icon.id, icon.icon)
+                  .await
+            },
+            None => Ok(()),
+         }
+      })
+   }));
 }
 
 impl From<ui::Glyph> for Glyph {
@@ -212,6 +322,7 @@ impl From<ui::Glyph> for Glyph {
          frame_ms,
          color: glyph.color,
          uri: glyph.uri,
+         press: None,
       }
    }
 }
@@ -219,10 +330,30 @@ impl From<ui::Glyph> for Glyph {
 #[cfg(test)]
 mod tests {
    use super::{
+      Pressed,
+      Presses,
       named,
       slot,
    };
    use crate::Decoration;
+
+   #[test]
+   fn an_icon_keeps_its_key() {
+      let mut presses = Presses::default();
+      let icon = |icon| {
+         Pressed {
+            decorator: 1,
+            id: 2,
+            icon,
+         }
+      };
+      let key = presses.key(icon(0));
+      assert_ne!(key, 0);
+      assert_eq!(presses.key(icon(0)), key);
+      let other = presses.key(icon(1));
+      assert_eq!(presses.icons.get(&other), Some(&icon(1)));
+      assert_eq!(presses.icons.len(), 2);
+   }
 
    #[test]
    fn settings_page_is_a_named_place() {
