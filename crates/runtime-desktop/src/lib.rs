@@ -1014,6 +1014,7 @@ impl Platform for Desktop {
          Some(MountSlot::TitleBar) => title_bar::set(
             buttons::Button {
                id,
+               owner: owner.clone(),
                label,
                tint,
                background,

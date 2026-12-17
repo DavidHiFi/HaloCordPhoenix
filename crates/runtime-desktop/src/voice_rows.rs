@@ -264,7 +264,7 @@ fn append(div: *mut c_void, place: Place, pieces: &mut Vec<gpui::Piece>) {
    let pieces = std::mem::take(pieces);
    // A tile lays its children over each other, so text has no place on one.
    if !pieces.is_empty() && place == Place::Row {
-      gpui::append_pieces(div, &pieces, 4.0);
+      gpui::append_pieces(div, &pieces, 4.0, true);
    }
 }
 

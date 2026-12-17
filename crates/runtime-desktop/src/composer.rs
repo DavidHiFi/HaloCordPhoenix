@@ -741,7 +741,14 @@ pub mod buttons {
       prefix: &str,
    ) -> Option<RawAnyElement> {
       let found = CLICKABLE.get()?;
-      let button = Button { id, label: label.to_owned(), tint: None, background: None, icon: None };
+      let button = Button {
+         id,
+         owner: String::new(),
+         label: label.to_owned(),
+         tint: None,
+         background: None,
+         icon: None,
+      };
       Some(tooltipped(cell, &button, found, prefix, TOOLTIP_ABOVE))
    }
 
