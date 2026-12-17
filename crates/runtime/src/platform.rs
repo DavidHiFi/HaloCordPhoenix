@@ -284,6 +284,14 @@ pub enum Decoration {
    /// At the top of Discord's settings page, by page number, which
    /// [`crate::platform::Platform::settings_page_name`] names. Desktop only.
    SettingsPage,
+   /// At the end of a person's row in a voice channel, by user id. Windows
+   /// desktop only.
+   VoiceUser,
+   /// Over a person's tile in a call, by user id. Windows desktop only.
+   CallTile,
+   /// Over a screen share's tile in a call, by the streamer's user id.
+   /// Windows desktop only.
+   StreamTile,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show

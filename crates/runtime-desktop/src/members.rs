@@ -79,6 +79,12 @@ pub enum Place {
    Channels,
    /// At the top of Discord's settings pages, keyed by page number.
    Settings,
+   /// At the end of people's rows in voice channels.
+   Voice,
+   /// Over people's tiles in a call.
+   Tiles,
+   /// Over screen shares' tiles in a call, keyed by streamer.
+   Streams,
 }
 
 impl Place {
@@ -93,6 +99,9 @@ impl Place {
          Self::Headers => crate::accessories::redraw(),
          Self::Channels => crate::channels::redraw_soon(),
          Self::Settings => crate::settings::refresh(),
+         Self::Voice | Self::Tiles | Self::Streams => {
+            crate::accessories::invalidate_discord_windows();
+         },
       }
    }
 
@@ -105,6 +114,9 @@ impl Place {
             &[(Decoration::ChannelStart, Side::Start), (Decoration::ChannelEnd, Side::End)]
          },
          Self::Settings => &[(Decoration::SettingsPage, Side::Start)],
+         Self::Voice => &[(Decoration::VoiceUser, Side::End)],
+         Self::Tiles => &[(Decoration::CallTile, Side::End)],
+         Self::Streams => &[(Decoration::StreamTile, Side::End)],
       }
    }
 
@@ -115,6 +127,9 @@ impl Place {
          Decoration::AuthorName => Some(Self::Headers),
          Decoration::ChannelStart | Decoration::ChannelEnd => Some(Self::Channels),
          Decoration::SettingsPage => Some(Self::Settings),
+         Decoration::VoiceUser => Some(Self::Voice),
+         Decoration::CallTile => Some(Self::Tiles),
+         Decoration::StreamTile => Some(Self::Streams),
          Decoration::MessageContent
          | Decoration::MessageContentMarkup
          | Decoration::MessageHeader
@@ -130,6 +145,9 @@ impl Place {
          Self::Headers => &HEADERS,
          Self::Channels => &CHANNELS,
          Self::Settings => &SETTINGS,
+         Self::Voice => &VOICE,
+         Self::Tiles => &TILES,
+         Self::Streams => &STREAMS,
       }
    }
 }
@@ -149,6 +167,9 @@ pub static MEMBERS: Decorations = Decorations::new(Place::Members);
 pub static HEADERS: Decorations = Decorations::new(Place::Headers);
 pub static CHANNELS: Decorations = Decorations::new(Place::Channels);
 pub static SETTINGS: Decorations = Decorations::new(Place::Settings);
+pub static VOICE: Decorations = Decorations::new(Place::Voice);
+pub static TILES: Decorations = Decorations::new(Place::Tiles);
+pub static STREAMS: Decorations = Decorations::new(Place::Streams);
 
 impl Decorations {
    const fn new(place: Place) -> Self {
@@ -240,6 +261,9 @@ impl Decorations {
             Place::Headers => "sunbird-headers",
             Place::Channels => "sunbird-channels",
             Place::Settings => "sunbird-settings",
+            Place::Voice => "sunbird-voice-rows",
+            Place::Tiles => "sunbird-call-tiles",
+            Place::Streams => "sunbird-stream-tiles",
          };
          let _ = std::thread::Builder::new()
             .name(name.to_owned())

@@ -353,15 +353,17 @@ fn parse_input(value: &Json) -> Option<(f32, bool)> {
    Some((db, flag(value, "speaking")))
 }
 
-/// One level for a plugin.
+/// One level for a plugin, or for the meters the host draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Level {
-   user:     u64,
-   db:       f32,
-   speaking: bool,
-   stream:   bool,
-   mine:     bool,
-   age_ms:   u32,
+pub struct Level {
+   pub user:     u64,
+   pub db:       f32,
+   pub speaking: bool,
+   /// Whether it is the person's screen share and not their voice.
+   pub stream:   bool,
+   pub mine:     bool,
+   /// How long ago the voice engine took it.
+   pub age_ms:   u32,
 }
 
 impl From<Level> for voice::Level {
@@ -462,6 +464,8 @@ struct Sampler {
    monitor_ours:  bool,
    monitor_tried: bool,
    connected:     bool,
+   /// Whether the account's own microphone reaches nobody.
+   muted:         bool,
    me:            Option<u64>,
    stats:         Option<(Instant, Vec<Heard>)>,
 }
@@ -478,12 +482,13 @@ impl Sampler {
    ) -> Option<Vec<Level>> {
       let state = engine
          .call("voice_state", json!({}))
-         .map(|state| parse_state(&state));
-      let Some(channel) = state
+         .map(|state| parse_state(&state))
          .ok()
-         .filter(|state| state.connected)
-         .and_then(|s| s.channel)
-      else {
+         .filter(|state| state.connected);
+      self.muted = state
+         .as_ref()
+         .is_some_and(|state| state.muted || state.self_mute || state.self_deaf);
+      let Some(channel) = state.and_then(|state| state.channel) else {
          self.stats = None;
          return std::mem::take(&mut self.connected).then(Vec::new);
       };
@@ -569,13 +574,63 @@ impl Drop for LevelWatch {
 }
 
 /// The interval for `fps` callbacks a second.
-fn every(fps: u32) -> Duration {
+#[must_use]
+pub fn every(fps: u32) -> Duration {
    Duration::from_millis(1000 / u64::from(fps.clamp(1, FPS_MOST)))
 }
 
 fn add_watch(watch: Watch) -> u64 {
    let id = watch.id;
    lock(&WATCHES).push(watch);
+   wake_sampler();
+   id
+}
+
+/// What the host's own meters do with each reading: everyone's levels, empty
+/// while the account is in no call, and whether its microphone is muted. Gives
+/// how long until the next, or `None` to stop.
+pub type HostSink = fn(&[Level], bool) -> Option<Duration>;
+
+/// The host's own watch, which takes voices and streams alike.
+struct HostWatch {
+   id:    u64,
+   sink:  HostSink,
+   every: Duration,
+   due:   Instant,
+}
+
+static HOST: Mutex<Option<HostWatch>> = Mutex::new(None);
+
+/// Hands `sink` everyone's levels from the sampler thread until it returns
+/// `None`. One watch at a time: a new one takes the old one's place.
+pub fn watch_host(sink: HostSink) {
+   *lock(&HOST) = Some(HostWatch {
+      id: NEXT_WATCH.fetch_add(1, Ordering::Relaxed),
+      sink,
+      every: IDLE_TICK,
+      due: Instant::now(),
+   });
+   wake_sampler();
+}
+
+/// Reads `levels` into the host watch `id`, and times its next reading or
+/// drops it, unless another took its place meanwhile.
+fn deliver_host(id: u64, sink: HostSink, now: Instant, levels: &[Level], muted: bool) {
+   let next = sink(levels, muted);
+   let mut host = lock(&HOST);
+   if let Some(watch) = host.as_mut().filter(|watch| watch.id == id) {
+      match next {
+         Some(every) => {
+            watch.every = every;
+            watch.due = now + every;
+         },
+         None => *host = None,
+      }
+   }
+}
+
+/// Wakes the sampler thread for a new watch, or starts it.
+fn wake_sampler() {
    let mut sampler = lock(&SAMPLER);
    match sampler.as_ref() {
       Some(thread) => thread.unpark(),
@@ -589,7 +644,6 @@ fn add_watch(watch: Watch) -> u64 {
          }
       },
    }
-   id
 }
 
 /// What one tick hands a watch.
@@ -609,23 +663,31 @@ fn sample() {
    let mut sampler = Sampler::default();
    loop {
       let now = Instant::now();
-      let (due, streams, wait) = {
+      let (due, host_due, streams, wait) = {
          let mut watches = lock(&WATCHES);
          watches.retain(|watch| watch.session.strong_count() > 0);
-         if watches.is_empty() {
-            // Cleared under the watches lock, so `add_watch` either sees no
-            // thread and starts one, or pushed before this check.
+         let host = lock(&HOST);
+         if watches.is_empty() && host.is_none() {
+            // Cleared under both locks, so `add_watch` and `watch_host` either
+            // see no thread and start one, or added theirs before this check.
             *lock(&SAMPLER) = None;
+            drop(host);
             drop(watches);
             sampler.finish(&engine);
             return;
          }
-         let streams = watches.iter().any(|watch| watch.streams);
+         let streams = host.is_some() || watches.iter().any(|watch| watch.streams);
          let wait = watches
             .iter()
             .map(|watch| watch.every)
+            .chain(host.as_ref().map(|host| host.every))
             .min()
             .unwrap_or(IDLE_TICK);
+         let host_due = host
+            .as_ref()
+            .filter(|host| host.due <= now)
+            .map(|host| (host.id, host.sink));
+         drop(host);
          let due: Vec<Due> = watches
             .iter_mut()
             .filter(|watch| watch.due <= now)
@@ -640,13 +702,19 @@ fn sample() {
             })
             .collect();
          drop(watches);
-         (due, streams, wait)
+         (due, host_due, streams, wait)
       };
-      let levels = if due.is_empty() {
+      let levels = if due.is_empty() && host_due.is_none() {
          None
       } else {
          sampler.step(&engine, now, now_ms(), streams)
       };
+      if let Some((id, sink)) = host_due {
+         // `None` while in a call is a tick that read nothing, which the
+         // condition above rules out here.
+         let levels = levels.as_deref().unwrap_or_default();
+         deliver_host(id, sink, now, levels, sampler.muted);
+      }
       let wait = match &levels {
          Some(levels) => {
             for target in due {

@@ -382,6 +382,18 @@ pub static VOICE_PANEL: Locator<phoenix_sigs::locate::voice_panel::VoicePanel> =
    Locator::new("voice_panel::panel", |ix| {
       phoenix_sigs::locate::voice_panel::voice_panel(ix)
    });
+/// A person's row in a voice channel, which `voice_rows` decorates.
+#[cfg(x86_desktop)]
+pub static VOICE_ROW: Locator<phoenix_sigs::locate::voice_row::VoiceRow> =
+   Locator::new("voice_row::row", |ix| {
+      phoenix_sigs::locate::voice_row::voice_row(ix)
+   });
+/// A person's or a screen share's tile in a call, likewise.
+#[cfg(x86_desktop)]
+pub static CALL_TILE: Locator<phoenix_sigs::locate::voice_row::CallTile> =
+   Locator::new("voice_row::tile", |ix| {
+      phoenix_sigs::locate::voice_row::call_tile(ix)
+   });
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
@@ -480,6 +492,10 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MESSAGE_ROW,
       #[cfg(x86_desktop)]
       &VOICE_PANEL,
+      #[cfg(x86_desktop)]
+      &VOICE_ROW,
+      #[cfg(x86_desktop)]
+      &CALL_TILE,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
    ];
