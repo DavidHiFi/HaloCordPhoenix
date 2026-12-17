@@ -54,7 +54,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // SAFETY: the locator matched this call and its arguments, and it runs
    // before Discord draws.
    match unsafe { image.hook_call(found.site, &[], scroll as *const () as usize) } {
-      Ok(()) => log::info!("channel hold: installed"),
+      Ok(_) => log::info!("channel hold: installed"),
       Err(err) => log::warn!("channel hold: {err}"),
    }
 }
