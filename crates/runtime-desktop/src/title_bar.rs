@@ -24,7 +24,6 @@ use crate::{
       gpui_px,
       h_row,
       push_any,
-      push_div,
       style_div,
    },
    toolbar,
@@ -111,9 +110,9 @@ pub fn reroute() {
    }
 }
 
-/// The strip's row with `title` hidden inside it and the buttons at its right
-/// end, or `title` itself while there are none to draw.
-pub fn draw(title: RawDiv) -> Result<RawDiv, RawDiv> {
+/// The strip's row with the buttons at its right end, or None while there are
+/// none to draw.
+pub fn bar() -> Option<RawDiv> {
    let mut cells = ENTRIES
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -122,11 +121,9 @@ pub fn draw(title: RawDiv) -> Result<RawDiv, RawDiv> {
       .collect::<Vec<_>>();
    DRAWN.store(cells.len(), Ordering::Release);
    if cells.is_empty() {
-      return Err(title);
+      return None;
    }
-   let Some(mut bar) = h_row(GAP_PX, false) else {
-      return Err(title);
-   };
+   let mut bar = h_row(GAP_PX, false)?;
    style_div(&mut bar, |s| {
       s.length(s.at.size[0], W_FULL);
       s.length(s.at.size[1], gpui_px(STRIP_PX));
@@ -134,11 +131,10 @@ pub fn draw(title: RawDiv) -> Result<RawDiv, RawDiv> {
       s.set(s.at.justify_content, JUSTIFY_END);
       s.float(s.at.flex_shrink, 0.0);
    });
-   bar = push_div(bar, title);
    for cell in &mut cells {
       push_any(&mut bar, cell);
    }
-   Ok(bar)
+   Some(bar)
 }
 
 /// Nothing draws in the strip any more.

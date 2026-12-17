@@ -1001,7 +1001,13 @@ impl Platform for Desktop {
                label,
                tint,
                background,
-               icon: button.icon.as_ref().and_then(icons::path),
+               // Every cell is an icon wide, which the strip's drag test
+               // counts on.
+               icon: button
+                  .icon
+                  .as_ref()
+                  .and_then(icons::path)
+                  .or_else(|| icons::path(&IconSpec::Mana("PuzzlePiecePlus".to_owned()))),
             },
             toolbar_glyph(button),
             owner,

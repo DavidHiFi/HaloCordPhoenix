@@ -518,16 +518,14 @@ unsafe extern "C" fn row(
       let _ = panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: the render wrote a whole `Div` to `out`.
          crate::gpui::style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
-         if title_buttons() {
-            // SAFETY: as above; the div moves into the buttons' row and `out`
-            // gets that row back, or the div itself.
-            unsafe {
-               ptr::write(out, match crate::title_bar::draw(ptr::read(out)) {
-                  Ok(div) | Err(div) => div,
-               });
-            }
-         } else {
+         if !title_buttons() {
             crate::title_bar::cleared();
+         } else if let Some(bar) = crate::title_bar::bar() {
+            // The hidden div goes along in the buttons' row, which the shell
+            // places in its stead.
+            // SAFETY: as above; the div moves into the row and `out` gets the
+            // row back.
+            unsafe { ptr::write(out, crate::gpui::push_div(bar, ptr::read(out))) };
          }
       }));
    }
