@@ -14,6 +14,10 @@
 #[cfg(windows)] mod windows;
 #[cfg(windows)] pub use windows::clipboard_text;
 #[cfg(windows)] pub use windows::rewrite_toasts;
+#[cfg(windows)] pub use windows::{
+   GPU_PREFERENCE_MOST,
+   set_gpu_preference,
+};
 
 use std::{
    path::PathBuf,

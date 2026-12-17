@@ -319,11 +319,15 @@ impl Platform for Mobile {
          | Tweak::AppLinks
          | Tweak::VolumeBoost
          | Tweak::AlwaysTrust
+         | Tweak::TrustDomains
+         | Tweak::TrustDownloads
          | Tweak::OriginalImages
+         | Tweak::FullImages
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
          | Tweak::SearchMessageActions
+         | Tweak::GpuPreference(_)
          | Tweak::GifQuality(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }

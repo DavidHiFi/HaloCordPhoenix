@@ -176,9 +176,18 @@ pub enum Tweak {
    /// Links open without the Leaving Discord prompt for untrusted domains
    /// and the suspicious download prompt. Windows only.
    AlwaysTrust,
+   /// Links open without the Leaving Discord prompt for untrusted domains,
+   /// and keep the suspicious download prompt. Windows only.
+   TrustDomains,
+   /// Links open without the suspicious download prompt, and keep the Leaving
+   /// Discord prompt for untrusted domains. Windows only.
+   TrustDownloads,
    /// Chat images load at the size they were uploaded at instead of the
    /// size they are drawn at. Windows only.
    OriginalImages,
+   /// Chat images load at the size they were uploaded at, scaled down to the
+   /// area of a 2000 by 1200 picture when larger. Windows only.
+   FullImages,
    /// The channel permissions page opens in its advanced view until the
    /// user picks a view with its toggle. Windows only.
    AdvancedPermissions,
@@ -198,6 +207,10 @@ pub enum Tweak {
    /// The GIF picker asks Discord for smaller GIFs: Discord's `tiny` size at
    /// level 1, `nano` at level 2. Windows only.
    GifQuality(u8),
+   /// Windows runs Discord on this graphics processor from its next start: 0
+   /// lets Windows decide, 1 saves power, 2 is the fastest. Stays after the
+   /// hold ends. Windows only.
+   GpuPreference(u8),
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
@@ -205,6 +218,7 @@ pub enum Tweak {
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
 const GIF_QUALITY: &str = "gif-quality-";
+const GPU_PREFERENCE: &str = "gpu-preference-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -239,7 +253,10 @@ impl FromStr for Tweak {
          "app-links" => Self::AppLinks,
          "volume-boost" => Self::VolumeBoost,
          "always-trust" => Self::AlwaysTrust,
+         "trust-domains" => Self::TrustDomains,
+         "trust-downloads" => Self::TrustDownloads,
          "original-images" => Self::OriginalImages,
+         "full-images" => Self::FullImages,
          "advanced-permissions" => Self::AdvancedPermissions,
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,
@@ -250,6 +267,9 @@ impl FromStr for Tweak {
             }
             if let Some(level) = name.strip_prefix(GIF_QUALITY) {
                return level.parse().map(Self::GifQuality).map_err(drop);
+            }
+            if let Some(level) = name.strip_prefix(GPU_PREFERENCE) {
+               return level.parse().map(Self::GpuPreference).map_err(drop);
             }
             let count = name.strip_prefix(QUICK_REACTIONS).ok_or(())?;
             return count.parse().map(Self::QuickReactions).map_err(drop);

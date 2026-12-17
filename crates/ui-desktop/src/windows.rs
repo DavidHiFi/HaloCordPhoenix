@@ -925,6 +925,9 @@ const ERROR_NO_MORE_ITEMS: i32 = 259;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Sunbird";
 const PROTOCOL_KEY: &str = r"Software\Classes\discord";
+const GPU_KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+/// The highest graphics preference Windows takes: the fastest processor.
+pub const GPU_PREFERENCE_MOST: u8 = 2;
 const LINK_KEY: &str = r"Software\Classes\discord\shell\open\command";
 const KEY_NOTIFY: u32 = 0x0010;
 const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x0004;
@@ -1205,6 +1208,17 @@ fn installed_launcher() -> Result<PathBuf, Error> {
          message: "the Sunbird launcher is not installed".to_owned(),
       }
    })
+}
+
+/// Has Windows run this executable on the graphics processor `level` names
+/// from its next start, as the Graphics page of Windows Settings does.
+pub fn set_gpu_preference(level: u8) -> Result<(), Error> {
+   let exe = std::env::current_exe().map_err(|err| {
+      Error::Platform {
+         message: format!("finding Discord's executable: {err}"),
+      }
+   })?;
+   write_value(GPU_KEY, &exe.to_string_lossy(), Some(&format!("GpuPreference={level};")))
 }
 
 /// Sets `name` under `HKEY_CURRENT_USER\{sub_key}` to `value`, or deletes it

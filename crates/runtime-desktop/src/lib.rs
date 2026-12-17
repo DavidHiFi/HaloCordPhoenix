@@ -1219,7 +1219,10 @@ impl Platform for Desktop {
          Tweak::AppLinks => Hold::AppLinks,
          Tweak::VolumeBoost => Hold::VolumeBoost,
          Tweak::AlwaysTrust if cfg!(all(windows, x86_desktop)) => Hold::AlwaysTrust,
+         Tweak::TrustDomains if cfg!(all(windows, x86_desktop)) => Hold::TrustDomains,
+         Tweak::TrustDownloads if cfg!(all(windows, x86_desktop)) => Hold::TrustDownloads,
          Tweak::OriginalImages if cfg!(all(windows, x86_desktop)) => Hold::OriginalImages,
+         Tweak::FullImages if cfg!(all(windows, x86_desktop)) => Hold::FullImages,
          Tweak::AdvancedPermissions if cfg!(all(windows, x86_desktop)) => {
             Hold::AdvancedPermissions
          },
@@ -1239,6 +1242,14 @@ impl Platform for Desktop {
          Tweak::GifQuality(_) => return Err(UiRefusal::Failed),
          #[cfg(not(all(windows, x86_desktop)))]
          Tweak::GifQuality(_) => return Err(UiRefusal::NotOnThisPlatform),
+         #[cfg(windows)]
+         Tweak::GpuPreference(level) if level <= phoenix_ui_desktop::GPU_PREFERENCE_MOST => {
+            Hold::GpuPreference(level)
+         },
+         #[cfg(windows)]
+         Tweak::GpuPreference(_) => return Err(UiRefusal::Failed),
+         #[cfg(not(windows))]
+         Tweak::GpuPreference(_) => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::NoHaptics
          | Tweak::WheelLineHeight
          | Tweak::NativeTitlebar
@@ -1247,7 +1258,10 @@ impl Platform for Desktop {
          | Tweak::CtrlEnterSend
          | Tweak::StreamerMode
          | Tweak::AlwaysTrust
+         | Tweak::TrustDomains
+         | Tweak::TrustDownloads
          | Tweak::OriginalImages
+         | Tweak::FullImages
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom => {

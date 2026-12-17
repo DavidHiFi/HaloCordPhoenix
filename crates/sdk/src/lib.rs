@@ -193,9 +193,16 @@ names! {
       /// Links open without the Leaving Discord prompt for untrusted domains and the
       /// suspicious download prompt (Windows).
       AlwaysTrust = "always-trust",
+      /// Links open without the Leaving Discord prompt for untrusted domains (Windows).
+      TrustDomains = "trust-domains",
+      /// Links open without the suspicious download prompt (Windows).
+      TrustDownloads = "trust-downloads",
       /// Chat images load at the size they were uploaded at instead of the size they are
       /// drawn at (Windows).
       OriginalImages = "original-images",
+      /// Chat images load at the size they were uploaded at, scaled down to the area of a
+      /// 2000 by 1200 picture when larger (Windows).
+      FullImages = "full-images",
       /// The channel permissions page opens in its advanced view until the user picks a
       /// view with its toggle (Windows).
       AdvancedPermissions = "advanced-permissions",
@@ -232,6 +239,14 @@ pub fn sound_volume(percent: u8) -> String {
 #[must_use]
 pub fn gif_quality(level: u8) -> String {
    format!("gif-quality-{level}")
+}
+
+/// The `tweaks.take` name that has Windows run Discord on a chosen graphics
+/// processor from its next start: `level` 0 lets Windows decide, 1 saves
+/// power, 2 is the fastest. The choice stays after the plugin lets go.
+#[must_use]
+pub fn gpu_preference(level: u8) -> String {
+   format!("gpu-preference-{level}")
 }
 
 names! {

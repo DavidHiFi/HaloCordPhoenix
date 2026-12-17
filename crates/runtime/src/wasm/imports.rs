@@ -1692,6 +1692,53 @@ fn multipart(
    Some(body)
 }
 
+/// Whether `method` on `path` uploads a server sticker, the one endpoint that
+/// takes its text as plain form fields beside a `file` part.
+fn is_sticker_form(method: &str, path: &str) -> bool {
+   let path = path.split('?').next().unwrap_or(path);
+   method == "POST"
+      && path
+         .trim_start_matches('/')
+         .strip_prefix("guilds/")
+         .and_then(|rest| rest.strip_suffix("/stickers"))
+         .is_some_and(|guild| !guild.is_empty() && guild.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `payload`'s text members and the one upload of `files` as the form Discord's
+/// sticker endpoint takes, or `None` when a part could break out of its header.
+fn sticker_form(
+   boundary: &str,
+   payload: Option<&str>,
+   files: &[discord_write::Upload],
+) -> Option<Vec<u8>> {
+   let [_] = files else {
+      return None;
+   };
+   let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(payload?).ok()?;
+   let mut body = Vec::new();
+   for (name, value) in &fields {
+      let value = value.as_str()?;
+      if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || value.contains(boundary) {
+         return None;
+      }
+      body.extend_from_slice(
+         format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+         )
+         .as_bytes(),
+      );
+   }
+   let file = String::from("name=\"files[0]\"");
+   let upload = multipart(boundary, None, files)?;
+   let at = upload
+      .windows(file.len())
+      .position(|window| window == file.as_bytes())?;
+   body.extend_from_slice(&upload[..at]);
+   body.extend_from_slice(b"name=\"file\"");
+   body.extend_from_slice(&upload[at + file.len()..]);
+   Some(body)
+}
+
 async fn api(
    plugin: &Arc<Shared>,
    method: &'static str,
@@ -1846,8 +1893,12 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    ) -> Result<discord::Response, discord::RequestError> {
       let method = write_method(request.method);
       let boundary = boundary();
-      let body = multipart(&boundary, request.body.as_deref(), &files)
-         .ok_or(discord::RequestError::BadPath)?;
+      let body = if is_sticker_form(method, &request.path) {
+         sticker_form(&boundary, request.body.as_deref(), &files)
+      } else {
+         multipart(&boundary, request.body.as_deref(), &files)
+      }
+      .ok_or(discord::RequestError::BadPath)?;
       drop(files);
       let kind = format!("multipart/form-data; boundary={boundary}");
       api_bytes(&owner(accessor), None, method, request.path, Some((kind, body))).await
@@ -3784,6 +3835,36 @@ mod tests {
       let many = vec![upload("a.png", "image/png"); UPLOADS_MOST + 1];
       assert!(multipart("b", None, &many).is_none());
       assert!(multipart("b", None, &many[..UPLOADS_MOST]).is_some());
+   }
+
+   #[test]
+   fn sticker_uploads_go_as_plain_form_fields() {
+      use super::{
+         discord_write::Upload,
+         is_sticker_form,
+         sticker_form,
+      };
+      assert!(is_sticker_form("POST", "/guilds/12/stickers"));
+      assert!(!is_sticker_form("PATCH", "/guilds/12/stickers"));
+      assert!(!is_sticker_form("POST", "/guilds/12/stickers/5"));
+      assert!(!is_sticker_form("POST", "/channels/12/messages"));
+      let file = Upload {
+         filename:     "a.png".to_owned(),
+         content_type: "image/png".to_owned(),
+         bytes:        b"PNG".to_vec(),
+      };
+      let files = [file];
+      let body = sticker_form("b", Some(r#"{"name":"wave","tags":"hi"}"#), &files).unwrap();
+      assert_eq!(
+         String::from_utf8(body).unwrap(),
+         "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nwave\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"tags\"\r\n\r\nhi\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\
+          Content-Type: image/png\r\n\r\nPNG\r\n--b--\r\n"
+      );
+      assert!(sticker_form("b", Some(r#"{"na\"me":"x"}"#), &files).is_none());
+      assert!(sticker_form("b", None, &files).is_none());
+      assert!(sticker_form("b", Some("{}"), &[]).is_none());
    }
 
    #[test]
