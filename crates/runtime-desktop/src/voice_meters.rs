@@ -75,6 +75,8 @@ const IDLE_TICK: Duration = Duration::from_secs(1);
 const HIDDEN_TICK: Duration = Duration::from_millis(200);
 /// How often held peaks may redraw the numbers above the meters.
 const NUMBERS_MS: u64 = 500;
+/// How long a speaker's glow takes to come or go.
+const GLOW_MS: f32 = 250.0;
 /// The most meters one session numbers; a marker's hue holds the number.
 const SLOTS: usize = 4096;
 
@@ -230,9 +232,21 @@ struct Meter {
    peak:    f32,
    peak_at: u64,
    seen:    u64,
+   /// How far the glow around a speaker's picture has come, `0.0..=1.0`.
+   glow:    f32,
 }
 
 impl Meter {
+   /// Brings the glow closer to being `lit` by `passed` milliseconds.
+   fn fade(&mut self, lit: bool, passed: u64) {
+      let step = millis(passed) / GLOW_MS;
+      self.glow = if lit {
+         (self.glow + step).min(1.0)
+      } else {
+         (self.glow - step).max(0.0)
+      };
+   }
+
    /// Moves towards `db` at `now`.
    fn step(&mut self, db: f32, floor: f32, now: u64) {
       let target = ((db - floor) / -floor).clamp(0.0, 1.0);
@@ -324,6 +338,15 @@ struct Seen {
 /// Whose meter it is: the user, and whether it's their screen share.
 type Key = (u64, bool);
 
+/// How a speaker's tile lights up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glow {
+   /// Its color on the left and on the right.
+   pub colors: [u32; 2],
+   /// Whether it stays while the account is deafened.
+   pub deaf:   bool,
+}
+
 struct State {
    /// Each person's number, kept for the session.
    slots:    Option<HashMap<Key, u16>>,
@@ -334,6 +357,7 @@ struct State {
    /// The account, once its microphone was heard.
    me:       Option<u64>,
    deafened: bool,
+   glow:     Glow,
 }
 
 impl State {
@@ -345,6 +369,10 @@ impl State {
          present:  Vec::new(),
          me:       None,
          deafened: false,
+         glow:     Glow {
+            colors: [0xFF23_A55A; 2],
+            deaf:   false,
+         },
       }
    }
 
@@ -367,10 +395,13 @@ impl State {
    fn present(&mut self, (user, stream): Key, spec: &Spec) -> Option<u16> {
       let own = !spec.me && !stream && self.me == Some(user);
       let hidden = own || (!spec.deaf && self.deafened);
-      let here = self.present.iter().any(|known| known.0 == (user, stream));
-      (here && !hidden)
-         .then(|| self.slot((user, stream)))
-         .flatten()
+      (!hidden).then(|| self.here((user, stream))).flatten()
+   }
+
+   /// The number of someone in the call.
+   fn here(&mut self, key: Key) -> Option<u16> {
+      let here = self.present.iter().any(|known| known.0 == key);
+      here.then(|| self.slot(key)).flatten()
    }
 
    /// The held peak to write above `user`'s meter, when `spec` wants one.
@@ -422,6 +453,7 @@ impl State {
       });
       let mut changed = self.present.len() != had || self.deafened != own.deafened;
       self.deafened = own.deafened;
+      let glows = !own.deafened || self.glow.deaf;
       let mut moved = false;
       for level in levels {
          let key = (level.user, level.stream);
@@ -443,12 +475,21 @@ impl State {
          let before = *meter;
          let db = heard_db(level, own.muted, floor, now);
          meter.step(db, floor, now);
+         // Whoever just came has no time to fade over yet.
+         let passed = if before.seen == 0 {
+            0
+         } else {
+            now.saturating_sub(before.seen)
+         };
+         let lit = glows && level.speaking && !(level.mine && own.muted);
+         meter.fade(lit, passed);
          if db.is_finite() {
             let held = &mut self.held[slot];
             held.db = held.db.max(level.db);
          }
-         moved |=
-            (meter.level - before.level).abs() > STEP || (meter.peak - before.peak).abs() > STEP;
+         moved |= (meter.level - before.level).abs() > STEP
+            || (meter.peak - before.peak).abs() > STEP
+            || (meter.glow - before.glow).abs() > STEP;
       }
       // A stream the statistics skipped falls silent instead of freezing.
       for &(key, seen) in &self.present {
@@ -527,11 +568,42 @@ pub fn take_drawn() -> bool {
 /// in the call the account is in and `spec` shows them. Asking keeps the
 /// sampler looking.
 pub fn slot(user: u64, stream: bool, spec: &Spec) -> Option<u16> {
+   watch();
+   state().present((user, stream), spec)
+}
+
+/// Keeps the sampler looking.
+fn watch() {
    REQUESTED.store(now_ms(), Ordering::Relaxed);
    if !WATCHING.swap(true, Ordering::AcqRel) {
       voice::watch_host(heard);
    }
-   state().present((user, stream), spec)
+}
+
+/// The number a person's glow goes by while they're in the call the account is
+/// in, and `glow` as what every speaker's looks like. Asking keeps the sampler
+/// looking.
+pub fn glow_slot(user: u64, glow: Glow) -> Option<u16> {
+   watch();
+   let mut state = state();
+   state.glow = glow;
+   state.here((user, false))
+}
+
+/// How lit `slot`'s glow is now, and its colors. `None` when the account left
+/// the call.
+pub fn lit(slot: u16) -> Option<(f32, [u32; 2])> {
+   if !armed() {
+      return None;
+   }
+   let state = state();
+   let lit = state.meters.get(usize::from(slot))?.glow;
+   Some((lit, state.glow.colors))
+}
+
+/// Whether the account deafened itself in its call.
+pub fn deafened() -> bool {
+   armed() && state().deafened
 }
 
 /// The held peak to write above `user`'s meter numbered `slot`.
@@ -610,31 +682,52 @@ pub enum Part {
    /// Yellow to red.
    High,
    Peak,
+   /// One of the rounded layers a speaker's glow is made of: how many pixels
+   /// it reaches past the picture, up to [`GLOW_REACH`].
+   Glow(u8),
+   /// The line around a speaker's tile.
+   Ring,
 }
+
+/// How far a glow reaches past its picture, in pixels.
+pub const GLOW_REACH: u8 = 13;
+/// What a marker's kind holds for [`Part::Glow`], before its reach, and for
+/// [`Part::Ring`].
+const GLOW_KIND: u8 = 8;
+const RING_KIND: u8 = 31;
 
 /// The saturation only markers have, about `0.0031`.
 const MAGIC: f32 = f32::from_bits(0x3B4D_5631);
 /// A marker's opacity: under 1, so nothing takes it for covering what's below,
 /// and what the opacity of the elements around it multiplies.
 pub const MARKER_ALPHA: f32 = 0.99;
+/// The opacity of a marker with nothing dark behind it, so it does not show in
+/// a scene drawn just after the call ended.
+pub const GLOW_ALPHA: f32 = 1.0 / 256.0;
 const HUES: f32 = 4096.0;
 const LIGHTS: f32 = 1024.0;
 
 impl Marker {
    pub fn color(self) -> [f32; 4] {
       let part = match self.part {
-         Part::Low => 0.0,
-         Part::Middle => 1.0,
-         Part::High => 2.0,
-         Part::Peak => 3.0,
+         Part::Low => 0,
+         Part::Middle => 1,
+         Part::High => 2,
+         Part::Peak => 3,
+         Part::Glow(reach) => GLOW_KIND + reach,
+         Part::Ring => RING_KIND,
       };
-      let kind = if self.tile { part + 4.0 } else { part };
+      let kind = if self.tile && part < 4 {
+         part + 4
+      } else {
+         part
+      };
       // Both divide by a power of two, so they come back exactly.
       [
          f32::from(self.slot) / HUES,
          MAGIC,
-         kind / LIGHTS,
-         MARKER_ALPHA,
+         f32::from(kind) / LIGHTS,
+         self.part.alpha(),
       ]
    }
 
@@ -652,18 +745,37 @@ impl Marker {
       )]
       let (slot, kind) = (
          whole(h * HUES, HUES)? as u16,
-         whole(l * LIGHTS, 8.0)? as u8,
+         whole(l * LIGHTS, 32.0)? as u8,
       );
+      let part = match kind {
+         0 | 4 => Part::Low,
+         1 | 5 => Part::Middle,
+         2 | 6 => Part::High,
+         3 | 7 => Part::Peak,
+         RING_KIND => Part::Ring,
+         _ => {
+            Part::Glow(
+               kind
+                  .checked_sub(GLOW_KIND)
+                  .filter(|reach| (1..=GLOW_REACH).contains(reach))?,
+            )
+         },
+      };
       Some(Self {
          slot,
-         part: match kind % 4 {
-            0 => Part::Low,
-            1 => Part::Middle,
-            2 => Part::High,
-            _ => Part::Peak,
-         },
+         part,
          tile: kind >= 4,
       })
+   }
+}
+
+impl Part {
+   /// The opacity of its marker.
+   pub const fn alpha(self) -> f32 {
+      match self {
+         Self::Glow(_) | Self::Ring => GLOW_ALPHA,
+         _ => MARKER_ALPHA,
+      }
    }
 }
 
@@ -683,13 +795,16 @@ pub struct Ground {
    pub picture: Option<Picture>,
 }
 
-/// A picture in the middle of a tile.
+/// A person's picture on a tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Picture {
    pub side:   f32,
    pub radius: f32,
    /// Whether the sizes are the window's pixels and not those at 100% zoom.
    pub pixels: bool,
+   /// Where on the tile it sits, and how far from the edges.
+   pub spot:   Spot,
+   pub inset:  f32,
 }
 
 /// A meter's two bars and the line between them on a tile.
@@ -783,7 +898,7 @@ pub fn element(slot: u16, place: Place, spec: &Spec, number: Option<&Number>) ->
 }
 
 /// An element over all of its parent, which lays its children out by `flex`.
-fn cover(mut outer: RawDiv, row: Along, col: Along, flex: impl FnOnce(&Style)) -> RawDiv {
+pub fn cover(mut outer: RawDiv, row: Along, col: Along, flex: impl FnOnce(&Style)) -> RawDiv {
    gpui::style_div(&mut outer, |s| {
       s.set(s.at.position, gpui::POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui::gpui_px(0.0));
@@ -794,7 +909,7 @@ fn cover(mut outer: RawDiv, row: Along, col: Along, flex: impl FnOnce(&Style)) -
    outer
 }
 
-/// A meter on the picture in the middle of a tile.
+/// A meter on a person's picture.
 fn over_picture(
    slot: u16,
    picture: Picture,
@@ -813,7 +928,10 @@ fn over_picture(
       s.float(s.at.flex_shrink, 0.0);
       s.lengths(&s.at.size, picture.length(picture.side));
    });
-   let outer = cover(gpui::v_stack(0.0)?, Along::Center, Along::Center, |_| {});
+   let Spot { row, col } = picture.spot;
+   let outer = cover(gpui::v_stack(0.0)?, row, col, |s| {
+      s.lengths(&s.at.padding, picture.length(picture.inset));
+   });
    Some(gpui::push_div(outer, gpui::push_div(square, meter)))
 }
 
@@ -1051,7 +1169,18 @@ mod tests {
                assert_eq!(Marker::of(marker.color()), Some(marker));
             }
          }
+         for part in (1..=GLOW_REACH).map(Part::Glow).chain([Part::Ring]) {
+            let marker = Marker {
+               slot,
+               part,
+               tile: true,
+            };
+            assert_eq!(Marker::of(marker.color()), Some(marker));
+         }
       }
+      // Between the last layer of the glow and the ring.
+      assert_eq!(Marker::of([0.0, MAGIC, 25.0 / LIGHTS, 1.0]), None);
+      assert_eq!(Marker::of([0.0, MAGIC, 8.0 / LIGHTS, 1.0]), None);
    }
 
    #[test]
@@ -1189,6 +1318,32 @@ mod tests {
    }
 
    #[test]
+   fn a_speaker_lights_up_and_fades() {
+      let mut state = State::new();
+      state.take(&[level(8, -20.0, true, false)], HEARD, QUIET, 1000);
+      assert!(close(state.meters[0].glow, 0.0));
+      assert!(
+         state
+            .take(&[level(8, -20.0, true, false)], HEARD, QUIET, 1125)
+            .moved
+      );
+      assert!(close(state.meters[0].glow, 0.5));
+      state.take(&[level(8, -20.0, true, false)], HEARD, QUIET, 1500);
+      assert!(close(state.meters[0].glow, 1.0));
+      let deaf = Own {
+         muted:    false,
+         deafened: true,
+      };
+      state.take(&[level(8, -20.0, true, false)], deaf, QUIET, 1625);
+      assert!(close(state.meters[0].glow, 0.5));
+      state.glow.deaf = true;
+      state.take(&[level(8, -20.0, true, false)], deaf, QUIET, 1750);
+      assert!(close(state.meters[0].glow, 1.0));
+      state.take(&[level(8, -20.0, false, false)], HEARD, QUIET, 2000);
+      assert!(close(state.meters[0].glow, 0.0));
+   }
+
+   #[test]
    fn numbers_go_to_whom_they_are_for() {
       let mut state = State::new();
       let mut mine = level(7, -20.0, true, false);
@@ -1221,6 +1376,8 @@ mod tests {
                side,
                radius,
                pixels: true,
+               spot: Spot::at(Along::Center, Along::Center),
+               inset: 0.0,
             };
             for spot in spots {
                let [left, top, height] = picture.seat(0.5, spot);
@@ -1236,6 +1393,8 @@ mod tests {
          side:   200.0,
          radius: 0.0,
          pixels: true,
+         spot:   Spot::at(Along::Center, Along::Center),
+         inset:  0.0,
       };
       let [left, top, height] = square.seat(0.5, Spot::at(Along::Center, Along::End));
       assert!(close(left, 172.0) && close(top, 55.0) && close(height, 90.0));

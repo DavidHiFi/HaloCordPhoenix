@@ -1818,6 +1818,22 @@ pub unsafe fn styled(div: *mut RawDiv) -> Option<Styled> {
    }
 }
 
+/// Styles a `Div` noted by [`styled`] through `base` and leaves its hover style
+/// alone.
+///
+/// # Safety
+///
+/// As for [`restyle`].
+#[cfg(x86_desktop)]
+pub unsafe fn restyle_base(styled: Styled, base: impl FnOnce(&Style)) {
+   if let Some(sym) = SYMBOLS.get() {
+      base(&Style {
+         ptr: styled.base,
+         at:  &sym.layout.style,
+      });
+   }
+}
+
 /// Styles a `Div` noted by [`styled`] through `base`, and its hover style
 /// through `hover`, made when the `Div` has none.
 ///

@@ -42,20 +42,29 @@ use crate::{
       Place,
       Spec,
    },
+   voice_tiles::{
+      self,
+      Look,
+   },
 };
 
 /// `Div::child(out, div, child)` and `Div::children(out, div, vec)`.
-type ChildFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
+pub type ChildFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
 /// The same with the caller's frame, which the hook adds.
-type Detour = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const u8) -> *mut c_void;
+pub type Detour =
+   unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const u8) -> *mut c_void;
 
 static ORIG_ROW: OnceLock<ChildFn> = OnceLock::new();
 static ROW_USER: AtomicUsize = AtomicUsize::new(0);
 static ORIG_USER_TILE: OnceLock<ChildFn> = OnceLock::new();
 static ORIG_STREAM_TILE: OnceLock<ChildFn> = OnceLock::new();
 static TILE: OnceLock<CallTile> = OnceLock::new();
-/// Whether meters can be drawn and moved here.
 static METERS: OnceLock<bool> = OnceLock::new();
+
+/// Whether meters can be drawn and moved here.
+pub fn meters() -> bool {
+   METERS.get() == Some(&true)
+}
 
 /// Hooks both renders, each on its own: one that is not found leaves the other
 /// and Discord as they are.
@@ -89,12 +98,14 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             &ORIG_STREAM_TILE,
             stream_tile_detour,
          );
+         voice_tiles::install(image, ix);
       },
       Err(err) => log::warn!("voice rows: tile decorations disabled: {err}"),
    }
 }
 
-fn hook(
+/// Sends the call at `site` through `detour`, which finds its target in `orig`.
+pub fn hook(
    image: &Image<'static>,
    what: &str,
    site: usize,
@@ -186,7 +197,7 @@ unsafe fn tile_detour(
       .flatten();
    let place = Place::Tile(Ground {
       large:   user.is_none() || tile_width(frame).is_none_or(|width| width >= LARGE_TILE),
-      picture: None,
+      picture: (!stream).then(|| voice_tiles::picture(frame)).flatten(),
    });
    // SAFETY: forwards `Div::children`'s own arguments.
    let tile = unsafe { orig(out, div, children) };
@@ -201,10 +212,10 @@ unsafe fn tile_detour(
 
 /// How wide a tile is when Discord draws its large picture and insets its
 /// controls further.
-const LARGE_TILE: f32 = 124.0;
+pub const LARGE_TILE: f32 = 124.0;
 
 /// The width the render at `frame` was handed for its tile.
-fn tile_width(frame: *const u8) -> Option<f32> {
+pub fn tile_width(frame: *const u8) -> Option<f32> {
    let slot = TILE.get()?.width?;
    // SAFETY: `frame` is the tile render's own frame, live during its call, and
    // the locator decoded where it keeps the width.
@@ -214,7 +225,7 @@ fn tile_width(frame: *const u8) -> Option<f32> {
 
 /// Whose tile the render at `frame` draws, when its participant is of the kind
 /// this call is for.
-fn participant(frame: *const u8, stream: bool) -> Option<u64> {
+pub fn participant(frame: *const u8, stream: bool) -> Option<u64> {
    let found = TILE.get()?;
    let slot = if stream {
       found.stream_slot
@@ -266,11 +277,20 @@ fn decorate(
    let Some(items) = decorations.lookup(user) else {
       return;
    };
+   if matches!(place, Place::Tile(_))
+      && let Some(look) = Look::among(&items)
+   {
+      // SAFETY: `div` is the live `Div` its builder call just returned. First,
+      // so meters go over the tile's own lines.
+      unsafe { voice_tiles::dress(div, &look, user, stream) };
+   }
    let mut pieces = Vec::new();
    for item in &items {
       if let Some(spec) = Spec::parse(&item.text) {
          append(div, place, &mut pieces);
          meter(div, place, &spec, user, stream);
+      } else if voice_tiles::is_look(&item.text) {
+         // Dressed above, and nothing to write on a row.
       } else if !item.text.is_empty() || !item.icons.is_empty() {
          pieces.push(RenderedAccessory::piece(item));
       }
@@ -293,20 +313,25 @@ fn append(div: *mut c_void, place: Place, pieces: &mut Vec<gpui::Piece>) {
 }
 
 fn meter(div: *mut c_void, place: Place, spec: &Spec, user: u64, stream: bool) {
-   if METERS.get() != Some(&true) {
+   if !meters() {
       return;
    }
+   let element = voice_meters::slot(user, stream, spec).and_then(|slot| {
+      let tile = matches!(place, Place::Tile(_));
+      let number = voice_meters::number(user, slot, spec, tile);
+      voice_meters::element(slot, place, spec, number.as_ref())
+   });
+   if let Some(element) = element {
+      add(div, element);
+   }
+}
+
+/// Adds `child` as the last child of the live `Div` at `div`.
+pub fn add(div: *mut c_void, child: gpui::RawDiv) {
    let Some(children) = gpui::layout().map(|layout| layout.div.children) else {
       return;
    };
-   let Some(mut element) = voice_meters::slot(user, stream, spec)
-      .and_then(|slot| {
-         let tile = matches!(place, Place::Tile(_));
-         let number = voice_meters::number(user, slot, spec, tile);
-         voice_meters::element(slot, place, spec, number.as_ref())
-      })
-      .and_then(gpui::div_any)
-   else {
+   let Some(mut element) = gpui::div_any(child) else {
       return;
    };
    // SAFETY: `div` is the live `Div` its builder call just returned, whose
