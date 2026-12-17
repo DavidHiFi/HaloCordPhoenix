@@ -205,6 +205,9 @@ names! {
       /// The mouse wheel zooms the picture in the media viewer, and Ctrl with the wheel
       /// pans it (Windows).
       ViewerWheelZoom = "viewer-wheel-zoom",
+      /// The pictures of one message stand under each other at their own shape instead of
+      /// in Discord's grid (Windows).
+      NoMosaic = "no-mosaic",
       /// The menu on a message search result also shows the rows plugins add to the message
       /// menu (Windows and x86-64 Linux).
       SearchMessageActions = "search-message-actions",

@@ -324,6 +324,7 @@ impl Platform for Mobile {
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
+         | Tweak::NoMosaic
          | Tweak::SearchMessageActions
          | Tweak::GifQuality(_)
          | Tweak::ViewerZoomSpeed(_) => Err(UiRefusal::NotOnThisPlatform),
