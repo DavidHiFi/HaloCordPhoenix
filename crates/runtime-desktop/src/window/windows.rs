@@ -245,15 +245,6 @@ struct Point {
 }
 
 #[repr(C)]
-#[derive(Default)]
-struct Rect {
-   left:   i32,
-   top:    i32,
-   right:  i32,
-   bottom: i32,
-}
-
-#[repr(C)]
 struct MinMaxInfo {
    reserved:      Point,
    max_size:      Point,
@@ -333,7 +324,6 @@ unsafe extern "system" {
       flags: u32,
    ) -> isize;
    fn GetDpiForWindow(hwnd: isize) -> u32;
-   fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
    fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
    fn GetDpiForSystem() -> u32;
    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
