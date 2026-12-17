@@ -582,7 +582,12 @@ mod tests {
 
    #[test]
    fn the_meters_keep_the_light_while_deafened() {
-      let item = |text: String| RenderedAccessory { text, ..RenderedAccessory::default() };
+      let item = |text: String| {
+         RenderedAccessory {
+            text,
+            ..RenderedAccessory::default()
+         }
+      };
       let look = item(format!("{SPEC}corner=16"));
       let alone = Look::among(&[look.clone()]).unwrap();
       assert!(!alone.glow.deaf);
