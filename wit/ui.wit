@@ -214,7 +214,8 @@ interface ui {
    }
 
    /// An icon a decoration draws, its shape filled with `color`. Phones draw no SVG and show
-   /// `uri` (PNG, WebP or `data:`) as it is.
+   /// `uri` (PNG, WebP or `data:`) as it is. Desktop shows `uri` when the `svg` is empty and the
+   /// plugin may load images from its host.
    record glyph {
       art: glyph-art,
       color: option<argb>,
@@ -280,6 +281,10 @@ interface ui {
    resource decorator {
       /// Asks again for `id`, or for every item without one.
       invalidate: func(id: option<snowflake>);
+      /// Sends each left click on an icon it draws to `decoration-handler.on-decoration-press`,
+      /// in place of what Discord does with a click there. `refused` without that export. Icons
+      /// take clicks where they draw beside names and in rows, on Desktop.
+      take-presses: func() -> result<_, ui-error>;
    }
 
    /// A row in a menu or a picker.
@@ -570,6 +575,14 @@ interface role-handler {
    use types.{snowflake};
 
    on-role-press: async func(tag: u32, role: snowflake);
+}
+
+interface decoration-handler {
+   use types.{snowflake};
+
+   /// A left click on the icon at `icon`, counted from 0 over all pieces, of what decorator `tag`
+   /// drew for `id`, after `decorator.take-presses`.
+   on-decoration-press: async func(tag: u32, id: snowflake, icon: u32);
 }
 
 interface shortcut-handler {

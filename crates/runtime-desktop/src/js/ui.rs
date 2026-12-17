@@ -323,6 +323,7 @@ fn parse_icons(obj: &Object<'_>, may_load: MayLoad<'_>) -> Vec<crate::gpui::Icon
             color,
             uri,
             radius,
+            press: None,
          })
       })
       .collect()
