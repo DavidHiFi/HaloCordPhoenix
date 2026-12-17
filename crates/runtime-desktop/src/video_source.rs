@@ -1,23 +1,21 @@
 //! `set_video_source {id, kind}` for plugins (hc-deck's screen keys).
 //!
 //! The client command that starts a stream (`start_stream`) takes no
-//! source, so a screen key has to choose one first. Discord keeps the
-//! choice in its client state: a pick struct whose source string sits at
-//! state `+0x1fb8` (a length word, a pointer, a length), read by the
-//! stream-start pick function located as
-//! [`phoenix_sigs::locate::stream::pick_apply`] when a stream starts.
-//! This module intercepts the plugin command here instead of handing
-//! Discord a name it does not know, remembers the asked source, and the
-//! detour on that pick function writes the asked id and kind into the
-//! pick just before Discord reads them. The next stream start then
-//! shares the asked source; a start with nothing asked shares the pick
-//! Discord already held, exactly as a UI pick would leave it.
+//! source, so a screen key has to choose one first. Discord's own Go Live
+//! start function (located as [`phoenix_sigs::locate::stream::go_live_start`]
+//! by its "go live: preset allowed" log line) takes the source id to
+//! capture as its third argument, a `String`, and later stores what it
+//! shared back into the client state's pick. This module intercepts the
+//! plugin command instead of handing Discord a name it does not know,
+//! remembers the asked source, and the detour on that start function puts
+//! the asked id into that argument just before the original runs. The next
+//! stream start then captures the asked screen; a start with nothing asked
+//! shares what Discord chose, as before.
 //!
-//! The offsets and the two tag words that guard them were read live from
-//! the running client (2026-12-15, the build locators run against): the
-//! detour refuses to write when either tag is not `1`, so a Discord
-//! build that reshapes the pick keeps sharing its own choice instead of
-//! a guessed one.
+//! Hooking the earlier pick copy (2026-12-15) did not work: the start
+//! function derives its source from its argument and overwrites the pick
+//! afterwards, so every share kept capturing the main screen (checked
+//! 2026-12-18 in Discord's own "capture plan source=" log lines).
 
 use std::{
    sync::{
@@ -53,20 +51,6 @@ pub struct Request {
 const MAX_ID: usize = 256;
 /// The longest kind name (`screen`, `window`, ..), in chars.
 const MAX_KIND: usize = 64;
-
-/// Pick struct offsets inside the client state, measured live: lock byte,
-/// the two variant tags, the source string triple and the kind byte.
-const PICK_LOCK: usize = 0x1F90;
-const PICK_TAG_A: usize = 0x1F98;
-const PICK_TAG_B: usize = 0x1FA8;
-const PICK_SOURCE_Q0: usize = 0x1FB8;
-const PICK_SOURCE_PTR: usize = 0x1FC0;
-const PICK_SOURCE_LEN: usize = 0x1FC8;
-const PICK_KIND: usize = 0x1FD2;
-
-/// The client state's shape as the running build holds it: both pick tags
-/// are `1` for a guild stream pick.
-const PICK_TAGS: u64 = 1;
 
 #[derive(Deserialize)]
 #[serde(tag = "type")]
@@ -138,33 +122,19 @@ fn validate(asked: Request) -> Result<Request, Error> {
    }
 }
 
-/// The kind byte Discord stores for a source kind: window, camera and
-/// activity beside the screen default.
-fn kind_byte(kind: &str) -> u8 {
-   match kind {
-      "window" => 1,
-      "camera" => 2,
-      "activity" => 3,
-      _ => 0,
-   }
-}
-
 /// How long an ask waits for its stream start. A key press starts the
 /// stream right after asking, so an older ask belongs to a start that never
 /// came and must not steer a share picked by hand later.
 const ASK_LIFE: Duration = Duration::from_secs(10);
 
-/// The largest capacity a real pick string holds; anything above it (bar the
-/// empty `Option` niche) means the fields are not where this build put them.
+/// The largest capacity a real source id string holds; anything above it
+/// means the argument is not the `String` this build passes.
 const MAX_CAP: u64 = 4096;
-/// The capacity word Rust stores for `Option<String>::None`.
-const NO_STRING: u64 = 1 << 63;
 
 /// An asked source waiting for the next stream start.
 struct Pending {
-   id:   String,
-   kind: u8,
-   at:   Instant,
+   id: String,
+   at: Instant,
 }
 
 impl Pending {
@@ -176,29 +146,44 @@ impl Pending {
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
-type PickFn = unsafe extern "C" fn(*mut usize) -> usize;
+/// The Go Live start function: the return slot, the client state, the
+/// source `String`, then flags in `r9` and four stack slots. Every slot is
+/// forwarded untouched as a full word; the two spare slots only copy words
+/// of the caller's frame that the original never reads.
+type StartFn = unsafe extern "C" fn(
+   usize,
+   usize,
+   *mut u64,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+   usize,
+) -> usize;
 
-static ORIG_PICK: OnceLock<PickFn> = OnceLock::new();
+static ORIG_START: OnceLock<StartFn> = OnceLock::new();
 
-/// Hooks the stream-start pick function so an asked source lands in the
-/// pick just before Discord reads it. Without the hook (no locator match)
-/// asks refuse, and callers fall back to sharing the held pick.
+/// Hooks the Go Live start function so an asked source becomes the source
+/// it captures. Without the hook (no locator match) asks refuse, and
+/// callers fall back to sharing what Discord picks.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match crate::located::VIDEO_PICK.get(ix) {
       Ok(addr) => {
-         // SAFETY: the located pick function, whose signature `PickFn`
-         // spells (the state cell pointer in, a value back).
+         // SAFETY: the located start function, whose register and stack
+         // arguments `StartFn` forwards word for word.
          if let Some(orig) = unsafe {
-            crate::hook::<PickFn>(
+            crate::hook::<StartFn>(
                image,
                addr,
-               pick_detour as *const () as usize,
-               "video_source: pick hook failed",
+               start_detour as *const () as usize,
+               "video_source: go live start hook failed",
             )
          } {
-            let _ = ORIG_PICK.set(orig);
+            let _ = ORIG_START.set(orig);
             INSTALLED.store(true, Ordering::Release);
-            log::info!("video_source: pick @ {addr:#x}");
+            log::info!("video_source: go live start @ {addr:#x}");
          }
       },
       Err(err) => log::warn!("video_source: {err}"),
@@ -206,7 +191,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 /// Sets the video source to `asked` for the next stream start and answers
-/// as a command reply would. Refuses until the pick hook is installed:
+/// as a command reply would. Refuses until the start hook is installed:
 /// the caller then starts the stream with no source set, as it always did.
 pub fn set(asked: &Request) -> Result<String, Error> {
    if !INSTALLED.load(Ordering::Acquire) {
@@ -214,174 +199,147 @@ pub fn set(asked: &Request) -> Result<String, Error> {
    }
    let mut pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
    *pending = Some(Pending {
-      id:   asked.id.clone(),
-      kind: kind_byte(&asked.kind),
-      at:   Instant::now(),
+      id: asked.id.clone(),
+      at: Instant::now(),
    });
-   Ok("{}".to_owned())
+   Ok(r#"{"ok":null}"#.to_owned())
 }
 
-/// Runs before the pick function copies the pick: writes an asked source
-/// into the pick under its own lock, then runs the original.
-unsafe fn pick_detour(cell: *mut usize) -> usize {
-   let orig = *ORIG_PICK
+/// Runs in place of the Go Live start function: puts a fresh asked source
+/// into its source argument, then runs the original.
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn start_detour(
+   out: usize,
+   state: usize,
+   source: *mut u64,
+   a3: usize,
+   a4: usize,
+   a5: usize,
+   a6: usize,
+   a7: usize,
+   a8: usize,
+   a9: usize,
+) -> usize {
+   let orig = *ORIG_START
       .get()
-      .expect("the detour only runs once ORIG_PICK is set");
+      .expect("the detour only runs once ORIG_START is set");
    let asked = PENDING
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .take()
       .filter(|asked| asked.fresh(Instant::now()));
    if let Some(asked) = asked {
-      // SAFETY: `cell` is the pick function's own argument, a live pointer
-      // to the client state cell it is about to read.
-      unsafe { apply_pick(*cell, &asked) };
-   }
-   // SAFETY: forwards the pick function's argument.
-   unsafe { orig(cell) }
-}
-
-/// Writes `asked` into the pick at `state`, guarded by the pick's tags and
-/// its spinlock so Discord never reads a half-written source string.
-unsafe fn apply_pick(state: usize, asked: &Pending) {
-   if state == 0 {
-      return;
-   }
-   let base = state as *mut u8;
-   // SAFETY: the tag offsets ride on the located pick function's state;
-   // the guards below refuse any other shape before writing deeper.
-   let (tag_a, tag_b) = unsafe {
-      (
-         *(base.add(PICK_TAG_A) as *const u64),
-         *(base.add(PICK_TAG_B) as *const u64),
-      )
-   };
-   if tag_a != PICK_TAGS || tag_b != PICK_TAGS {
-      log::warn!(
-         "video_source: pick tags {tag_a:#x}/{tag_b:#x}, not writing the asked source"
-      );
-      return;
-   }
-   let lock = unsafe { &*(base.add(PICK_LOCK) as *const std::sync::atomic::AtomicU8) };
-   let mut held = false;
-   for _ in 0..100_000 {
-      if lock
-         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-         .is_ok()
-      {
-         held = true;
-         break;
+      // SAFETY: `source` is the start function's own `String` argument,
+      // owned by its caller for the length of this call.
+      let before = unsafe { write_source(source, &asked.id) };
+      match before {
+         Some(before) => log::info!("video_source: go live source {before} -> {}", asked.id),
+         None => log::warn!(
+            "video_source: go live source has an unknown shape, not writing {}",
+            asked.id
+         ),
       }
-      std::hint::spin_loop();
    }
-   if !held {
-      log::warn!("video_source: pick lock busy, not writing the asked source");
-      return;
-   }
-   // SAFETY: the lock is held and the tags matched, so the string triple
-   // and kind byte below are the pick's own fields.
-   let written = unsafe { write_source(base, asked) };
-   lock.store(0, Ordering::Release);
-   if written {
-      log::info!("video_source: pick source set to {} (kind {})", asked.id, asked.kind);
-   } else {
-      log::warn!("video_source: pick string has an unknown shape, not writing the asked source");
-   }
+   // SAFETY: forwards every argument word as received.
+   unsafe { orig(out, state, source, a3, a4, a5, a6, a7, a8, a9) }
 }
 
-/// Puts `asked` in the pick's `String` (capacity, pointer, length). Text that
-/// fits goes into the buffer Discord already owns. Longer text is leaked and
-/// stored with capacity 0: Discord frees its strings with an allocator of its
-/// own, and a `String` of capacity 0 frees nothing, so memory of ours never
-/// reaches it. Returns whether the fields looked like a `String` and were
-/// written.
+/// Puts `id` in the `String` (capacity, pointer, length) at `source` and
+/// returns the text it held. Text that fits goes into the buffer Discord
+/// already owns. Longer text is leaked and stored with capacity 0: Discord
+/// frees its strings with an allocator of its own, and a `String` of
+/// capacity 0 frees nothing, so memory of ours never reaches it (Discord's
+/// old buffer is left behind, a few bytes per share). `None`, and nothing
+/// written, when the words do not look like a `String`.
 ///
 /// # Safety
 ///
-/// `base` is a pick whose tags matched, with its lock held.
-unsafe fn write_source(base: *mut u8, asked: &Pending) -> bool {
+/// `source` is null or points at three readable, writable words.
+unsafe fn write_source(source: *mut u64, id: &str) -> Option<String> {
+   if source.is_null() {
+      return None;
+   }
    // SAFETY: the caller's contract.
    unsafe {
-      let cap = base.add(PICK_SOURCE_Q0).cast::<u64>();
-      let ptr = base.add(PICK_SOURCE_PTR).cast::<*mut u8>();
-      let len = base.add(PICK_SOURCE_LEN).cast::<u64>();
-      let new_len = asked.id.len() as u64;
-      let held = *cap;
-      if held != NO_STRING && (held > MAX_CAP || *len > MAX_CAP || (*ptr).is_null()) {
-         return false;
+      let cap = source;
+      let ptr = source.add(1).cast::<*mut u8>();
+      let len = source.add(2);
+      let (held_cap, held_ptr, held_len) = (*cap, *ptr, *len);
+      if held_cap > MAX_CAP || held_len > MAX_CAP || held_ptr.is_null() {
+         return None;
       }
-      if held != NO_STRING && new_len <= held {
-         std::ptr::copy_nonoverlapping(asked.id.as_ptr(), *ptr, asked.id.len());
+      if held_cap != 0 && held_len > held_cap {
+         return None;
+      }
+      let before = String::from_utf8_lossy(std::slice::from_raw_parts(
+         held_ptr,
+         held_len as usize,
+      ))
+      .into_owned();
+      let new_len = id.len() as u64;
+      if held_cap != 0 && new_len <= held_cap {
+         std::ptr::copy_nonoverlapping(id.as_ptr(), held_ptr, id.len());
       } else {
-         *ptr = Box::leak(asked.id.clone().into_boxed_str()).as_mut_ptr();
+         *ptr = Box::leak(id.to_owned().into_boxed_str()).as_mut_ptr();
          *cap = 0;
       }
       *len = new_len;
-      *base.add(PICK_KIND) = asked.kind;
+      Some(before)
    }
-   true
 }
 
 #[cfg(test)]
 mod tests {
    use super::*;
 
-   /// A pick as Discord holds it: tags set, unlocked, sharing `id`.
-   fn pick(cap: u64, ptr: *mut u8, len: u64) -> Vec<u64> {
-      let mut state = vec![0_u64; 0x2000 / 8];
-      state[PICK_TAG_A / 8] = PICK_TAGS;
-      state[PICK_TAG_B / 8] = PICK_TAGS;
-      state[PICK_SOURCE_Q0 / 8] = cap;
-      state[PICK_SOURCE_PTR / 8] = ptr as u64;
-      state[PICK_SOURCE_LEN / 8] = len;
-      state
-   }
-
    fn ask(id: &str) -> Pending {
       Pending {
-         id:   id.to_owned(),
-         kind: 0,
-         at:   Instant::now(),
+         id: id.to_owned(),
+         at: Instant::now(),
       }
    }
 
-   fn source(state: &[u64]) -> &str {
-      let ptr = state[PICK_SOURCE_PTR / 8] as *const u8;
-      let len = state[PICK_SOURCE_LEN / 8] as usize;
+   fn text(words: &[u64; 3]) -> &str {
       // SAFETY: the test wrote both words from live strings.
-      unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) }
+      unsafe {
+         std::str::from_utf8_unchecked(std::slice::from_raw_parts(
+            words[1] as *const u8,
+            words[2] as usize,
+         ))
+      }
    }
 
    #[test]
    fn a_source_that_fits_reuses_discords_buffer() {
-      let mut held = b"screen-1111".to_vec();
-      let mut state = pick(11, held.as_mut_ptr(), 11);
-      unsafe { apply_pick(state.as_mut_ptr() as usize, &ask("screen-22")) };
-      assert_eq!(source(&state), "screen-22");
-      assert_eq!(state[PICK_SOURCE_PTR / 8], held.as_ptr() as u64);
-      assert_eq!(state[PICK_SOURCE_Q0 / 8], 11, "capacity stays Discord's");
+      let mut held = b"screen-handle:65669".to_vec();
+      let mut arg = [19, held.as_mut_ptr() as u64, 19];
+      let before = unsafe { write_source(arg.as_mut_ptr(), "screen-handle:65673") };
+      assert_eq!(before.as_deref(), Some("screen-handle:65669"));
+      assert_eq!(text(&arg), "screen-handle:65673");
+      assert_eq!(arg[1], held.as_ptr() as u64);
+      assert_eq!(arg[0], 19, "capacity stays Discord's");
    }
 
    #[test]
    fn a_longer_source_is_stored_so_discord_never_frees_it() {
       let mut held = b"s-1".to_vec();
-      let mut state = pick(3, held.as_mut_ptr(), 3);
-      unsafe { apply_pick(state.as_mut_ptr() as usize, &ask("screen-222222")) };
-      assert_eq!(source(&state), "screen-222222");
-      assert_eq!(state[PICK_SOURCE_Q0 / 8], 0);
+      let mut arg = [3, held.as_mut_ptr() as u64, 3];
+      unsafe { write_source(arg.as_mut_ptr(), "screen-handle:131073") };
+      assert_eq!(text(&arg), "screen-handle:131073");
+      assert_eq!(arg[0], 0);
+      assert_eq!(held, b"s-1");
    }
 
    #[test]
-   fn a_pick_of_another_shape_is_left_alone() {
+   fn an_argument_of_another_shape_is_left_alone() {
       let mut held = b"screen-1111".to_vec();
-      let mut wrong_tag = pick(11, held.as_mut_ptr(), 11);
-      wrong_tag[PICK_TAG_B / 8] = 2;
-      let mut wrong_cap = pick(u64::from(u32::MAX), held.as_mut_ptr(), 11);
-      for state in [&mut wrong_tag, &mut wrong_cap] {
-         let before = state.clone();
-         unsafe { apply_pick(state.as_mut_ptr() as usize, &ask("screen-22")) };
-         assert_eq!(*state, before);
+      let ptr = held.as_mut_ptr() as u64;
+      for mut arg in [[u64::MAX, ptr, 11], [11, 0, 11], [4, ptr, 11], [11, ptr, u64::MAX]] {
+         let before = arg;
+         assert!(unsafe { write_source(arg.as_mut_ptr(), "screen-22") }.is_none());
+         assert_eq!(arg, before);
       }
+      assert!(unsafe { write_source(std::ptr::null_mut(), "screen-22") }.is_none());
       assert_eq!(held, b"screen-1111");
    }
 
@@ -461,21 +419,11 @@ mod tests {
    }
 
    #[test]
-   fn setting_a_source_refuses_until_the_pick_hook_is_installed() {
+   fn setting_a_source_refuses_until_the_start_hook_is_installed() {
       let asked = Request {
          id:   "screen:left".to_owned(),
          kind: "screen".to_owned(),
       };
       assert!(matches!(set(&asked), Err(Error::Unavailable)));
-   }
-
-   #[test]
-   fn kind_bytes_match_discord_kinds() {
-      assert_eq!(kind_byte("screen"), 0);
-      assert_eq!(kind_byte("screen-handle"), 0);
-      assert_eq!(kind_byte("window"), 1);
-      assert_eq!(kind_byte("camera"), 2);
-      assert_eq!(kind_byte("activity"), 3);
-      assert_eq!(kind_byte("anything-else"), 0);
    }
 }

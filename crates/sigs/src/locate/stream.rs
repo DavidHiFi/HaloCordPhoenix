@@ -281,3 +281,27 @@ pub fn pick_apply(ix: &Index<'_>) -> Found<usize> {
       .one("stream source pick")?;
    Ok(pick.start)
 }
+
+/// Discord's Go Live start function, the one that logs "go live: preset
+/// allowed". Its third argument is the source id `String` it captures
+/// (`screen-handle:<monitor>`, ...); it writes what it shared back into the
+/// client state's pick at `+0x1fb8` afterwards, so a source written into the
+/// pick before the start is overwritten. A plugin choosing a screen puts it
+/// into that argument instead (see `video_source` in runtime-desktop, which
+/// hooks this function).
+pub fn go_live_start(ix: &Index<'_>) -> Found<usize> {
+   let start = ix
+      .literal(b"go live: preset allowed")
+      .filter(|func| {
+         func.steps().iter().any(|step| {
+            matches!(
+               step.op,
+               Op::Offset { offset: 0x1fb8, .. }
+                  | Op::CmpMem { offset: 0x1fb8, .. }
+                  | Op::Load { offset: 0x1fb8, .. }
+            )
+         })
+      })
+      .one("go live start")?;
+   Ok(start.start)
+}

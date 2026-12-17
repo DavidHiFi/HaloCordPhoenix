@@ -424,7 +424,7 @@ pub static RAIL_RESERVE: Locator<usize> = Locator::new("channel::rail_reserve", 
 pub static STREAM_QUALITY: Locator<StreamQuality> =
    Locator::new("stream::stream_quality", |ix| stream::stream_quality(ix));
 pub static VIDEO_PICK: Locator<usize> =
-   Locator::new("stream::pick_apply", |ix| stream::pick_apply(ix));
+   Locator::new("stream::go_live_start", |ix| stream::go_live_start(ix));
 pub static SERVER_TOOLTIP: Locator<Tooltip> =
    Locator::new("server_tooltip::tooltip", |ix| server_tooltip::tooltip(ix));
 pub static MESSAGE_ROW: Locator<MessageRow> =
