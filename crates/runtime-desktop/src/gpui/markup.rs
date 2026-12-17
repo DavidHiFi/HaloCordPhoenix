@@ -244,6 +244,7 @@ impl Painter<'_> {
             Span {
                item: Item::Text(text),
                style,
+               ..
             },
          ] = &line.spans[..]
          && style.is_plain()
