@@ -52,6 +52,7 @@ pub enum Hold {
    QuickReactions(u8),
    SoundVolume(u8),
    GifQuality(u8),
+   GpuPreference(u8),
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -68,7 +69,10 @@ pub enum Hold {
    AppLinks,
    VolumeBoost,
    AlwaysTrust,
+   TrustDomains,
+   TrustDownloads,
    OriginalImages,
+   FullImages,
    AdvancedPermissions,
    UploadButton,
    ViewerWheelZoom,
@@ -98,6 +102,7 @@ impl Hold {
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
          Self::GifQuality(_) => "GIF requests",
+         Self::GpuPreference(_) => "graphics preference",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -113,8 +118,8 @@ impl Hold {
          Self::StreamerMode => "Streamer Mode",
          Self::AppLinks => "app links",
          Self::VolumeBoost => "user volume",
-         Self::AlwaysTrust => "link prompts",
-         Self::OriginalImages => "image size",
+         Self::AlwaysTrust | Self::TrustDomains | Self::TrustDownloads => "link prompts",
+         Self::OriginalImages | Self::FullImages => "image size",
          Self::AdvancedPermissions => "permissions view",
          Self::UploadButton => "upload button",
          Self::ViewerWheelZoom => "media viewer wheel",
@@ -193,13 +198,15 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::AppLinks => true,
       Hold::VolumeBoost => crate::user_volume::ready(),
       #[cfg(all(windows, x86_desktop))]
-      Hold::AlwaysTrust => crate::link_trust::ready(),
+      Hold::AlwaysTrust | Hold::TrustDomains | Hold::TrustDownloads => {
+         crate::link_trust::ready()
+      },
       #[cfg(not(all(windows, x86_desktop)))]
-      Hold::AlwaysTrust => false,
+      Hold::AlwaysTrust | Hold::TrustDomains | Hold::TrustDownloads => false,
       #[cfg(all(windows, x86_desktop))]
-      Hold::OriginalImages => crate::image_size::ready(),
+      Hold::OriginalImages | Hold::FullImages => crate::image_size::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
-      Hold::OriginalImages => false,
+      Hold::OriginalImages | Hold::FullImages => false,
       #[cfg(all(windows, x86_desktop))]
       Hold::AdvancedPermissions => crate::advanced_permissions::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
@@ -219,6 +226,14 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifQuality(_) => crate::gif_quality::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::GifQuality(_) => false,
+      #[cfg(windows)]
+      Hold::GpuPreference(level) => {
+         phoenix_ui_desktop::set_gpu_preference(level)
+            .inspect_err(|err| log::warn!("graphics preference: {err}"))
+            .is_ok()
+      },
+      #[cfg(not(windows))]
+      Hold::GpuPreference(_) => false,
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
@@ -299,7 +314,10 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::AppLinks
          | Hold::VolumeBoost
          | Hold::AlwaysTrust
+         | Hold::TrustDomains
+         | Hold::TrustDownloads
          | Hold::OriginalImages
+         | Hold::FullImages
          | Hold::AdvancedPermissions
          | Hold::UploadButton
          | Hold::ViewerWheelZoom
@@ -311,6 +329,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::GifQuality(_)
+         | Hold::GpuPreference(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -362,9 +381,15 @@ fn apply(held: &[Held]) {
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    super_reactions::enable(held.iter().any(|entry| entry.hold == Hold::SuperReactions));
    #[cfg(all(windows, x86_desktop))]
-   crate::link_trust::enable(held.iter().any(|entry| entry.hold == Hold::AlwaysTrust));
-   #[cfg(all(windows, x86_desktop))]
-   crate::image_size::enable(held.iter().any(|entry| entry.hold == Hold::OriginalImages));
+   {
+      let holds = |hold| held.iter().any(|entry| entry.hold == hold);
+      let both = holds(Hold::AlwaysTrust);
+      crate::link_trust::enable(
+         both || holds(Hold::TrustDomains),
+         both || holds(Hold::TrustDownloads),
+      );
+      crate::image_size::enable(holds(Hold::OriginalImages), holds(Hold::FullImages));
+   }
    #[cfg(all(windows, x86_desktop))]
    crate::advanced_permissions::enable(
       held.iter().any(|entry| entry.hold == Hold::AdvancedPermissions),
