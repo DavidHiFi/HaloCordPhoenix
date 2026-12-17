@@ -311,8 +311,14 @@ mod windows {
       fn tap_modifiers() -> phoenix_runtime::TapModifiers {
          // SAFETY: valid virtual keys, queried on the thread processing the
          // click.
-         let (ctrl, shift) = unsafe { (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) };
-         phoenix_runtime::TapModifiers { ctrl, shift }
+         let down = |key| unsafe { GetKeyState(key) } < 0;
+         phoenix_runtime::TapModifiers {
+            ctrl:      down(0x11),
+            shift:     down(0x10),
+            alt:       down(0x12),
+            backspace: down(0x08),
+            delete:    down(0x2E),
+         }
       }
 
       fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
@@ -1966,6 +1972,7 @@ mod macos {
    #[link(name = "CoreGraphics", kind = "framework")]
    unsafe extern "C" {
       fn CGEventSourceFlagsState(state: i32) -> u64;
+      fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
    }
 
    impl DesktopOs for Macos {
@@ -1973,10 +1980,16 @@ mod macos {
          // SAFETY: 1 is kCGEventSourceStateCombinedSessionState, with no
          // pointer arguments.
          let flags = unsafe { CGEventSourceFlagsState(1) };
+         // SAFETY: as above, with `kVK_Delete` and `kVK_ForwardDelete`.
+         let (backspace, delete) =
+            unsafe { (CGEventSourceKeyState(1, 0x33), CGEventSourceKeyState(1, 0x75)) };
          phoenix_runtime::TapModifiers {
             // Control-click opens the native context menu on macOS.
             ctrl:  flags & (1 << 20) != 0,
             shift: flags & (1 << 17) != 0,
+            alt: flags & (1 << 19) != 0,
+            backspace,
+            delete,
          }
       }
 

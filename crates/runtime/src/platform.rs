@@ -748,8 +748,11 @@ pub enum Gesture {
 /// Keyboard state captured before dispatching a desktop double click.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TapModifiers {
-   pub ctrl:  bool,
-   pub shift: bool,
+   pub ctrl:      bool,
+   pub shift:     bool,
+   pub alt:       bool,
+   pub backspace: bool,
+   pub delete:    bool,
 }
 
 /// What a phone draws in place of gg sans.
@@ -1184,9 +1187,15 @@ pub trait Platform: Sync {
 
    fn let_go(&self, _holding: Holding) {}
 
-   /// Turns double taps on messages on or off. On, each reaches [`crate::wasm_double_tap`].
+   /// Turns presses on messages on or off. On, each double tap reaches
+   /// [`crate::wasm_double_tap`], and on Desktop each left press [`crate::wasm_click`].
    fn double_taps(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whether the left mouse button is down right now, where the system can say.
+   fn pointer_held(&self) -> Option<bool> {
+      None
    }
 
    /// Turns left clicks on profile roles and the member list's role headings on or off. On, each

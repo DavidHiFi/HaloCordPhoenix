@@ -1,3 +1,5 @@
+mod logic;
+
 use std::{
    cell::RefCell,
    collections::{
@@ -6,6 +8,7 @@ use std::{
    },
 };
 
+use logic::Latency;
 use sunbird::plugin::{
    gateway::{
       Filter,
@@ -13,6 +16,7 @@ use sunbird::plugin::{
       Subscription,
       subscribe,
    },
+   host::current_user,
    ui::{
       Decorator,
       Glyph,
@@ -28,14 +32,36 @@ use sunbird_sdk::{
 };
 
 #[derive(sunbird_sdk::Settings)]
+#[expect(clippy::struct_excessive_bools, reason = "each switch setting is a bool field")]
 struct Options {
    #[setting(
       key = "threshold",
-      title = "Threshold",
-      description = "Seconds a message must take to get marked",
+      title = "Latency",
+      description = "Threshold in seconds for latency indicator",
       default = 2.0
    )]
    threshold: f64,
+   #[setting(
+      key = "detectDiscordKotlin",
+      title = "Detect Discord Kotlin",
+      description = "Detect old Discord Android clients",
+      default = true
+   )]
+   detect_kotlin: bool,
+   #[setting(
+      key = "showMillis",
+      title = "Show millis",
+      description = "Show milliseconds",
+      default = false
+   )]
+   show_millis: bool,
+   #[setting(
+      key = "ignoreSelf",
+      title = "Ignore self",
+      description = "Don't add indicator to your own messages",
+      default = false
+   )]
+   ignore_self: bool,
    #[setting(
       key = "showBots",
       title = "Mark bots",
@@ -48,26 +74,19 @@ struct Options {
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
 enum Hook {
    Created,
-   /// A clock colored by the delay.
+   /// Three signal bars colored by the delay.
    Icon,
-   /// The delay in seconds.
-   Delay,
+   /// What the bars mean, in words.
+   Words,
 }
 
 const DISCORD_EPOCH: u64 = 1_420_070_400_000;
-const DAY: u64 = 86_400_000;
 /// Messages whose delay is kept, the oldest dropped first.
 const KEPT: usize = 4096;
-const SLOW_MS: u64 = 5_000;
-const VERY_SLOW_MS: u64 = 30_000;
-const MUTED: u32 = 0xFF80_848E;
-const YELLOW: u32 = 0xFFF0_B232;
-const RED: u32 = 0xFFF2_3F43;
-const CLOCK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15zM11 8h2v3.6l2.7 2.7l-1.4 1.4L11 12.4z"/></svg>"#;
 
 #[derive(Default)]
 struct State {
-   delays:  HashMap<u64, u64>,
+   delays:  HashMap<u64, Latency>,
    order:   VecDeque<u64>,
    created: Option<Subscription>,
    header:  Vec<Decorator>,
@@ -85,31 +104,27 @@ fn digits(text: &str) -> bool {
    text.len() >= 17 && text.len() <= 20 && text.chars().all(|c| c.is_ascii_digit())
 }
 
-/// How long `payload`'s message took to send, when over the threshold.
-fn delay(payload: &Payload) -> Option<(u64, u64)> {
+/// What `payload`'s message says about how it was sent, when worth a mark.
+fn measured(payload: &Payload) -> Option<(u64, Latency)> {
    let options = Options::load();
    let message = payload.message()?;
-   if !options.show_bots && message.author().is_some_and(|author| author.bot()) {
+   let author = message.author();
+   if !options.show_bots && author.as_ref().is_some_and(|author| author.bot()) {
+      return None;
+   }
+   if options.ignore_self && author.is_some_and(|author| Some(author.id()) == current_user()) {
       return None;
    }
    let id = message.id()?;
    let nonce = message.nonce().filter(|nonce| digits(nonce))?.parse().ok()?;
-   let delay = sent_at(id).saturating_sub(sent_at(nonce));
-   #[expect(
-      clippy::cast_possible_truncation,
-      clippy::cast_sign_loss,
-      reason = "a threshold in seconds, clamped to a day"
-   )]
-   let threshold = (options.threshold.clamp(0.0, 86_400.0) * 1000.0) as u64;
-   (delay >= threshold && delay <= DAY).then_some((id, delay))
-}
-
-fn color(delay: u64) -> u32 {
-   match delay {
-      ..SLOW_MS => MUTED,
-      SLOW_MS..VERY_SLOW_MS => YELLOW,
-      _ => RED,
-   }
+   let delta = sent_at(id).cast_signed() - sent_at(nonce).cast_signed();
+   logic::latency(
+      delta,
+      options.threshold,
+      options.detect_kotlin,
+      options.show_millis,
+   )
+   .map(|latency| (id, latency))
 }
 
 struct MessageLatency;
@@ -117,8 +132,8 @@ struct MessageLatency;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [gateway],
-   description: "Marks messages that took long to send with a clock in their header",
-   version: "0.3.0",
+   description: "Displays an indicator for messages that took at least a set time to send",
+   version: "0.4.0",
    author: "amaanq",
    tags: Hook,
 )]
@@ -129,7 +144,7 @@ impl Plugin for MessageLatency {
          guild:   None,
          author:  None,
       })?;
-      let header = [Hook::Icon, Hook::Delay]
+      let header = [Hook::Icon, Hook::Words]
          .into_iter()
          .zip(0..)
          .map(|(hook, priority)| decorate(hook.into(), Decoration::MessageHeader.name(), priority))
@@ -142,11 +157,11 @@ impl Plugin for MessageLatency {
    }
 
    async fn gateway_event(_tag: Hook, payload: &Payload) {
-      let Some((id, delay)) = delay(payload) else {
+      let Some((id, latency)) = measured(payload) else {
          return;
       };
       STATE.with_borrow_mut(|state| {
-         if state.delays.insert(id, delay).is_none() {
+         if state.delays.insert(id, latency).is_none() {
             state.order.push_back(id);
          }
          while state.order.len() > KEPT {
@@ -161,21 +176,20 @@ impl Plugin for MessageLatency {
    }
 
    fn render(tag: Hook, id: u64) -> Option<Rendered> {
-      let delay = STATE.with_borrow(|state| state.delays.get(&id).copied())?;
+      let latency = STATE.with_borrow(|state| state.delays.get(&id).cloned())?;
       let piece = match tag {
          Hook::Icon => Piece {
             text:  String::new(),
             color: None,
             icons: vec![Glyph {
-               art:   GlyphArt::Svg(CLOCK.to_owned()),
-               color: Some(color(delay)),
+               art:   GlyphArt::Svg(latency.level.bars()),
+               color: Some(latency.level.color()),
                uri:   None,
             }],
          },
-         Hook::Delay => Piece {
-            #[expect(clippy::cast_precision_loss, reason = "under a day of milliseconds")]
-            text:  format!("{:.1}s", delay as f64 / 1000.0),
-            color: Some(color(delay)),
+         Hook::Words => Piece {
+            text:  latency.words,
+            color: Some(latency.level.color()),
             icons: Vec::new(),
          },
          Hook::Created => return None,

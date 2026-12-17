@@ -1304,6 +1304,10 @@ impl Platform for Desktop {
       Ok(())
    }
 
+   fn pointer_held(&self) -> Option<bool> {
+      Os::primary_held()
+   }
+
    #[cfg(all(windows, x86_desktop))]
    fn role_presses(&self, on: bool) -> Result<(), UiRefusal> {
       if on && !role_click::ready() {

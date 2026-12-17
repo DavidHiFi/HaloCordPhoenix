@@ -3270,11 +3270,29 @@ impl ui::Host for Guest {
       modifier: Option<ui::TapModifier>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let id = next_id();
-      actions::add_tap(id, self.session.clone(), tag, modifier)?;
+      actions::add_tap(
+         id,
+         self.session.clone(),
+         tag,
+         actions::TapOn::Double(modifier),
+      )?;
       self
          .table
          .push(Mounted::DoubleTap(id))
          .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn add_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      actions::add_tap(id, self.session.clone(), tag, actions::TapOn::Every)?;
+      self
+         .table
+         .push(Mounted::DoubleTap(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn pointer_held(&mut self) -> Option<bool> {
+      crate::platform()?.pointer_held()
    }
 
    fn set_folder_icon(

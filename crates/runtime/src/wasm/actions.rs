@@ -326,7 +326,14 @@ struct Tap {
    id:       u64,
    session:  Weak<Session>,
    tag:      u32,
-   modifier: Option<ui::TapModifier>,
+   on:       TapOn,
+}
+
+/// Which presses on a message a plugin asked for.
+#[derive(Clone, Copy)]
+pub(crate) enum TapOn {
+   Double(Option<ui::TapModifier>),
+   Every,
 }
 
 static TAPS: Mutex<Vec<Tap>> = Mutex::new(Vec::new());
@@ -337,7 +344,7 @@ pub(crate) fn add_tap(
    id: u64,
    session: Weak<Session>,
    tag: u32,
-   modifier: Option<ui::TapModifier>,
+   on: TapOn,
 ) -> Result<(), ui::UiError> {
    let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
    let mut taps = lock(&TAPS);
@@ -348,7 +355,7 @@ pub(crate) fn add_tap(
       id,
       session,
       tag,
-      modifier,
+      on,
    });
    drop(taps);
    Ok(())
@@ -369,7 +376,10 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
    let taps = lock(&TAPS).clone();
    let lease = lease_of(message);
    let gesture = taps.into_iter().find_map(|tap| {
-      if !accepts_modifier(tap.modifier, modifiers) {
+      let TapOn::Double(modifier) = tap.on else {
+         return None;
+      };
+      if !accepts_modifier(modifier, modifiers) {
          return None;
       }
       let session = tap.session.upgrade()?;
@@ -390,12 +400,58 @@ pub fn double_tapped(message: &str, modifiers: Option<TapModifiers>) -> Option<G
          .flatten()
    });
    lease.end();
-   gesture.map(|gesture| {
-      match gesture {
-         ui::Gesture::Reply => Gesture::Reply,
-         ui::Gesture::Edit => Gesture::Edit,
-      }
-   })
+   gesture.map(named)
+}
+
+const fn named(gesture: ui::Gesture) -> Gesture {
+   match gesture {
+      ui::Gesture::Reply => Gesture::Reply,
+      ui::Gesture::Edit => Gesture::Edit,
+   }
+}
+
+#[must_use]
+pub fn watches_clicks() -> bool {
+   lock(&TAPS)
+      .iter()
+      .any(|tap| matches!(tap.on, TapOn::Every))
+}
+
+#[must_use]
+pub fn clicked(message: &str, count: u32, held: TapModifiers) -> Option<Gesture> {
+   let taps = lock(&TAPS).clone();
+   let lease = lease_of(message);
+   let click = ui::Click {
+      count,
+      ctrl: held.ctrl,
+      shift: held.shift,
+      alt: held.alt,
+      backspace: held.backspace,
+      delete: held.delete,
+   };
+   let gesture = taps
+      .into_iter()
+      .filter(|tap| matches!(tap.on, TapOn::Every))
+      .find_map(|tap| {
+         let session = tap.session.upgrade()?;
+         let root = lease.root();
+         session
+            .blocking(async |accessor, exports| {
+               let Some(handler) = exports.click.as_ref() else {
+                  return Ok(None);
+               };
+               let message = accessor.with(|mut access| access.get().table.push(root))?;
+               let borrowed = Resource::new_borrow(message.rep());
+               let gesture = handler
+                  .call_clicked(accessor, tap.tag, borrowed, click)
+                  .await;
+               accessor.with(|mut access| access.get().table.delete(message))?;
+               gesture
+            })
+            .flatten()
+      });
+   lease.end();
+   gesture.map(named)
 }
 
 const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapModifiers>) -> bool {
