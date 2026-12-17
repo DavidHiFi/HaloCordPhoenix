@@ -2998,7 +2998,7 @@ const CODE_PLACEHOLDER: &str = "// Plugin JavaScript source...";
 /// Rows of a multiline setting's field.
 const SETTING_ROWS: u8 = 8;
 
-fn set_mono_font(s: &Style, font_px: f32, line_px: f32) {
+pub fn set_mono_font(s: &Style, font_px: f32, line_px: f32) {
    s.length(s.at.font_size, gpui_px(font_px));
    s.length(s.at.line_height, gpui_px(line_px));
    s.shared_string(s.at.font_family, SharedString::from_static(MONO_FONT));

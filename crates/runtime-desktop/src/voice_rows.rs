@@ -38,6 +38,7 @@ use crate::{
    },
    voice_meters::{
       self,
+      Ground,
       Place,
       Spec,
    },
@@ -183,15 +184,32 @@ unsafe fn tile_detour(
    let user = (decorations.active() && !frame.is_null())
       .then(|| participant(frame, stream))
       .flatten();
+   let place = Place::Tile(Ground {
+      large:   user.is_none() || tile_width(frame).is_none_or(|width| width >= LARGE_TILE),
+      picture: None,
+   });
    // SAFETY: forwards `Div::children`'s own arguments.
    let tile = unsafe { orig(out, div, children) };
    if let Some(user) = user
       && !tile.is_null()
    {
       let _ =
-         std::panic::catch_unwind(|| decorate(tile, decorations, Place::Tile, user, stream));
+         std::panic::catch_unwind(|| decorate(tile, decorations, place, user, stream));
    }
    tile
+}
+
+/// How wide a tile is when Discord draws its large picture and insets its
+/// controls further.
+const LARGE_TILE: f32 = 124.0;
+
+/// The width the render at `frame` was handed for its tile.
+fn tile_width(frame: *const u8) -> Option<f32> {
+   let slot = TILE.get()?.width?;
+   // SAFETY: `frame` is the tile render's own frame, live during its call, and
+   // the locator decoded where it keeps the width.
+   let width = unsafe { frame.add(slot).cast::<f32>().read_unaligned() };
+   (1.0..10_000.0).contains(&width).then_some(width)
 }
 
 /// Whose tile the render at `frame` draws, when its participant is of the kind
@@ -275,8 +293,12 @@ fn meter(div: *mut c_void, place: Place, spec: &Spec, user: u64, stream: bool) {
    let Some(children) = gpui::layout().map(|layout| layout.div.children) else {
       return;
    };
-   let Some(mut element) = voice_meters::slot(user, stream)
-      .and_then(|slot| voice_meters::element(slot, place, spec))
+   let Some(mut element) = voice_meters::slot(user, stream, spec)
+      .and_then(|slot| {
+         let tile = matches!(place, Place::Tile(_));
+         let number = voice_meters::number(user, slot, spec, tile);
+         voice_meters::element(slot, place, spec, number.as_ref())
+      })
       .and_then(gpui::div_any)
    else {
       return;
@@ -299,6 +321,7 @@ mod tests {
       stream_slot: 0,
       user:        8,
       owner:       0x18,
+      width:       None,
    };
    const ID: u64 = 1_094_341_283_714_101_279;
 

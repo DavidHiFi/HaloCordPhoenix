@@ -178,6 +178,8 @@ pub struct CallTile {
    pub user:        usize,
    /// The owner's id in a stream participant.
    pub owner:       usize,
+   /// `[rbp+width]` is the tile's width, an `f32`, when it was found.
+   pub width:       Option<usize>,
 }
 
 /// Finds [`CallTile`] from the class the tile gives its child.
@@ -223,7 +225,49 @@ fn tile(ix: &Index<'_>, func: &Func<'_>) -> Found<CallTile> {
       stream_slot: slot(stream_slot)?,
       user: slot(user_field(&steps, participant)?)?,
       owner: slot(owner)?,
+      width: tile_width(ix, &steps),
    })
+}
+
+/// The frame slot of the width the tile picks its picture's size by:
+///
+/// ```text
+/// movss xmm0,[124.0]
+/// ucomiss xmm0,[rbp+width]
+/// ```
+fn tile_width(ix: &Index<'_>, steps: &[Step]) -> Option<usize> {
+   const LARGE: f32 = 124.0;
+   let raw = |step: &Step| ix.image.read(step.at, usize::from(step.len));
+   let mut slots = steps
+      .windows(4)
+      .filter_map(|window| {
+         let &[0xF3, 0x0F, 0x10, 0x05, a, b, c, d] = raw(&window[0])? else {
+            return None;
+         };
+         let disp = isize::try_from(i32::from_le_bytes([a, b, c, d])).ok()?;
+         let at = window[0].at.checked_add(8)?.checked_add_signed(disp)?;
+         let value = f32::from_le_bytes(ix.image.read(at, 4)?.try_into().ok()?);
+         if value.to_bits() != LARGE.to_bits() {
+            return None;
+         }
+         window[1..]
+            .iter()
+            .find_map(|step| frame_disp(raw(step)?, &[0x0F, 0x2E, 0x85]))
+      })
+      .collect::<Vec<_>>();
+   slots.sort_unstable();
+   slots.dedup();
+   match slots[..] {
+      [slot] => Some(slot),
+      _ => None,
+   }
+}
+
+/// The `disp32` that ends an instruction starting with `code`, such as
+/// `ucomiss xmm0,[rbp+disp32]`, whose operands the index does not decode.
+fn frame_disp(bytes: &[u8], code: &[u8]) -> Option<usize> {
+   let disp = bytes.strip_prefix(code)?.try_into().ok()?;
+   usize::try_from(i32::from_le_bytes(disp)).ok()
 }
 
 /// Where the stream's path keeps the participant and moves the old slot on to
