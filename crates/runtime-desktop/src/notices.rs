@@ -24,6 +24,8 @@ use std::{
    },
 };
 
+use phoenix_runtime::Corner;
+
 use crate::gpui::{
    self,
    BtnSize,
@@ -37,13 +39,15 @@ use crate::gpui::{
 pub const DURATION: Duration = Duration::from_secs(5);
 
 /// The newest banners shown at once. The others wait until one is closed.
-const MAX_SHOWN: usize = 3;
+const MAX_SHOWN: u8 = 3;
 /// Banners kept, shown or waiting: past it the oldest go.
 const MAX_KEPT: usize = 50;
 const WIDTH: f32 = 400.0;
 /// While a banner has three buttons, which don't fit in [`WIDTH`].
 const WIDE: f32 = 460.0;
 const MARGIN: f32 = 16.0;
+/// Clears the window's title bar.
+const TOP_MARGIN: f32 = 48.0;
 /// Whole-window redraws are expensive on builds without GPUI frame scheduling.
 const FALLBACK_TICK: Duration = Duration::from_millis(250);
 
@@ -79,6 +83,33 @@ pub struct Notice {
    pub picture:   Option<Picture>,
    /// Sunbird's own buttons, each closing the banner as it runs.
    pub actions:   Vec<NoticeAction>,
+   pub place:     Place,
+}
+
+/// Where and how a banner shows. Only wasm plugins choose theirs.
+#[derive(Clone, Copy)]
+pub struct Place {
+   pub corner:  Corner,
+   /// How solid the card is, in percent.
+   pub opacity: u8,
+   /// The most banners its corner shows while this is the newest there.
+   pub at_most: u8,
+   /// The wasm banner this is.
+   pub wasm:    Option<u64>,
+   /// Whether a press anywhere on the card closes it and reaches its plugin.
+   pub press:   bool,
+}
+
+impl Default for Place {
+   fn default() -> Self {
+      Self {
+         corner:  Corner::BottomRight,
+         opacity: 100,
+         at_most: MAX_SHOWN,
+         wasm:    None,
+         press:   false,
+      }
+   }
 }
 
 /// A button on one of Sunbird's own banners.
@@ -116,6 +147,7 @@ impl Notice {
          pressable: false,
          picture:   None,
          actions:   Vec::new(),
+         place:     Place::default(),
       }
    }
 }
@@ -135,6 +167,30 @@ static WAKE: Condvar = Condvar::new();
 
 fn shown() -> MutexGuard<'static, Vec<Shown>> {
    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Which of the banners at `places`, oldest first, are drawn: the newest ones
+/// in each corner, as many as its newest allows.
+fn drawn(places: &[(Corner, u8)]) -> Vec<bool> {
+   let mut up = vec![false; places.len()];
+   for (index, (corner, _)) in places.iter().enumerate() {
+      let mut newer = places[index + 1..]
+         .iter()
+         .filter(|(other, _)| other == corner);
+      let ahead = newer.clone().count();
+      let at_most = newer.next_back().map_or(places[index].1, |(_, most)| *most);
+      up[index] = ahead < usize::from(at_most);
+   }
+   up
+}
+
+/// [`drawn`] for the banners kept.
+fn up(shown: &[Shown]) -> Vec<bool> {
+   let places: Vec<_> = shown
+      .iter()
+      .map(|shown| (shown.notice.place.corner, shown.notice.place.at_most))
+      .collect();
+   drawn(&places)
 }
 
 /// Turns banners on once the overlay hook is in, and sends Sunbird's own
@@ -195,8 +251,12 @@ fn expire(native_animation: bool) {
       let now = Instant::now();
       let before = shown.len();
       shown.retain(|shown| shown.until.is_none_or(|until| until > now));
-      let waiting = shown.len().saturating_sub(MAX_SHOWN);
-      if !native_animation && shown[waiting..].iter().any(|shown| shown.until.is_some()) {
+      if !native_animation
+         && up(&shown)
+            .iter()
+            .zip(shown.iter())
+            .any(|(up, shown)| *up && shown.until.is_some())
+      {
          animate_at.get_or_insert(now + FALLBACK_TICK);
       } else {
          animate_at = None;
@@ -231,6 +291,17 @@ pub fn dismiss(id: u64) {
 
 pub fn is_shown(id: u64) -> bool {
    shown().iter().any(|shown| shown.id == id)
+}
+
+/// Drops wasm banner `id`, if it is still kept.
+pub fn remove_wasm(id: u64) {
+   let mut shown = shown();
+   let before = shown.len();
+   shown.retain(|shown| shown.notice.place.wasm != Some(id));
+   if shown.len() != before {
+      drop(shown);
+      crate::modal::refresh_overlays();
+   }
 }
 
 /// Drops the banners `plugin` sent.
@@ -330,11 +401,54 @@ unsafe fn close_press(
    phase: u8,
    hitbox: *const c_void,
    window: *const c_void,
-   _app: *mut u8,
+   app: *mut u8,
 ) {
    let _ = std::panic::catch_unwind(|| {
       if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
+         // Closing a card that opens something must not open it too.
+         // SAFETY: GPUI hands the listener its live `App`.
+         unsafe { crate::modal::stop_propagation(app) };
          dismiss(data as u64);
+      }
+   });
+}
+
+/// A whole card's mouse-down listener, with its banner's ID like
+/// [`CLOSE_VTBL`].
+static CARD_VTBL: RcFnVtbl = RcFnVtbl {
+   drop_in_place: noop_drop as *const c_void,
+   size:          0,
+   align:         1,
+   call_once:     card_press as *const c_void,
+   call_mut:      card_press as *const c_void,
+   call:          card_press as *const c_void,
+   extra:         std::ptr::null(),
+};
+
+/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
+unsafe fn card_press(
+   data: *const u8,
+   _event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   app: *mut u8,
+) {
+   let _ = std::panic::catch_unwind(|| {
+      if phase != crate::modal::PHASE_BUBBLE || !crate::modal::hovered(hitbox, window) {
+         return;
+      }
+      // SAFETY: GPUI hands the listener its live `App`.
+      unsafe { crate::modal::stop_propagation(app) };
+      let id = data as u64;
+      let wasm = shown()
+         .iter()
+         .find(|shown| shown.id == id)
+         .and_then(|shown| shown.notice.place.wasm);
+      dismiss(id);
+      if let Some(wasm) = wasm {
+         // Off the render thread, as button presses are.
+         std::thread::spawn(move || phoenix_runtime::wasm_button_pressed(wasm));
       }
    });
 }
@@ -367,7 +481,7 @@ fn waiting_pill(waiting: usize) -> Option<RawDiv> {
       s.lengths(&s.at.corner_radii, gpui_px(10.0));
       s.lengths(&s.at.border_widths, gpui_px(1.0));
       s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.border, None));
-      s.solid_background(surface());
+      s.solid_background(surface(100));
    });
    // An empty first child pushes the pill to the right.
    let row = gpui::push_div(gpui::h_row(0.0, true)?, gpui::raw_div()?);
@@ -376,8 +490,9 @@ fn waiting_pill(waiting: usize) -> Option<RawDiv> {
 
 /// Banners sit on the theme's darkest base, as Discord's own popouts do,
 /// rather than its raised surface, which reads as gray against dark themes.
-fn surface() -> [f32; 4] {
-   crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().bg_code, Some(0.98))
+fn surface(opacity: u8) -> [f32; 4] {
+   let alpha = 0.98 * f32::from(opacity) / 100.0;
+   crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().bg_code, Some(alpha))
 }
 
 fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
@@ -444,8 +559,14 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
          s.at.border_color,
          crate::mana_theme::color_to_hsla(pal.border, Some(0.5)),
       );
-      s.solid_background(surface());
+      s.solid_background(surface(notice.place.opacity));
+      if notice.place.press {
+         s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
+      }
    });
+   if notice.place.press {
+      crate::modal::listen_mouse_down(&mut card, id as *mut u8, &CARD_VTBL);
+   }
    card = gpui::push_div(card, heading);
    if notice.pressable
       && let Some(open) = gpui::build_raw_button(
@@ -498,19 +619,35 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
    Some(card)
 }
 
-/// The newest banners still up, stacked in the window's bottom right corner
-/// under a count of those waiting, or `None` when there are none.
+/// The newest banners still up, in one stack for each corner with any, under a
+/// count of those waiting there.
 ///
 /// # Safety
 ///
 /// Called during a GPUI render with its live `window` and `app` pointers.
-pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
+pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Vec<RawDiv> {
    let now = Instant::now();
-   let (up, waiting): (Vec<_>, usize) = {
+   let mut corners: Vec<(Corner, Vec<Card>, usize)> = Vec::new();
+   {
       let mut shown = shown();
-      let waiting = shown.len().saturating_sub(MAX_SHOWN);
+      if shown.is_empty() {
+         return Vec::new();
+      }
       let mut started = false;
-      for entry in &mut shown[waiting..] {
+      let up = up(&shown);
+      for (entry, up) in shown.iter_mut().zip(up) {
+         let corner = entry.notice.place.corner;
+         let index = corners
+            .iter()
+            .position(|(other, ..)| *other == corner)
+            .unwrap_or_else(|| {
+               corners.push((corner, Vec::new(), 0));
+               corners.len() - 1
+            });
+         if !up {
+            corners[index].2 += 1;
+            continue;
+         }
          if entry.until.is_none()
             && let Some(duration) = entry.notice.duration
          {
@@ -518,40 +655,76 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             entry.until = now.checked_add(duration);
             started |= entry.until.is_some();
          }
+         let left = entry
+            .until
+            .zip(entry.notice.duration)
+            .map(|(until, duration)| {
+               (until.saturating_duration_since(now).as_secs_f32()
+                  / duration.as_secs_f32().max(f32::EPSILON))
+               .clamp(0.0, 1.0)
+            });
+         corners[index].1.push(Card {
+            id: entry.id,
+            notice: Arc::clone(&entry.notice),
+            left,
+         });
       }
-      let up = shown[waiting..]
-         .iter()
-         .map(|shown| {
-            let left = shown
-               .until
-               .zip(shown.notice.duration)
-               .map(|(until, duration)| {
-                  (until.saturating_duration_since(now).as_secs_f32()
-                     / duration.as_secs_f32().max(f32::EPSILON))
-                  .clamp(0.0, 1.0)
-               });
-            (shown.id, Arc::clone(&shown.notice), left)
-         })
-         .collect();
       drop(shown);
       if started {
          WAKE.notify_one();
       }
-      (up, waiting)
-   };
-   if up.is_empty() {
-      return None;
    }
-   let width = if up.iter().any(|(_, notice, _)| notice.actions.len() > 2) {
+   let animating = corners
+      .iter()
+      .flat_map(|(_, cards, _)| cards)
+      .any(|card| card.left.is_some_and(|left| left > 0.0));
+   // Button IDs go by slot, so the slots count on across corners.
+   let mut slot = 0;
+   let stacks = corners
+      .iter()
+      .filter_map(|(corner, cards, waiting)| {
+         let first = slot;
+         slot += cards.len();
+         stack(*corner, cards, *waiting, first)
+      })
+      .collect();
+   if animating {
+      // SAFETY: the render's live window and app, as supplied by the caller.
+      unsafe { crate::modal::request_animation_frame(window, app) };
+   }
+   stacks
+}
+
+/// A banner to draw.
+struct Card {
+   id:     u64,
+   notice: Arc<Notice>,
+   /// The share of its time left.
+   left:   Option<f32>,
+}
+
+/// One corner's `cards`, whose buttons take slots from `first` on.
+fn stack(corner: Corner, cards: &[Card], waiting: usize, first: usize) -> Option<RawDiv> {
+   let width = if cards.iter().any(|card| card.notice.actions.len() > 2) {
       WIDE
    } else {
       WIDTH
    };
    let mut stack = gpui::v_stack(8.0)?;
+   // Insets go top, right, bottom, left.
+   let sides = match corner {
+      Corner::BottomRight => [2, 1],
+      Corner::BottomLeft => [2, 3],
+      Corner::TopRight => [0, 1],
+      Corner::TopLeft => [0, 3],
+   };
    gpui::style_div(&mut stack, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[1], gpui_px(MARGIN));
-      s.length(s.at.inset[2], gpui_px(MARGIN));
+      for side in sides {
+         // Below the title bar's buttons at the top.
+         let margin = if side == 0 { TOP_MARGIN } else { MARGIN };
+         s.length(s.at.inset[side], gpui_px(margin));
+      }
       s.length(s.at.size[0], gpui_px(width));
    });
    // A press on a banner stays on it: under Settings lies its backdrop, which
@@ -560,16 +733,28 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    if waiting > 0 {
       stack = gpui::push_div(stack, waiting_pill(waiting)?);
    }
-   let mut animating = false;
-   for (slot, (id, notice, left)) in up.iter().enumerate() {
-      if let Some(banner) = banner(slot, *id, notice, *left) {
+   for (index, card) in cards.iter().enumerate() {
+      if let Some(banner) = banner(first + index, card.id, &card.notice, card.left) {
          stack = gpui::push_div(stack, banner);
-         animating |= left.is_some_and(|left| left > 0.0);
       }
    }
-   if animating {
-      // SAFETY: the render's live window and app, as supplied by the caller.
-      unsafe { crate::modal::request_animation_frame(window, app) };
-   }
    Some(stack)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn each_corner_draws_its_newest() {
+      const RIGHT: Corner = Corner::BottomRight;
+      const LEFT: Corner = Corner::BottomLeft;
+      assert_eq!(drawn(&[]), Vec::<bool>::new());
+      assert_eq!(drawn(&[(RIGHT, 3); 4]), [false, true, true, true]);
+      // Another corner's banners take no room in this one.
+      assert_eq!(drawn(&[(RIGHT, 1), (LEFT, 1), (LEFT, 1)]), [true, false, true]);
+      // The newest banner decides for its corner.
+      assert_eq!(drawn(&[(LEFT, 5), (LEFT, 5), (LEFT, 2)]), [false, true, true]);
+      assert_eq!(drawn(&[(LEFT, 1), (LEFT, 1), (LEFT, 5)]), [true, true, true]);
+   }
 }

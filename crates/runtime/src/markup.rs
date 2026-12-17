@@ -11,6 +11,7 @@ use std::{
    },
    fmt::Write as _,
    path::Path,
+   sync::Arc,
 };
 
 use crate::store::{
@@ -144,6 +145,8 @@ pub enum Item {
 pub struct Span {
    pub item:  Item,
    pub style: Style,
+   /// Where a press on it goes: the URL of the link it is in.
+   pub link:  Option<Arc<str>>,
 }
 
 /// How a line is set.
@@ -301,6 +304,7 @@ fn prose(text: &str, quoted: &mut bool, out: &mut Vec<Block>) {
       Inline {
          text: line,
          out:  &mut spans,
+         link: None,
       }
       .run(Style::default());
       out.push(Block::Line(Line {
@@ -325,6 +329,8 @@ const MARKS: [(&str, Style); 7] = [
 struct Inline<'a, 'o> {
    text: &'a str,
    out:  &'o mut Vec<Span>,
+   /// The URL of the link being parsed.
+   link: Option<Arc<str>>,
 }
 
 impl Inline<'_, '_> {
@@ -335,8 +341,10 @@ impl Inline<'_, '_> {
       if let Some(Span {
          item: Item::Text(last),
          style: last_style,
+         link,
       }) = self.out.last_mut()
          && *last_style == style
+         && *link == self.link
       {
          last.push_str(text);
          return;
@@ -344,11 +352,20 @@ impl Inline<'_, '_> {
       self.out.push(Span {
          item: Item::Text(text.to_owned()),
          style,
+         link: self.link.clone(),
       });
    }
 
    fn item(&mut self, item: Item, style: Style) {
-      self.out.push(Span { item, style });
+      let link = self.link.clone();
+      self.out.push(Span { item, style, link });
+   }
+
+   /// Runs `add` with what it adds linked to `url`.
+   fn linked(&mut self, url: &str, add: impl FnOnce(&mut Self)) {
+      let outer = self.link.replace(url.into());
+      add(self);
+      self.link = outer;
    }
 
    fn run(mut self, style: Style) {
@@ -399,7 +416,9 @@ impl Inline<'_, '_> {
                   flush(self, at);
                   match item {
                      Token::Item(item) => self.item(item, style),
-                     Token::Link(url) => self.text(url, style.with(Style::LINK)),
+                     Token::Link(url) => {
+                        self.linked(url, |this| this.text(url, style.with(Style::LINK)));
+                     },
                   }
                   at += len;
                   plain = at;
@@ -407,9 +426,10 @@ impl Inline<'_, '_> {
                }
             },
             '[' => {
-               if let Some((label, len)) = masked_link(rest) {
+               if let Some((label, url, len)) = masked_link(rest) {
                   flush(self, at);
-                  self.scan(at + 1, at + 1 + label.len(), style.with(Style::LINK));
+                  let end = at + 1 + label.len();
+                  self.linked(url, |this| this.scan(at + 1, end, style.with(Style::LINK)));
                   at += len;
                   plain = at;
                   continue;
@@ -429,7 +449,12 @@ impl Inline<'_, '_> {
             'h' => {
                if let Some(len) = bare_link(text, at, to) {
                   flush(self, at);
-                  self.text(&text[at..at + len], style.with(Style::LINK));
+                  let url = &text[at..at + len];
+                  if self.link.is_some() {
+                     self.text(url, style.with(Style::LINK));
+                  } else {
+                     self.linked(url, |this| this.text(url, style.with(Style::LINK)));
+                  }
                   at += len;
                   plain = at;
                   continue;
@@ -516,8 +541,12 @@ fn closing(text: &str, at: usize, to: usize, mark: &str) -> Option<usize> {
    None
 }
 
-/// `[label](https://...)`: its label and length.
-fn masked_link(text: &str) -> Option<(&str, usize)> {
+/// What a masked link may point at: a page, or the music apps `ui.open-url` opens.
+const MASKED: [&str; 7] =
+   ["https://", "http://", "spotify:", "music:", "itms:", "tidal:", "deezer:"];
+
+/// `[label](https://...)`: its label, URL and length.
+fn masked_link(text: &str) -> Option<(&str, &str, usize)> {
    let close = text.find("](")?;
    let label = &text[1..close];
    if label.is_empty() || label.contains(['\n', '[']) {
@@ -526,12 +555,12 @@ fn masked_link(text: &str) -> Option<(&str, usize)> {
    let url = &text[close + 2..];
    let end = url.find(')')?;
    let target = url[..end].trim_matches(|c| c == '<' || c == '>');
-   if !(target.starts_with("https://") || target.starts_with("http://"))
+   if !MASKED.iter().any(|scheme| target.starts_with(scheme))
       || target.contains(char::is_whitespace)
    {
       return None;
    }
-   Some((label, close + 2 + end + 1))
+   Some((label, target, close + 2 + end + 1))
 }
 
 /// The length of a bare `http(s)://` link at `at`, which must start a word,
@@ -722,11 +751,13 @@ fn split_emojis(spans: Vec<Span>) -> Vec<Span> {
                out.push(Span {
                   item:  Item::Text(text[plain..at].to_owned()),
                   style: span.style,
+                  link:  span.link.clone(),
                });
             }
             out.push(Span {
                item:  Item::Emoji(Emoji::Unicode(text[at..at + len].to_owned())),
                style: span.style,
+               link:  span.link.clone(),
             });
             at += len;
             plain = at;
@@ -738,6 +769,7 @@ fn split_emojis(spans: Vec<Span>) -> Vec<Span> {
          out.push(Span {
             item:  Item::Text(text[plain..].to_owned()),
             style: span.style,
+            link:  span.link.clone(),
          });
       }
    }
@@ -1373,6 +1405,15 @@ mod tests {
       Span {
          item: Item::Text(text.to_owned()),
          style,
+         link: None,
+      }
+   }
+
+   fn link(text: &str, url: &str) -> Span {
+      Span {
+         item:  Item::Text(text.to_owned()),
+         style: Style::LINK,
+         link:  Some(url.into()),
       }
    }
 
@@ -1380,6 +1421,7 @@ mod tests {
       Span {
          item,
          style: Style::default(),
+         link: None,
       }
    }
 
@@ -1499,9 +1541,9 @@ mod tests {
    fn other_tokens() {
       assert_eq!(show("</ban user:789>"), "/ban user");
       assert_eq!(show("<id:customize> <id:nope>"), "Channels & Roles <id:nope>");
-      assert_eq!(spans("<https://example.com/a>"), vec![text(
+      assert_eq!(spans("<https://example.com/a>"), vec![link(
          "https://example.com/a",
-         Style::LINK
+         "https://example.com/a"
       )]);
       assert_eq!(show("a < b > c"), "a < b > c");
    }
@@ -1532,6 +1574,7 @@ mod tests {
          Span {
             item:  Item::Mention(Mention::User(1)),
             style: Style::BOLD,
+            link:  None,
          },
          text(" ", Style::BOLD),
          text("it", Style::BOLD.with(Style::ITALIC)),
@@ -1552,14 +1595,20 @@ mod tests {
    #[test]
    fn links() {
       assert_eq!(spans("[site](https://example.com) [x](y)"), vec![
-         text("site", Style::LINK),
+         link("site", "https://example.com"),
          text(" [x](y)", Style::default()),
       ]);
       assert_eq!(spans("see https://example.com/a?b=1, ok"), vec![
          text("see ", Style::default()),
-         text("https://example.com/a?b=1", Style::LINK),
+         link("https://example.com/a?b=1", "https://example.com/a?b=1"),
          text(", ok", Style::default()),
       ]);
+      // A masked link goes where it says, even labeled with another URL.
+      assert_eq!(spans("[https://a.example](<https://b.example>)"), vec![link(
+         "https://a.example",
+         "https://b.example"
+      )]);
+      assert_eq!(spans("[Spotify](spotify:track:1)"), vec![link("Spotify", "spotify:track:1")]);
       assert_eq!(spans("xhttps://a.b"), vec![text("xhttps://a.b", Style::default())]);
    }
 

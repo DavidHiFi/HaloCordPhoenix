@@ -24,6 +24,7 @@ use std::{
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
    BannerPicture,
+   BannerSpec,
    ButtonSpec,
    ChoiceSpec,
    CommandRefusal,
@@ -524,6 +525,17 @@ impl Platform for Recorder {
       record(format!("banner {plugin:?} {title:?} {body:?}"));
       let banner = (title.to_owned(), body.unwrap_or_default().to_owned());
       self.with(|state| state.banners.push(banner));
+   }
+
+   fn show_banner(&self, _id: u64, banner: &BannerSpec<'_>) -> Result<(), UiRefusal> {
+      self.banner(
+         banner.plugin,
+         banner.title,
+         banner.body,
+         banner.duration.is_none(),
+         banner.picture,
+      );
+      Ok(())
    }
 
    fn action_added(&self, action: &WasmAction) -> Result<(), UiRefusal> {

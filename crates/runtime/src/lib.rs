@@ -76,6 +76,7 @@ pub mod websocket;
 pub use platform::{
    Align,
    BannerPicture,
+   BannerSpec,
    ButtonSpec,
    ButtonStyle,
    ChoiceSpec,
@@ -83,6 +84,7 @@ pub use platform::{
    CommandRefusal,
    Completion,
    ComposerText,
+   Corner,
    Decoration,
    DialogSize,
    DialogSpec,
@@ -789,6 +791,12 @@ pub fn wasm_gif_press(action: u64, gif: PickedGif) {
 /// Tells the plugins that hooked role presses about one on `role`.
 pub fn wasm_role_press(role: u64) {
    wasm::actions::role_press(role);
+}
+
+/// Tells the plugin that drew the icon behind `press`, from
+/// [`Glyph::press`], about a left click on it.
+pub fn wasm_decoration_press(press: u64) {
+   wasm::decorations::press(press);
 }
 
 /// Redraws the platform's settings pages.

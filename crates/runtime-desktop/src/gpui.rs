@@ -349,6 +349,33 @@ unsafe fn profile_press(
    });
 }
 
+static ICON_VTBL: RcFnVtbl = RcFnVtbl::zst(icon_press as *const c_void);
+
+/// Rust ABI like the `Fn::call` slot it fills, see [`element_press`].
+unsafe fn icon_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   app: *mut u8,
+) {
+   /// The `MouseButton` byte of `gpui::MouseDownEvent`, as in `double_click`.
+   const BUTTON: usize = 0x10;
+   const LEFT: u8 = 2;
+   let _ = std::panic::catch_unwind(|| {
+      // SAFETY: GPUI passes the live `MouseDownEvent`.
+      if phase == crate::modal::PHASE_BUBBLE
+         && crate::modal::hovered(hitbox, window)
+         && unsafe { event.add(BUTTON).read() } == LEFT
+      {
+         // SAFETY: GPUI hands the listener its live `App`.
+         unsafe { crate::modal::stop_propagation(app) };
+         phoenix_runtime::wasm_decoration_press(data.addr() as u64);
+      }
+   });
+}
+
 pub const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
 /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
@@ -2141,6 +2168,9 @@ pub struct Icon {
    /// The image's corner radius in pixels, at most half its size, which
    /// draws it round.
    pub radius:   u8,
+   /// What [`phoenix_runtime::wasm_decoration_press`] takes for a left click
+   /// on it.
+   pub press:    Option<u64>,
 }
 
 impl Icon {
@@ -2604,7 +2634,17 @@ fn inline_row_sized(
                   icon.color.map_or(hsla, argb_to_hsla),
                )
             });
-            b.push_any(&mut icons, &mut element);
+            if let Some(press) = icon.press {
+               let mut cell = b.h_row_gap(gpui_px(0.0), false);
+               b.style_div(&mut cell, |s| s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND));
+               b.push_any(&mut cell, &mut element);
+               let data =
+                  ptr::with_exposed_provenance_mut::<u8>(usize::try_from(press).unwrap_or(1));
+               crate::modal::listen_mouse_down(&mut cell, data, &ICON_VTBL);
+               icons = b.push_div(icons, cell);
+            } else {
+               b.push_any(&mut icons, &mut element);
+            }
          }
          row = b.push_div(row, icons);
       } else if !piece.text.is_empty()
