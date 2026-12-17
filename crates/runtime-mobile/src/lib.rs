@@ -329,6 +329,7 @@ impl Platform for Mobile {
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
+         | Tweak::NoMosaic
          | Tweak::SearchMessageActions
          | Tweak::GpuPreference(_)
          | Tweak::ViewerZoomSpeed(_)

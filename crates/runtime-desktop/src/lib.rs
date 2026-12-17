@@ -94,6 +94,8 @@ mod message;
 #[cfg(x86_desktop)]
 mod message_fade;
 mod modal;
+#[cfg(all(windows, x86_desktop))]
+mod mosaic;
 mod navigate;
 mod notices;
 #[cfg(windows)]
@@ -630,6 +632,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("advanced_permissions", || advanced_permissions::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("upload_button", || upload_button::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("mosaic", || mosaic::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("viewer_wheel", || viewer_wheel::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
@@ -1240,6 +1244,7 @@ impl Platform for Desktop {
          },
          Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
          Tweak::ViewerWheelZoom if cfg!(all(windows, x86_desktop)) => Hold::ViewerWheelZoom,
+         Tweak::NoMosaic if cfg!(all(windows, x86_desktop)) => Hold::NoMosaic,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1285,7 +1290,8 @@ impl Platform for Desktop {
          | Tweak::BlockKrisp
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
-         | Tweak::ViewerWheelZoom => {
+         | Tweak::ViewerWheelZoom
+         | Tweak::NoMosaic => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,

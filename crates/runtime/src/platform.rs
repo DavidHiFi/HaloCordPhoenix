@@ -203,6 +203,9 @@ pub enum Tweak {
    /// The mouse wheel zooms the picture in the media viewer, and Ctrl with the
    /// wheel pans it. Windows only.
    ViewerWheelZoom,
+   /// The pictures of one message stand under each other instead of in a grid.
+   /// Windows only.
+   NoMosaic,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -272,6 +275,7 @@ impl FromStr for Tweak {
          "advanced-permissions" => Self::AdvancedPermissions,
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,
+         "no-mosaic" => Self::NoMosaic,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {

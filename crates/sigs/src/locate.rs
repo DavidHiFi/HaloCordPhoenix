@@ -69,6 +69,8 @@ pub mod message_fade;
 pub mod modal;
 pub mod menu;
 #[cfg(desktop_locators)]
+pub mod mosaic;
+#[cfg(desktop_locators)]
 pub mod opus;
 #[cfg(desktop_locators)]
 pub mod pending;
@@ -1213,6 +1215,18 @@ pub const LOCATORS: &[Locator] = &[
                hookable(ix, found.render)?,
                found.press
             ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "picture mosaic",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            hookable(ix, mosaic::mosaic(ix)?)
          } else {
             Ok("Windows x86-64 only".to_owned())
          }
