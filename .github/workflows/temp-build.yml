@@ -25,4 +25,4 @@ jobs:
           name: loader
           path: target/release/phoenix.dll
           if-no-files-found: error
-      - run: cargo test --locked --release -p phoenix-runtime-desktop
+      - run: cargo test --locked --release -p phoenix-runtime-desktop -p phoenix-runtime

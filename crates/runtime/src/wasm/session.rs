@@ -189,6 +189,7 @@ impl Session {
       );
       host.clock.leave();
       let took = started.elapsed();
+      self.shared.usage.hooks.add(took);
       if took > BLOCKING_SLOW {
          log::warn!("[{}] a blocking hook took {took:?}", self.shared.name);
       }
@@ -216,6 +217,7 @@ impl Session {
                .wait_timeout_while(held, wait, |held| *held)
                .unwrap_or_else(PoisonError::into_inner);
             if *held {
+               self.shared.usage.skipped.add(1);
                log::warn!("[{}] busy past {wait:?}, hook skipped", self.shared.name);
                return None;
             }
@@ -296,11 +298,13 @@ impl Session {
       arm(store, ASYNC_BUDGET.saturating_sub(store.data().burst));
       let waker = Waker::from(Arc::new(Wakes(Arc::downgrade(self))));
       clock.enter();
+      let started = Instant::now();
       let polled = {
          let mut driven = pin!(store.run_concurrent(async |_| std::future::pending::<()>().await));
          driven.as_mut().poll(&mut Context::from_waker(&waker))
       };
       clock.leave();
+      self.shared.usage.steps.add(started.elapsed());
       let guest = store.data_mut();
       guest.burst += thread_cpu().unwrap_or_default().saturating_sub(guest.cpu_at);
       match polled {

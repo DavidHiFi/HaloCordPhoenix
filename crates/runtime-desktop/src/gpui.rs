@@ -2294,7 +2294,7 @@ fn accessory_muted() -> [f32; 4] {
 
 /// One piece of an inline accessory: SVG icons when it has them and the build
 /// can draw them, else its text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,
