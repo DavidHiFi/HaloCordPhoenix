@@ -65,6 +65,8 @@ mod advanced_permissions;
 #[cfg(all(windows, x86_desktop))]
 mod upload_button;
 #[cfg(all(windows, x86_desktop))]
+#[cfg(x86_desktop)]
+mod rail_height;
 mod role_click;
 #[cfg(all(windows, x86_desktop))]
 mod gif_quality;
@@ -560,6 +562,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    }
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("rail_height", || rail_height::install(&image, &ix));
    feature("forward", || forward::install(&ix));
    feature("user_link", || user_link::install(&ix));
    feature("reactions", || reactions::install(&ix));

@@ -392,6 +392,10 @@ pub static CHANNEL_SIDEBAR: Locator<ChannelSidebar> =
    Locator::new("channel::channel_sidebar", |ix| {
       channel::channel_sidebar(ix)
    });
+#[cfg(x86_desktop)]
+pub static RAIL_RESERVE: Locator<usize> = Locator::new("channel::rail_reserve", |ix| {
+   channel::rail_reserve(ix, CHANNEL_SIDEBAR.get(ix)?.publish)
+});
 pub static STREAM_QUALITY: Locator<StreamQuality> =
    Locator::new("stream::stream_quality", |ix| stream::stream_quality(ix));
 pub static VIDEO_PICK: Locator<usize> =

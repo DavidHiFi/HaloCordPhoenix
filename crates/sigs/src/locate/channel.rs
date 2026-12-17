@@ -691,18 +691,7 @@ fn passes_stack(ix: &Index<'_>, func: &Func<'_>, width: usize, arg: Reg) -> bool
 /// `sidebar_resize` helper that `Workspace::render` alone calls there), and
 /// its site.
 fn covered(ix: &Index<'_>, publish: usize) -> Found<HandleGate> {
-   let (mut load, id) = exact_load(ix, SIDEBAR_HANDLE_ID)?;
-   let mut render = ix
-      .function(load)
-      .ok_or_else(|| format!("the sidebar handle id load at {load:#x} is in no function"))?;
-   if !render.calls().contains(&publish)
-      && let [site] = ix.call_sites(render.start)[..]
-   {
-      load = site;
-      render = ix
-         .function(site)
-         .ok_or_else(|| format!("the sidebar handle helper's call {site:#x} is in no function"))?;
-   }
+   let (render, load, id) = handle_render(ix, publish)?;
    let steps = render.steps();
    let calls = steps
       .iter()
@@ -743,6 +732,66 @@ fn covered(ix: &Index<'_>, publish: usize) -> Found<HandleGate> {
       ));
    }
    Ok(HandleGate::Call { covered, site })
+}
+
+/// `Workspace::render`, where it loads the resize handle's id (or calls the
+/// helper that does), and that id.
+fn handle_render<'ix>(ix: &'ix Index<'_>, publish: usize) -> Found<(Func<'ix>, usize, usize)> {
+   let (mut load, id) = exact_load(ix, SIDEBAR_HANDLE_ID)?;
+   let mut render = ix
+      .function(load)
+      .ok_or_else(|| format!("the sidebar handle id load at {load:#x} is in no function"))?;
+   if !render.calls().contains(&publish)
+      && let [site] = ix.call_sites(render.start)[..]
+   {
+      load = site;
+      render = ix
+         .function(site)
+         .ok_or_else(|| format!("the sidebar handle helper's call {site:#x} is in no function"))?;
+   }
+   Ok((render, load, id))
+}
+
+/// The call in the server rail's height that asks whether the user panel is
+/// missing from this view.
+///
+/// The workspace hands the rail a fixed height: the window less the title bar
+/// and, unless a predicate answers true, less the user panel, which Discord
+/// lays across the rail's foot.
+///
+/// ```text
+/// mov rcx,workspace
+/// mov rdx,cx
+/// call no_panel             ; the workspace's caller asks it too
+/// test al,al
+/// jne skip                  ; height less the panel
+/// ```
+///
+/// `publish` is [`ChannelSidebar::publish`].
+pub fn rail_reserve(ix: &Index<'_>, publish: usize) -> Found<usize> {
+   /// The most bytes the rail's height function takes.
+   const HEIGHT: usize = 0x180;
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
+   let (render, ..) = handle_render(ix, publish)?;
+   let outer = render.callers().one("workspace render caller")?;
+   let calls = outer.calls();
+   let mut heights = calls
+      .iter()
+      .filter_map(|&callee| ix.func(callee).ok())
+      .filter(|func| func.size() <= HEIGHT)
+      .filter(|func| func.callers().one("").is_ok_and(|only| only.start == outer.start))
+      .filter_map(|func| {
+         // The predicate is the height's first call, and only these two ask it.
+         let &(site, asked) = func.calls_at().first()?;
+         let askers = ix.func(asked).ok()?.callers();
+         (calls.contains(&asked) && askers.len() == 2).then_some(site)
+      })
+      .collect::<Vec<_>>();
+   heights.sort_unstable();
+   heights.dedup();
+   one("server rail height", &heights)
 }
 
 /// The inlined gate: right after the publish at `publish_at` the render loads

@@ -1951,6 +1951,19 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "server rail height",
+      families: DESKTOP,
+      run:      |ix| {
+         let publish = channel::channel_sidebar(ix)?.publish;
+         match channel::rail_reserve(ix, publish) {
+            Ok(site) => Ok(format!("user panel check (call {site:#x})")),
+            Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
+            Err(err) => Err(err),
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "channel sidebar rows",
       families: DESKTOP,
       run:      |ix| {

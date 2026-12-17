@@ -26,6 +26,10 @@ use std::{
       Mutex,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
       mpsc,
    },
 };
@@ -166,6 +170,10 @@ const QUEST_PX: f32 = 72.0;
 /// Narrower, it stays across the rail as Discord lays it out, so the account
 /// row keeps room for the mic, headset and gear.
 const MIN_STACK_PX: f32 = 240.0;
+
+/// The px Discord leaves between the stack and each side of the sidebar at 100%
+/// zoom, as `f32` bits. NaN until the stack was measured.
+static GUTTER: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
 /// Discord's Quest bar render, `fn(out, closure, window, cx) -> out`.
 type QuestFn =
@@ -401,9 +409,11 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
 fn fit_column(div: &mut RawDiv) -> f32 {
    let inset = crate::sidebar::inset();
    if inset <= 0.0 {
+      note_gutter(None);
       return 0.0;
    }
    let mut fit = None;
+   let mut gutter = None;
    style_div(div, |s| {
       let (Some(left), Some(width), Some(sidebar)) = (
          s.px(s.at.inset[3]),
@@ -425,7 +435,9 @@ fn fit_column(div: &mut RawDiv) -> f32 {
              scale {scale:.3}, moved {shift} right"
          );
       });
-      if width - shift < MIN_STACK_PX * scale {
+      let side = left / scale;
+      gutter = Some(side);
+      if !fits(sidebar, inset, side) {
          fit = Some(0.0);
          return;
       }
@@ -433,10 +445,46 @@ fn fit_column(div: &mut RawDiv) -> f32 {
       s.length(s.at.size[0], gpui_px(width - shift));
       fit = Some(0.0);
    });
+   note_gutter(gutter);
    fit.unwrap_or_else(|| {
       style_div(div, |s| s.length(s.at.padding[3], gpui_px(inset)));
       inset
    })
+}
+
+/// Whether the stack, a `gutter` in from each side of the sidebar, still has
+/// room in the channel column past the rail's `inset`. All in px at 100% zoom.
+fn fits(sidebar: f32, inset: f32, gutter: f32) -> bool {
+   2.0f32.mul_add(-gutter, sidebar) - inset >= MIN_STACK_PX
+}
+
+/// Keeps the stack's gutter for [`off_rail`], and lays the workspace out again
+/// when it changed, since the server list was sized before the panel rendered.
+fn note_gutter(gutter: Option<f32>) {
+   let new = gutter.unwrap_or(f32::NAN);
+   let old = f32::from_bits(GUTTER.swap(new.to_bits(), Ordering::AcqRel));
+   let same = (old.is_nan() && new.is_nan()) || (old - new).abs() < 0.01;
+   if !same {
+      crate::accessories::invalidate_discord_windows();
+   }
+}
+
+/// Whether the panel leaves the server rail uncovered: it sits in the channel
+/// column, or is hidden with it. Answers for the sidebar width being laid out
+/// now, so the server list and the panel agree while the sidebar is dragged.
+#[cfg(x86_desktop)]
+pub fn off_rail() -> bool {
+   if !hooked() {
+      return false;
+   }
+   if crate::sidebar::collapsed() {
+      return true;
+   }
+   let inset = crate::sidebar::inset();
+   let gutter = f32::from_bits(GUTTER.load(Ordering::Acquire));
+   inset > 0.0
+      && !gutter.is_nan()
+      && crate::sidebar::sidebar_width().is_some_and(|sidebar| fits(sidebar, inset, gutter))
 }
 
 /// Whether the user panel render is hooked, so panels draw.
@@ -787,4 +835,24 @@ fn press(id: u64) {
       tx
    });
    let _ = worker.send(id);
+}
+
+#[cfg(test)]
+mod tests {
+   use super::fits;
+
+   #[test]
+   fn the_stack_leaves_the_rail_only_with_room_for_the_account_row() {
+      // A 72 px rail with its border, and 8 px beside the stack.
+      assert!(fits(380.0, 73.0, 8.0));
+      assert!(fits(329.0, 73.0, 8.0));
+      assert!(!fits(328.0, 73.0, 8.0));
+      // The narrowest the resize handle allows.
+      assert!(!fits(264.0, 73.0, 8.0));
+   }
+
+   #[test]
+   fn an_unmeasured_gutter_never_fits() {
+      assert!(!fits(432.0, 73.0, f32::NAN));
+   }
 }
