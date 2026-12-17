@@ -278,7 +278,7 @@ fn decorate(
       return;
    };
    if matches!(place, Place::Tile(_))
-      && let Some(look) = items.iter().find_map(|item| Look::parse(&item.text))
+      && let Some(look) = Look::among(&items)
    {
       // SAFETY: `div` is the live `Div` its builder call just returned. First,
       // so meters go over the tile's own lines.

@@ -14,6 +14,7 @@ use phoenix_hook::image::Image;
 use phoenix_sigs::locate::voice_row::TilePicture;
 
 use crate::{
+   accessories::RenderedAccessory,
    gpui::{
       self,
       RawAnyElement,
@@ -28,6 +29,7 @@ use crate::{
       Marker,
       Part,
       Picture,
+      Spec,
       Spot,
       cover,
    },
@@ -155,8 +157,19 @@ impl Look {
 
    /// What a plugin asked for on `user`'s tile.
    fn of(user: u64) -> Option<Self> {
-      let items = TILES.lookup(user)?;
-      items.iter().find_map(|item| Self::parse(&item.text))
+      Self::among(&TILES.lookup(user)?)
+   }
+
+   /// The look among one tile's `items`. The light stays while the account is
+   /// deafened when the tile asks for it or when its meters stay too, as
+   /// HaloCalls followed VoiceVUMeters' setting.
+   pub fn among(items: &[RenderedAccessory]) -> Option<Self> {
+      let mut look = items.iter().find_map(|item| Self::parse(&item.text))?;
+      look.glow.deaf |= items
+         .iter()
+         .filter_map(|item| Spec::parse(&item.text))
+         .any(|spec| spec.deaf);
+      Some(look)
    }
 
    /// The picture on a tile of `width` by `height`, `None` when it has no room
@@ -565,6 +578,19 @@ mod tests {
 
    fn close(a: f32, b: f32) -> bool {
       (a - b).abs() < 0.01
+   }
+
+   #[test]
+   fn the_meters_keep_the_light_while_deafened() {
+      let item = |text: String| RenderedAccessory { text, ..RenderedAccessory::default() };
+      let look = item(format!("{SPEC}corner=16"));
+      let alone = Look::among(&[look.clone()]).unwrap();
+      assert!(!alone.glow.deaf);
+      let meters = item(format!("{}deaf=1", voice_meters::SPEC));
+      assert!(Look::among(&[look.clone(), meters]).unwrap().glow.deaf);
+      let quiet = item(format!("{}deaf=0", voice_meters::SPEC));
+      assert!(!Look::among(&[look, quiet]).unwrap().glow.deaf);
+      assert!(Look::among(&[]).is_none());
    }
 
    #[test]
