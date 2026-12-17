@@ -33,7 +33,12 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-use phoenix_sigs::locate::titlebar;
+use phoenix_sigs::locate::{
+   CodePatch,
+   apply_all as patch_all,
+   clear,
+   titlebar,
+};
 
 use super::{
    Corners,
@@ -382,6 +387,8 @@ static FRAMED: AtomicBool = AtomicBool::new(false);
 /// The glass backdrop is confirmed on the windows, not only wanted. While
 /// false the surfaces stay opaque, so GPUI's clear never shows through them.
 static GLASS_LIVE: AtomicBool = AtomicBool::new(false);
+/// The compare that picks opaque white for a window's clear.
+static CLEAR: OnceLock<CodePatch> = OnceLock::new();
 /// Set once when the accent policy first fails to land in a run.
 static ACCENT_WARNED: AtomicBool = AtomicBool::new(false);
 /// Set once when a wanted backdrop first fails to land in a run.
@@ -446,7 +453,43 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    install_strip(image, ix);
    install_row(image, ix);
    install_controls(image, ix);
+   install_clear(ix);
    install_tray();
+}
+
+/// Finds where GPUI picks the colour it clears a window to.
+fn install_clear(ix: &crate::located::LazyIndex<'_>) {
+   match crate::located::get("clear::see_through", || clear::see_through(ix)) {
+      Ok(patch) => {
+         let _ = CLEAR.set(patch);
+      },
+      Err(err) => log::warn!("window: {err}, the glass stays off"),
+   }
+}
+
+/// Makes GPUI clear its windows to nothing rather than to opaque white, so
+/// translucent surfaces show the blur behind the window. It stays in once
+/// written: solid surfaces cover it, and taking it out as the glass goes off
+/// would flash white until Discord redraws. False when this build's choice was
+/// not found or not writable.
+fn clear_through() -> bool {
+   static DONE: AtomicBool = AtomicBool::new(false);
+   if DONE.load(Ordering::Acquire) {
+      return true;
+   }
+   let (Some(patch), Some(state)) = (CLEAR.get(), phoenix_runtime::state()) else {
+      return false;
+   };
+   // SAFETY: the locator patches one byte, the immediate of a compare, so a
+   // thread running it reads the old or the new one whole.
+   let written = unsafe { patch_all(&state.image, std::slice::from_ref(patch), true) }
+      .inspect_err(|err| log::error!("window: see-through clear: {err}"))
+      .is_ok();
+   if written {
+      DONE.store(true, Ordering::Release);
+      log::info!("window: clears see-through @ {:#x}", patch.site);
+   }
+   written
 }
 
 fn install_strip(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -1156,7 +1199,8 @@ fn focused() -> bool {
 fn refresh_glass() {
    enumerate();
    let config = super::load();
-   let wanted = glass_wanted(&config);
+   // Before any surface turns translucent, so none is drawn over white.
+   let wanted = config.glass != Glass::Off && clear_through() && glass_wanted(&config);
    let hwnds = windows();
    // No window yet confirms nothing, so a later window is confirmed by
    // `shown` instead of inheriting a live flag earned by an empty list.
@@ -1659,10 +1703,12 @@ fn set_tray_icon() {
 pub fn status() -> String {
    let windows = windows();
    format!(
-      "strip {}, title row {}, buttons {}, tray {}, windows {}, framed {}, glass {}, icon {:#x}",
+      "strip {}, title row {}, buttons {}, clear {}, tray {}, windows {}, framed {}, glass {}, icon \
+       {:#x}",
       if strip_ready() { "hooked" } else { "not found" },
       if ROW.get().is_some() { "hooked" } else { "not found" },
       if CONTROLS.get().is_some() { "hooked" } else { "not found" },
+      if CLEAR.get().is_some() { "found" } else { "not found" },
       if NOTIFY.get().is_some() { "hooked" } else { "not found" },
       windows.len(),
       FRAMED.load(Ordering::Acquire),
