@@ -124,6 +124,11 @@ pub trait DesktopOs {
       Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
    }
 
+   /// Bytes of memory this process holds right now, where the OS can tell.
+   fn memory_in_use() -> Result<u64, phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
+
    /// Whole seconds since the keyboard or mouse was last used anywhere on
    /// this machine, where the OS can tell.
    fn seconds_since_input() -> Result<u64, phoenix_runtime::UiRefusal> {
@@ -311,8 +316,14 @@ mod windows {
       fn tap_modifiers() -> phoenix_runtime::TapModifiers {
          // SAFETY: valid virtual keys, queried on the thread processing the
          // click.
-         let (ctrl, shift) = unsafe { (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) };
-         phoenix_runtime::TapModifiers { ctrl, shift }
+         let down = |key| unsafe { GetKeyState(key) } < 0;
+         phoenix_runtime::TapModifiers {
+            ctrl:      down(0x11),
+            shift:     down(0x10),
+            alt:       down(0x12),
+            backspace: down(0x08),
+            delete:    down(0x2E),
+         }
       }
 
       fn install(_image: &Image<'static>, _ix: &crate::located::LazyIndex<'_>) {}
@@ -472,6 +483,10 @@ mod windows {
          arg: &str,
       ) -> Result<(), phoenix_runtime::UiRefusal> {
          launch::launch(program, arg)
+      }
+
+      fn memory_in_use() -> Result<u64, phoenix_runtime::UiRefusal> {
+         memory::in_use()
       }
 
       fn seconds_since_input() -> Result<u64, phoenix_runtime::UiRefusal> {
@@ -1287,6 +1302,56 @@ mod windows {
       }
    }
 
+   /// The working set of this process, from `K32GetProcessMemoryInfo`.
+   mod memory {
+      use phoenix_runtime::UiRefusal;
+
+      #[link(name = "kernel32")]
+      unsafe extern "system" {
+         fn GetCurrentProcess() -> *mut core::ffi::c_void;
+         fn K32GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut Counters,
+            size: u32,
+         ) -> i32;
+      }
+
+      /// `PROCESS_MEMORY_COUNTERS`, of which only the working set is read.
+      #[repr(C)]
+      #[derive(Default)]
+      struct Counters {
+         size:        u32,
+         page_faults: u32,
+         peak:        usize,
+         working_set: usize,
+         rest:        [usize; 6],
+      }
+
+      pub fn in_use() -> Result<u64, UiRefusal> {
+         let size = core::mem::size_of::<Counters>() as u32;
+         let mut counters = Counters {
+            size,
+            ..Counters::default()
+         };
+         // SAFETY: the pseudo handle needs no closing, and `counters` outlives
+         // the call at the size it is told.
+         let asked =
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) };
+         if asked == 0 {
+            return Err(UiRefusal::Failed);
+         }
+         Ok(counters.working_set as u64)
+      }
+
+      #[cfg(test)]
+      mod tests {
+         #[test]
+         fn this_process_holds_some_memory() {
+            assert!(super::in_use().is_ok_and(|bytes| bytes > 100_000));
+         }
+      }
+   }
+
    /// Whole seconds since the last keyboard or mouse input, from
    /// `GetLastInputInfo` against the 32-bit tick count it reports in.
    mod idle {
@@ -1966,6 +2031,7 @@ mod macos {
    #[link(name = "CoreGraphics", kind = "framework")]
    unsafe extern "C" {
       fn CGEventSourceFlagsState(state: i32) -> u64;
+      fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
    }
 
    impl DesktopOs for Macos {
@@ -1973,10 +2039,16 @@ mod macos {
          // SAFETY: 1 is kCGEventSourceStateCombinedSessionState, with no
          // pointer arguments.
          let flags = unsafe { CGEventSourceFlagsState(1) };
+         // SAFETY: as above, with `kVK_Delete` and `kVK_ForwardDelete`.
+         let (backspace, delete) =
+            unsafe { (CGEventSourceKeyState(1, 0x33), CGEventSourceKeyState(1, 0x75)) };
          phoenix_runtime::TapModifiers {
             // Control-click opens the native context menu on macOS.
             ctrl:  flags & (1 << 20) != 0,
             shift: flags & (1 << 17) != 0,
+            alt: flags & (1 << 19) != 0,
+            backspace,
+            delete,
          }
       }
 

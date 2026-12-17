@@ -53,6 +53,7 @@ pub enum Hold {
    SoundVolume(u8),
    GifQuality(u8),
    GpuPreference(u8),
+   ViewerZoomSpeed(i16),
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -103,6 +104,7 @@ impl Hold {
          Self::SoundVolume(_) => "sound volume",
          Self::GifQuality(_) => "GIF requests",
          Self::GpuPreference(_) => "graphics preference",
+         Self::ViewerZoomSpeed(_) => "media viewer zoom speed",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -216,9 +218,9 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::UploadButton => false,
       #[cfg(all(windows, x86_desktop))]
-      Hold::ViewerWheelZoom => crate::viewer_wheel::ready(),
+      Hold::ViewerWheelZoom | Hold::ViewerZoomSpeed(_) => crate::viewer_wheel::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
-      Hold::ViewerWheelZoom => false,
+      Hold::ViewerWheelZoom | Hold::ViewerZoomSpeed(_) => false,
       Hold::SearchMessageActions => crate::context_menu::supports_search(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
@@ -330,6 +332,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::SoundVolume(_)
          | Hold::GifQuality(_)
          | Hold::GpuPreference(_)
+         | Hold::ViewerZoomSpeed(_)
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -398,6 +401,10 @@ fn apply(held: &[Held]) {
    crate::upload_button::enable(held.iter().any(|entry| entry.hold == Hold::UploadButton));
    #[cfg(all(windows, x86_desktop))]
    crate::viewer_wheel::enable(held.iter().any(|entry| entry.hold == Hold::ViewerWheelZoom));
+   #[cfg(all(windows, x86_desktop))]
+   crate::viewer_wheel::set_speed(held.iter().rev().find_map(|entry| {
+      if let Hold::ViewerZoomSpeed(percent) = entry.hold { Some(percent) } else { None }
+   }));
    crate::context_menu::search_message_rows(
       held.iter().any(|entry| entry.hold == Hold::SearchMessageActions),
    );

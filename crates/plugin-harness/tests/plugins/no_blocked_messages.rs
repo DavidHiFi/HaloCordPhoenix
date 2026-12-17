@@ -26,3 +26,15 @@ scenario!(keeps_an_ignored_user_out_unless_switched_off, |app| {
    app.setting("applyToIgnored").switch(false);
    assert!(app.receive(Event::MessageCreate, &message).is_some());
 });
+
+scenario!(leaves_an_overridden_user_to_discord, |app| {
+   let user = app.user().id();
+   let message = Message::new(900).by(user);
+
+   app.change(Change::Blocked { user });
+   app.setting("overrideUsers").text(&user.to_string());
+   assert!(app.receive(Event::MessageCreate, &message).is_some());
+
+   app.setting("disableNotifications").switch(true);
+   assert!(app.receive(Event::MessageCreate, &message).is_none());
+});

@@ -1250,6 +1250,13 @@ impl Platform for Desktop {
          Tweak::GpuPreference(_) => return Err(UiRefusal::Failed),
          #[cfg(not(windows))]
          Tweak::GpuPreference(_) => return Err(UiRefusal::NotOnThisPlatform),
+         Tweak::ViewerZoomSpeed(_) if !cfg!(all(windows, x86_desktop)) => {
+            return Err(UiRefusal::NotOnThisPlatform);
+         },
+         Tweak::ViewerZoomSpeed(percent) if percent != 0 && (-1000..=1000).contains(&percent) => {
+            Hold::ViewerZoomSpeed(percent)
+         },
+         Tweak::ViewerZoomSpeed(_) => return Err(UiRefusal::Failed),
          Tweak::NoHaptics
          | Tweak::WheelLineHeight
          | Tweak::NativeTitlebar
@@ -1375,6 +1382,10 @@ impl Platform for Desktop {
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_active(on);
       Ok(())
+   }
+
+   fn pointer_held(&self) -> Option<bool> {
+      Os::primary_held()
    }
 
    #[cfg(all(windows, x86_desktop))]
@@ -1519,6 +1530,10 @@ impl Platform for Desktop {
 
    fn launch_program(&self, program: &str, arg: &str) -> Result<(), UiRefusal> {
       Os::launch_program(program, arg)
+   }
+
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
+      Os::memory_in_use()
    }
 
    fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
@@ -1709,7 +1724,23 @@ impl Platform for Desktop {
       body: Option<&str>,
       sticky: bool,
       picture: Option<phoenix_runtime::BannerPicture<'_>>,
+      jump: Option<phoenix_runtime::BannerJump>,
    ) {
+      let source = plugin.to_owned();
+      let actions = jump
+         .map(|jump| {
+            notices::NoticeAction::new("Jump", true, move || {
+               if let Err(refused) =
+                  phoenix_runtime::platform().map_or(Ok(()), |platform| {
+                     platform.navigate(jump.guild, jump.channel, jump.message)
+                  })
+               {
+                  log::warn!("[{source}] notify: no jump: {refused:?}");
+               }
+            })
+         })
+         .into_iter()
+         .collect();
       let shown = notices::show(notices::Notice {
          source:    plugin.to_owned(),
          title:     title.to_owned(),
@@ -1723,7 +1754,7 @@ impl Platform for Desktop {
                round: picture.round,
             }
          }),
-         actions:   Vec::new(),
+         actions,
       });
       if shown.is_none() {
          phoenix_ui_desktop::notify(title, body);

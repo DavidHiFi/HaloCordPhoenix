@@ -25,6 +25,7 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   TapModifiers,
    Tweak,
    arguments::Input,
    discord::{
@@ -1269,6 +1270,13 @@ impl App {
    #[must_use]
    pub fn double_tap(&self, message: &Message) -> Option<Gesture> {
       phoenix_runtime::wasm_double_tap(&message.json(), None)
+   }
+
+   /// What press `count` of a run of clicks on `message` starts, with the
+   /// keys in `held` down.
+   #[must_use]
+   pub fn click(&self, message: &Message, count: u32, held: TapModifiers) -> Option<Gesture> {
+      phoenix_runtime::wasm_click(&message.json(), count, held)
    }
 
    /// Has the user take option `option` of the next picker the plugin

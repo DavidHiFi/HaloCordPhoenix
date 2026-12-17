@@ -241,6 +241,7 @@ impl Platform for Mobile {
       body: Option<&str>,
       sticky: bool,
       _picture: Option<phoenix_runtime::BannerPicture<'_>>,
+      _jump: Option<phoenix_runtime::BannerJump>,
    ) {
       patches::banners::show_banner(
          title.to_owned(),
@@ -328,6 +329,7 @@ impl Platform for Mobile {
          | Tweak::ViewerWheelZoom
          | Tweak::SearchMessageActions
          | Tweak::GpuPreference(_)
+         | Tweak::ViewerZoomSpeed(_)
          | Tweak::GifQuality(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }

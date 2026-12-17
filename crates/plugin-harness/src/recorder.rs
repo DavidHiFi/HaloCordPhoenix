@@ -23,6 +23,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   BannerJump,
    BannerPicture,
    ButtonSpec,
    ChoiceSpec,
@@ -531,8 +532,12 @@ impl Platform for Recorder {
       body: Option<&str>,
       _sticky: bool,
       _picture: Option<BannerPicture<'_>>,
+      jump: Option<BannerJump>,
    ) {
-      record(format!("banner {plugin:?} {title:?} {body:?}"));
+      match jump {
+         Some(jump) => record(format!("banner {plugin:?} {title:?} {body:?} {jump:?}")),
+         None => record(format!("banner {plugin:?} {title:?} {body:?}")),
+      }
       let banner = (title.to_owned(), body.unwrap_or_default().to_owned());
       self.with(|state| state.banners.push(banner));
    }
@@ -777,6 +782,13 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       Ok(())
+   }
+
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
+      if !self.asked("memory_in_use", "memory_in_use".to_owned()) {
+         return Err(UiRefusal::Failed);
+      }
+      Ok(256 << 20)
    }
 
    fn seconds_since_input(&self) -> Result<u64, UiRefusal> {

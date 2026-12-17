@@ -76,6 +76,7 @@ pub mod websocket;
 
 pub use platform::{
    Align,
+   BannerJump,
    BannerPicture,
    ButtonSpec,
    ButtonStyle,
@@ -749,6 +750,19 @@ pub fn wasm_composer_changed(composer: &ComposerText, channel: Option<u64>) {
 #[must_use]
 pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option<Gesture> {
    wasm::actions::double_tapped(message, modifiers)
+}
+
+/// Whether a wasm plugin asks about single clicks on messages.
+#[must_use]
+pub fn wasm_watches_clicks() -> bool {
+   wasm::actions::watches_clicks()
+}
+
+/// What the wasm plugins watching clicks start on `message`, the message's
+/// JSON, for press `count` of a run. Blocks on each plugin in turn.
+#[must_use]
+pub fn wasm_click(message: &str, count: u32, held: TapModifiers) -> Option<Gesture> {
+   wasm::actions::clicked(message, count, held)
 }
 
 /// Passes what the user did on wasm page `page` to the plugin that opened it.

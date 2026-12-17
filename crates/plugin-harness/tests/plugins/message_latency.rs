@@ -17,7 +17,7 @@ scenario!(marks_a_message_that_took_seven_seconds, |app| {
    app.gateway(Event::MessageCreate, &Message::new(id).nonce(at(SENT)));
    let header = app.decorations(Decoration::MessageHeader, id);
    assert_eq!(header.len(), 2);
-   assert_eq!(header[1].text(), "7.0s");
+   assert_eq!(header[1].text(), "sent 7 seconds late");
 });
 
 scenario!(leaves_a_fast_message_alone, |app| {

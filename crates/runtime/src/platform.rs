@@ -211,6 +211,9 @@ pub enum Tweak {
    /// lets Windows decide, 1 saves power, 2 is the fastest. Stays after the
    /// hold ends. Windows only.
    GpuPreference(u8),
+   /// The wheel zooms the media viewer at this percentage of Discord's speed, the other way
+   /// round below zero. Windows only.
+   ViewerZoomSpeed(i16),
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
@@ -219,6 +222,7 @@ const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
 const GIF_QUALITY: &str = "gif-quality-";
 const GPU_PREFERENCE: &str = "gpu-preference-";
+const VIEWER_ZOOM_SPEED: &str = "viewer-zoom-speed-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -270,6 +274,9 @@ impl FromStr for Tweak {
             }
             if let Some(level) = name.strip_prefix(GPU_PREFERENCE) {
                return level.parse().map(Self::GpuPreference).map_err(drop);
+            }
+            if let Some(percent) = name.strip_prefix(VIEWER_ZOOM_SPEED) {
+               return percent.parse().map(Self::ViewerZoomSpeed).map_err(drop);
             }
             let count = name.strip_prefix(QUICK_REACTIONS).ok_or(())?;
             return count.parse().map(Self::QuickReactions).map_err(drop);
@@ -778,8 +785,11 @@ pub enum Gesture {
 /// Keyboard state captured before dispatching a desktop double click.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TapModifiers {
-   pub ctrl:  bool,
-   pub shift: bool,
+   pub ctrl:      bool,
+   pub shift:     bool,
+   pub alt:       bool,
+   pub backspace: bool,
+   pub delete:    bool,
 }
 
 /// What a phone draws in place of gg sans.
@@ -822,6 +832,15 @@ pub struct BannerPicture<'a> {
    pub url:   &'a str,
    /// A circle, else a square with rounded corners.
    pub round: bool,
+}
+
+/// What a plugin's banner opens when its Jump button is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BannerJump {
+   /// The server, or `None` for a DM.
+   pub guild:   Option<u64>,
+   pub channel: u64,
+   pub message: Option<u64>,
 }
 
 /// Why the platform could not register a wasm slash command.
@@ -977,7 +996,8 @@ pub trait Platform: Sync {
    fn notify(&self, notice: Notice<'_>);
 
    /// Shows plugin `plugin`'s banner, closing it after a few seconds unless
-   /// `sticky`, with `picture` on its left where the platform draws one.
+   /// `sticky`, with `picture` on its left and a button to `jump` where the
+   /// platform draws them.
    fn banner(
       &self,
       _plugin: &str,
@@ -985,6 +1005,7 @@ pub trait Platform: Sync {
       _body: Option<&str>,
       _sticky: bool,
       _picture: Option<BannerPicture<'_>>,
+      _jump: Option<BannerJump>,
    ) {
    }
 
@@ -1153,6 +1174,11 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Bytes of memory Discord itself holds right now.
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Whole seconds since the keyboard or mouse was last used anywhere on
    /// this machine.
    fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
@@ -1214,9 +1240,15 @@ pub trait Platform: Sync {
 
    fn let_go(&self, _holding: Holding) {}
 
-   /// Turns double taps on messages on or off. On, each reaches [`crate::wasm_double_tap`].
+   /// Turns presses on messages on or off. On, each double tap reaches
+   /// [`crate::wasm_double_tap`], and on Desktop each left press [`crate::wasm_click`].
    fn double_taps(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whether the left mouse button is down right now, where the system can say.
+   fn pointer_held(&self) -> Option<bool> {
+      None
    }
 
    /// Turns left clicks on profile roles and the member list's role headings on or off. On, each
