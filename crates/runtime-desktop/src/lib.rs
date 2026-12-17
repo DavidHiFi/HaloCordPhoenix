@@ -15,6 +15,8 @@ mod call_idle;
 mod channel_gate;
 mod channels;
 #[cfg(windows)]
+#[cfg(windows)]
+mod channel_hold;
 mod channel_sidebar_rows;
 mod client_commands;
 mod video_source;
@@ -532,6 +534,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("profile_roles", || roles::install(&ix));
    feature("members", || members::install(&image, &ix));
    // Locate the original label call before channels rewrites it.
+   #[cfg(windows)]
+   feature("channel_hold", || channel_hold::install(&image, &ix));
    #[cfg(windows)]
    feature("channel_sidebar_rows", || channel_sidebar_rows::install(&image, &ix));
    feature("channels", || channels::install(&image, &ix));

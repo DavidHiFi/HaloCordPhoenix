@@ -84,6 +84,84 @@ pub struct ChannelListHeights {
    pub category_tag: u8,
 }
 
+/// Discord's "bring the selected channel into view" routine, where it starts
+/// the animated scroll.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ChannelReveal {
+   /// The call: `(element id, &list handle, target: f64, window, app)`. The
+   /// id borrows static text, so skipping the call leaks nothing.
+   pub site:   usize,
+   pub scroll: usize,
+   /// The list's scroll position, an `f64` in the handle's `Rc` allocation.
+   pub offset: usize,
+   /// The list's `Bounds<Pixels>` as last laid out: four `f32`, origin first.
+   pub bounds: usize,
+}
+
+/// Finds [`ChannelReveal`]: of the functions that name `channel-list-scroll`,
+/// the one that reads the list's offset and bounds and passes a computed target
+/// on to a scroll call.
+pub fn channel_reveal(ix: &Index<'_>) -> Found<ChannelReveal> {
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
+   // `movapd xmm2, xmm6; mov r9, r..; call`.
+   const SCROLL: Pattern = Pattern::new("66 0F 28 D6 49 89 ?? E8");
+   // `movsd xmm0, [rax + disp32]; add rsp, 28h; ret`.
+   const OFFSET: Pattern = Pattern::new("F2 0F 10 80 ?? ?? ?? ?? 48 83 C4 28 C3");
+   // `movups xmm0, [rax + disp32]; movups [rcx], xmm0; mov rax, rcx`.
+   const BOUNDS: Pattern = Pattern::new("0F 10 80 ?? ?? ?? ?? 0F 11 01 48 89 C8");
+   /// How far a getter's one read may sit into it.
+   const GETTER: usize = 0x30;
+   // Getters are called through a `jmp` thunk in some modules.
+   let getter = |at: usize| {
+      let body = match ix.image.read(at, 5) {
+         Some(&[0xE9, a, b, c, d]) => {
+            at.checked_add(5)?.checked_add_signed(i32::from_le_bytes([a, b, c, d]) as isize)?
+         },
+         _ => at,
+      };
+      ix.image.read(body, GETTER)
+   };
+   let mut matches = Vec::new();
+   for func in ix.literal(b"channel-list-scroll") {
+      let Some(code) = ix.image.read(func.start, func.size()) else {
+         continue;
+      };
+      let [scroll_at] = SCROLL.find_in(code)[..] else {
+         continue;
+      };
+      let site = func.start + scroll_at + 7;
+      let calls = func.calls_at();
+      let field = |pattern: &Pattern, disp: usize| {
+         let mut found = calls
+            .iter()
+            .filter_map(|&(_, callee)| {
+               let code = getter(callee)?;
+               let at = *pattern.find_in(code).first()?;
+               disp32(code, at + disp)
+            })
+            .collect::<Vec<usize>>();
+         found.sort_unstable();
+         found.dedup();
+         found
+      };
+      let (offset, bounds) = (field(&OFFSET, 4), field(&BOUNDS, 3));
+      let (&[offset], &[bounds]) = (&offset[..], &bounds[..]) else {
+         continue;
+      };
+      if let Some(&(_, scroll)) = calls.iter().find(|&&(at, _)| at == site) {
+         matches.push(ChannelReveal {
+            site,
+            scroll,
+            offset,
+            bounds,
+         });
+      }
+   }
+   one("channel list reveal", &matches)
+}
+
 /// The disp32 a step's bytes carry at `at`, as the field offset it names.
 fn disp32(bytes: &[u8], at: usize) -> Option<usize> {
    usize::try_from(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?)).ok()

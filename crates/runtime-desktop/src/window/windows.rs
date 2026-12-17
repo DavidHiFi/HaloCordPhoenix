@@ -85,6 +85,8 @@ const WM_NCPAINT: u32 = 0x0085;
 const WM_NCACTIVATE: u32 = 0x0086;
 const WM_NCMOUSEMOVE: u32 = 0x00A0;
 const WM_NCXBUTTONDBLCLK: u32 = 0x00AD;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_POWERBROADCAST: u32 = 0x0218;
@@ -307,6 +309,7 @@ unsafe extern "system" {
       flags: u32,
    ) -> isize;
    fn GetDpiForWindow(hwnd: isize) -> u32;
+   fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
    fn GetDpiForSystem() -> u32;
    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
    fn GetSystemMetrics(index: i32) -> i32;
@@ -819,6 +822,22 @@ fn release(hwnd: isize) {
    FRAMED.store(!windows().is_empty() && NATIVE.load(Ordering::Acquire), Ordering::Release);
 }
 
+/// Tells [`crate::channel_hold`] where a click or wheel turn landed. Wheel
+/// messages carry screen coordinates, clicks the window's own.
+fn note_touch(hwnd: isize, lparam: isize, screen: bool) {
+   let mut point = Point {
+      x: i32::from(lparam as u16 as i16),
+      y: i32::from((lparam >> 16) as u16 as i16),
+   };
+   // SAFETY: `point` is this thread's own and `hwnd` its own window.
+   if screen && unsafe { ScreenToClient(hwnd, &raw mut point) } == 0 {
+      return;
+   }
+   // SAFETY: as above.
+   let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+   crate::channel_hold::touched(point.x as f32 / scale, point.y as f32 / scale);
+}
+
 /// How far a wheel message turns, from its `wparam`'s high word.
 fn wheel_delta(wparam: usize) -> i32 {
    i32::from((wparam >> 16) as u16 as i16)
@@ -867,9 +886,14 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
    let native = NATIVE.load(Ordering::Acquire);
    match msg {
       WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+         note_touch(hwnd, lparam, true);
          let wparam = merge_wheel(hwnd, msg, wparam);
          // SAFETY: as `forward`, with the turns folded together.
          unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) }
+      },
+      WM_LBUTTONDOWN | WM_LBUTTONUP => {
+         note_touch(hwnd, lparam, false);
+         forward()
       },
       WM_NCDESTROY => {
          // SAFETY: puts GPUI's procedure back before the window goes.

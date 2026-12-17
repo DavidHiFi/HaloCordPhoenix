@@ -1964,6 +1964,16 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "channel list reveal",
+      families: DESKTOP,
+      run:      |ix| match channel::channel_reveal(ix) {
+         Ok(found) => Ok(format!("{found:x?}")),
+         Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
+         Err(err) => Err(err),
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "channel sidebar rows",
       families: DESKTOP,
       run:      |ix| {
