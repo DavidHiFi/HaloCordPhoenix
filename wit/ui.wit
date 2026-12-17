@@ -509,6 +509,36 @@ interface ui {
    /// A user panel showing `panel`, or hidden until its first `update` with `none`. Desktop
    /// only.
    add-user-panel: func(panel: option<panel>) -> result<user-panel, ui-error>;
+   /// How the account row's plugin buttons are laid out, for a layout plugin like Panel
+   /// Layout. Every `none` keeps the loader's own value (from `account-buttons.conf`).
+   /// Sizes are px at 100% zoom; colours are ARGB.
+   record account-layout {
+      /// Buttons in a row of their own above the name and status ("all top").
+      above: option<bool>,
+      /// Plugins whose account buttons are not drawn.
+      hidden: list<string>,
+      /// Plugins whose account buttons come first, left to right. Empty keeps the file's order.
+      order: list<string>,
+      icon-size: option<f32>,
+      /// The box each icon sits in, icon included.
+      button-size: option<f32>,
+      gap: option<f32>,
+      radius: option<f32>,
+      /// A box behind every button that is off (the "filled" style).
+      fill: option<argb>,
+      /// The box behind a button that is on, for the plugins in `colorful`, with a white icon.
+      active-fill: option<argb>,
+      colorful: list<string>,
+      /// The hover box.
+      hover: option<argb>,
+      /// Whether the arrows beside Mute and Deafen stay hidden.
+      hide-chevrons: option<bool>,
+      /// Behind the row of buttons when it sits above the account row.
+      panel-background: option<argb>,
+   }
+   /// Lays the account row out as `layout` says until the result is dropped, when the loader's
+   /// own layout comes back. The latest layout set wins. Desktop only.
+   set-account-layout: func(layout: account-layout) -> result<mounted, ui-error>;
    /// Draws the `http` or `https` picture at `url` in place of a server folder's grid of server
    /// icons while the folder is collapsed, until the result is dropped. `folder` is the folder's
    /// id from the user's `guild_folders` settings. The latest picture set for a folder shows, and

@@ -693,6 +693,23 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn set_account_layout(
+      &self,
+      id: u64,
+      layout: &phoenix_runtime::AccountLayoutSpec,
+   ) -> Result<(), UiRefusal> {
+      if !self.asked("set_account_layout", format!("set_account_layout {id:?} {layout:?}")) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      self.keep(format!("account layout {id}"));
+      Ok(())
+   }
+
+   fn clear_account_layout(&self, id: u64) {
+      record(format!("clear_account_layout {id:?}"));
+      self.free(&format!("account layout {id}"));
+   }
+
    fn set_folder_icon(&self, id: u64, folder: u64, url: &str) -> Result<(), UiRefusal> {
       if !self.asked(
          "set_folder_icon",
