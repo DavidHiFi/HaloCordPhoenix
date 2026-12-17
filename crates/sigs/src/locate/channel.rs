@@ -1120,13 +1120,13 @@ const LIST_ITEM_SOURCE: &str = "list_item.rs";
 /// Label setters are a few dozen instructions.
 const MAX_LABEL_SETTER: usize = 0x100;
 /// How far from the name id's load the row keys it by the channel.
-const ID_WINDOW: usize = 8;
+pub(super) const ID_WINDOW: usize = 8;
 /// How far back a register is traced to the instruction setting it.
 const TRACE: usize = 64;
 /// Win64 frames address their slots from `rbp`.
-const RBP: Reg = 5;
+pub(super) const RBP: Reg = 5;
 /// How many instructions into the row its prologue spills its arguments.
-const PROLOGUE: usize = 32;
+pub(super) const PROLOGUE: usize = 32;
 
 /// The channel list's row renderer, and where the channel's name joins it.
 ///
@@ -1538,7 +1538,7 @@ fn label_call(
 
 /// The index of the instruction that last set `reg` before `at`, or `None`
 /// when a call clobbering it comes first or nothing does within [`TRACE`].
-fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usize> {
+pub(super) fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usize> {
    let bit = 1 << reg;
    let clobbered = ix.isa.caller_saved() & bit != 0;
    (at.saturating_sub(TRACE)..at).rev().find_map(|before| {
@@ -1552,7 +1552,7 @@ fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usiz
 
 /// The frame slot whose address `reg` holds at `at`: `lea reg,[rbp+slot]`,
 /// directly or through one `mov`.
-fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
+pub(super) fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
    let set = setter_of(ix, steps, at, reg)?;
    match steps[set].op {
       Op::Offset {
