@@ -311,7 +311,8 @@ names! {
       MessageText = "message-text",
       /// After a name in the member and DM lists. The id is the user's.
       MemberName = "member-name",
-      /// After the author's name in message headers. The id is the user's.
+      /// After the author's name in message headers, on Desktop. The id is the user's.
+      /// A tint colors the name itself where the message has no tint of its own.
       AuthorName = "author-name",
       /// Before a channel's name in the channel list, on Desktop. The id is the channel's.
       ChannelStart = "channel-start",
