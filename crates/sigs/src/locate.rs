@@ -16,6 +16,8 @@ pub mod channel;
 #[cfg(desktop_locators)]
 pub mod chat;
 #[cfg(desktop_locators)]
+pub mod clear;
+#[cfg(desktop_locators)]
 pub mod clickable;
 #[cfg(desktop_locators)]
 pub mod commands;
@@ -1089,6 +1091,20 @@ pub const LOCATORS: &[Locator] = &[
             Ok(wheel::X86_ONLY.to_owned())
          } else {
             wheel::wheel(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "window clear",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe
+            && ix.isa == (crate::index::Isa::X86_64 { win64: true })
+         {
+            clear::see_through(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
          }
       },
    },
