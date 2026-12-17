@@ -2813,10 +2813,21 @@ pub fn take_animation_drawn() -> bool {
    DREW_ANIMATED.replace(false)
 }
 
+/// Keeps `row` on one line at its full width, so the name beside it gives way
+/// instead of the pieces breaking into lines its fixed height cuts off.
+fn one_line(b: &Builder, row: &mut RawDiv) {
+   const WHITE_SPACE_NOWRAP: u8 = 1;
+   b.style_div(row, |s| {
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+   });
+}
+
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
 /// member name's row right after the name, `lead` pixels (at 100% zoom) after
-/// the child before them.
-pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
+/// the child before them. `keep_width` holds them on one line in a row of fixed
+/// height.
+pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32, keep_width: bool) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
    };
@@ -2828,6 +2839,9 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    }
    let b = Builder::new(sym);
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
+   if keep_width {
+      one_line(&b, &mut row);
+   }
    if lead > 0.0 {
       b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
    }
@@ -2951,7 +2965,8 @@ pub unsafe fn wrap_with_channel_rows(
          {
             b.push_any(&mut row, &mut image);
          }
-         let name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         let mut name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         one_line(&b, &mut name);
          b.push_div(row, name)
       } else {
          inline_row_sized(&b, &row_render.pieces, if row_render.category { 14.0 } else { 16.0 }, Some(600.0), 20.0)
@@ -3012,7 +3027,9 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
    let gap = zoomed(gap);
    let mut row = b.h_row_gap(gap, false);
    if !start.is_empty() {
-      row = b.push_div(row, inline_row(&b, start, 13.0));
+      let mut lead = inline_row(&b, start, 13.0);
+      one_line(&b, &mut lead);
+      row = b.push_div(row, lead);
    }
    // SAFETY: takes the element out of `slot`, which is written back before
    // returning whatever happens.
@@ -3032,7 +3049,7 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
          s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       });
       let mut tail = inline_row(&b, end, 13.0);
-      b.style_div(&mut tail, |s| s.float(s.at.flex_shrink, 0.0));
+      one_line(&b, &mut tail);
       let mut spread = b.h_row_gap(gap, true);
       b.style_div(&mut spread, |s| s.length(s.at.size[0], W_FULL));
       spread = b.push_div(spread, row);
