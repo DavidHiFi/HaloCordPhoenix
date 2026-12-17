@@ -69,16 +69,18 @@ pub enum Row {
    Nitro,
    Shop,
    Quests,
+   Friends,
 }
 
 impl Row {
-   const ALL: [Self; 3] = [Self::Nitro, Self::Shop, Self::Quests];
+   const ALL: [Self; 4] = [Self::Nitro, Self::Shop, Self::Quests, Self::Friends];
 
    pub fn named(name: &str) -> Option<Self> {
       match name {
          "dm.nitro" => Some(Self::Nitro),
          "dm.shop" => Some(Self::Shop),
          "dm.quests" => Some(Self::Quests),
+         "dm.friends" => Some(Self::Friends),
          _ => None,
       }
    }
@@ -89,6 +91,7 @@ impl Row {
          Self::Nitro => &[b"dm-nitro-row"],
          Self::Shop => &[b"dm-shop-row", b"dm-shop-row-item"],
          Self::Quests => &[b"dm-quests"],
+         Self::Friends => &[b"dm-friends-row"],
       }
    }
 
