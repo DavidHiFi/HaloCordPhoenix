@@ -1651,10 +1651,40 @@ impl Platform for Desktop {
             }
          }),
          actions:   Vec::new(),
+         place:     notices::Place::default(),
       });
       if shown.is_none() {
          phoenix_ui_desktop::notify(title, body);
       }
+   }
+
+   fn show_banner(
+      &self,
+      id: u64,
+      banner: &phoenix_runtime::BannerSpec<'_>,
+   ) -> Result<(), UiRefusal> {
+      let shown = notices::show(notices::Notice {
+         duration: banner.duration,
+         picture: banner.picture.map(|picture| {
+            notices::Picture {
+               url:   picture.url.to_owned(),
+               round: picture.round,
+            }
+         }),
+         place: notices::Place {
+            corner:  banner.corner,
+            opacity: banner.opacity,
+            at_most: banner.at_most,
+            wasm:    Some(id),
+            press:   banner.pressable,
+         },
+         ..notices::Notice::plain(banner.plugin, banner.title, banner.body)
+      });
+      shown.map(|_| ()).ok_or(UiRefusal::NotFoundInThisBuild)
+   }
+
+   fn remove_banner(&self, id: u64) {
+      notices::remove_wasm(id);
    }
 
    fn notify(&self, notice: Notice<'_>) {

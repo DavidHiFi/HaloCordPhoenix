@@ -522,6 +522,26 @@ interface ui {
    /// `notify` with the `https` picture at `url` on the banner's left, like an avatar or a server
    /// icon, when the plugin may load images from its host. Phones show the banner without it.
    notify-picture: func(title: string, body: option<string>, sticky: bool, url: string, shape: picture-shape);
+   /// The window corner a `banner` sits in.
+   enum corner { bottom-right, bottom-left, top-right, top-left }
+   record banner {
+      title: string,
+      body: option<string>,
+      /// An `https` picture on the left, when the plugin may load images from its host.
+      picture: option<tuple<string, picture-shape>>,
+      corner: corner,
+      /// How long it stays, or 0 until it is closed.
+      duration-ms: u32,
+      /// How solid its background is, in percent.
+      opacity: u8,
+      /// The most banners its corner shows while this is the newest there. The others wait.
+      at-most: u8,
+      /// Whether a press on it closes it and sends `press` to the tag.
+      pressable: bool,
+   }
+   /// Shows `banner` inside Discord until it runs out, is closed, or the result is dropped.
+   /// Desktop only.
+   show-banner: func(tag: u32, banner: banner) -> result<mounted, ui-error>;
    copy: func(text: string);
    /// Starts `program`, an absolute path to a `.exe` that exists, with `arg` as its only
    /// argument and no console window, and returns once it has started. No shell is involved,

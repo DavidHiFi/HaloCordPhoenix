@@ -4,7 +4,15 @@
 //! [`crate::gpui::wrap_with_accessories`] draws it on every frame.
 
 use std::{
-   collections::HashSet,
+   collections::{
+      HashMap,
+      HashSet,
+      hash_map::DefaultHasher,
+   },
+   hash::{
+      Hash as _,
+      Hasher as _,
+   },
    sync::{
       Arc,
       Mutex,
@@ -116,6 +124,45 @@ pub fn reveal(key: u64) {
    }
    open.insert(key);
    drop(guard);
+}
+
+/// Links drawn, by the key a press on one carries.
+static LINKS: Mutex<Option<HashMap<u64, Arc<str>>>> = Mutex::new(None);
+
+/// Links kept before all are dropped. A drawn one comes back with its row's
+/// next redraw.
+const LINKS_LIMIT: usize = 4096;
+
+/// A nonzero key for `url` that [`follow`] opens.
+pub fn link_key(url: &Arc<str>) -> u64 {
+   let mut hasher = DefaultHasher::new();
+   url.hash(&mut hasher);
+   let key = hasher.finish() | 1;
+   let mut guard = LINKS.lock().unwrap_or_else(PoisonError::into_inner);
+   let links = guard.get_or_insert_with(HashMap::new);
+   if links.len() >= LINKS_LIMIT {
+      links.clear();
+   }
+   links.entry(key).or_insert_with(|| Arc::clone(url));
+   drop(guard);
+   key
+}
+
+/// Opens the link behind `key`, off the render thread.
+pub fn follow(key: u64) {
+   let url = LINKS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .and_then(|links| links.get(&key).map(Arc::clone));
+   let Some(url) = url else {
+      return;
+   };
+   std::thread::spawn(move || {
+      if let Err(err) = crate::links::open(&url) {
+         log::warn!("markup: a link did not open: {err}");
+      }
+   });
 }
 
 /// The colors markup draws with, as GPUI `[h, s, l, a]`.

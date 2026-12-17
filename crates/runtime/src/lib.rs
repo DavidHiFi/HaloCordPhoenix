@@ -76,6 +76,7 @@ pub mod websocket;
 pub use platform::{
    Align,
    BannerPicture,
+   BannerSpec,
    ButtonSpec,
    ButtonStyle,
    ChoiceSpec,
@@ -83,6 +84,7 @@ pub use platform::{
    CommandRefusal,
    Completion,
    ComposerText,
+   Corner,
    Decoration,
    DialogSize,
    DialogSpec,

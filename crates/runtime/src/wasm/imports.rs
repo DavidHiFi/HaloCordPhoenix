@@ -2447,6 +2447,7 @@ pub enum Mounted {
    DoubleTap(u64),
    Page(u64),
    FolderIcon(u64),
+   Banner(u64),
 }
 
 impl Mounted {
@@ -2489,6 +2490,12 @@ impl Drop for Mounted {
                platform.unmount(id);
             }
          },
+         Self::Banner(id) => {
+            lock(&MOUNTS).remove(&id);
+            if let Some(platform) = crate::platform() {
+               platform.remove_banner(id);
+            }
+         },
       }
    }
 }
@@ -2524,6 +2531,26 @@ impl tweaks::HostHeld for Guest {
 }
 
 impl Guest {
+   /// The picture at `url` for a banner, when the plugin may load it.
+   fn banner_picture<'a>(
+      &self,
+      url: &'a str,
+      shape: ui::PictureShape,
+   ) -> Option<crate::platform::BannerPicture<'a>> {
+      if url.starts_with("https://") && self.plugin.permissions.image(url) {
+         return Some(crate::platform::BannerPicture {
+            url,
+            round: matches!(shape, ui::PictureShape::Circle),
+         });
+      }
+      log::warn!(
+         "[{}] notify: no picture from {}",
+         self.plugin.name,
+         url_host(url).as_deref().unwrap_or("that URL")
+      );
+      None
+   }
+
    fn hold(&self, hold: &settings::Hold) -> Result<Holding, ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       match hold {
@@ -3535,22 +3562,49 @@ impl ui::Host for Guest {
       url: String,
       shape: ui::PictureShape,
    ) {
-      let picture = if url.starts_with("https://") && self.plugin.permissions.image(&url) {
-         Some(crate::platform::BannerPicture {
-            url:   &url,
-            round: matches!(shape, ui::PictureShape::Circle),
-         })
-      } else {
-         log::warn!(
-            "[{}] notify: no picture from {}",
-            self.plugin.name,
-            url_host(&url).as_deref().unwrap_or("that URL")
-         );
-         None
-      };
+      let picture = self.banner_picture(&url, shape);
       if let Some(platform) = crate::platform() {
          platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture);
       }
+   }
+
+   fn show_banner(
+      &mut self,
+      tag: u32,
+      banner: ui::Banner,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let picture = banner
+         .picture
+         .as_ref()
+         .and_then(|(url, shape)| self.banner_picture(url, *shape));
+      let id = next_id();
+      // Before it shows, so a press on it always finds its plugin.
+      lock(&MOUNTS).insert(id, Mount {
+         session: self.session.clone(),
+         tag,
+      });
+      let mounted = Mounted::Banner(id);
+      platform
+         .show_banner(id, &crate::platform::BannerSpec {
+            plugin: &self.plugin.name,
+            title: &banner.title,
+            body: banner.body.as_deref(),
+            picture,
+            corner: match banner.corner {
+               ui::Corner::BottomRight => crate::platform::Corner::BottomRight,
+               ui::Corner::BottomLeft => crate::platform::Corner::BottomLeft,
+               ui::Corner::TopRight => crate::platform::Corner::TopRight,
+               ui::Corner::TopLeft => crate::platform::Corner::TopLeft,
+            },
+            duration: (banner.duration_ms > 0)
+               .then(|| Duration::from_millis(banner.duration_ms.into())),
+            opacity: banner.opacity.min(100),
+            at_most: banner.at_most.max(1),
+            pressable: banner.pressable,
+         })
+         .map_err(refusal)?;
+      self.table.push(mounted).map_err(|_| ui::UiError::Failed)
    }
 
    fn copy(&mut self, text: String) {
