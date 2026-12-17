@@ -273,7 +273,10 @@ extern "C" fn item(
 fn decorate(sret: *mut RawAnyElement) {
    let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
    buttons.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-   let pills = buttons.iter().filter_map(pill).collect::<Vec<_>>();
+   let pills = buttons
+      .iter()
+      .filter_map(|button| pill(button).map(|cell| (button.id, button.label.clone(), cell)))
+      .collect::<Vec<_>>();
    drop(buttons);
    if pills.is_empty() {
       return;
@@ -293,8 +296,16 @@ fn decorate(sret: *mut RawAnyElement) {
       unsafe { ptr::write(sret, home) };
       return;
    }
-   for pill in pills {
-      column = push_div(column, pill);
+   for (id, label, pill) in pills {
+      if crate::composer::buttons::tooltips_ready() {
+         if let Some(mut any) =
+            crate::composer::buttons::wrap_tooltip(pill, id, &label, "sunbird-server-list")
+         {
+            push_any(&mut column, &mut any);
+         }
+      } else {
+         column = push_div(column, pill);
+      }
    }
    write_any(column, sret);
 }
