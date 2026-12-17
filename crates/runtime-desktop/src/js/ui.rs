@@ -1798,6 +1798,7 @@ fn add_composer_button<'js>(
       tint,
       background: None,
       icon,
+      active: false,
    });
 
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
@@ -1861,6 +1862,7 @@ fn add_composer_button<'js>(
                   tint: state.1,
                   background: None,
                   icon: state.2,
+                  active: false,
                }
             });
             Ok(())

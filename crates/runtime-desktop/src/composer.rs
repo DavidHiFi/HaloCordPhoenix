@@ -873,6 +873,7 @@ pub mod buttons {
          tint: None,
          background: None,
          icon: None,
+         active: false,
       };
       Some(tooltipped(cell, &button, found, prefix, TOOLTIP_ABOVE))
    }
