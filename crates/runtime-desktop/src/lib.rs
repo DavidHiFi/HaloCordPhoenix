@@ -132,6 +132,8 @@ mod voice_meters;
 mod voice_panel;
 #[cfg(all(windows, x86_desktop))]
 mod voice_rows;
+#[cfg(all(windows, x86_desktop))]
+mod voice_tiles;
 mod user_volume;
 #[cfg(windows)]
 #[path = "../../inject/src/channel.rs"]

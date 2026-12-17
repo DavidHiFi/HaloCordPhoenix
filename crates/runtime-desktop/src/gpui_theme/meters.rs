@@ -30,7 +30,7 @@ use crate::{
    },
    voice_meters::{
       self,
-      MARKER_ALPHA,
+      GLOW_REACH,
       Marker,
       Part,
    },
@@ -43,6 +43,8 @@ const COLOR_SPACE: usize = 44;
 const SOLID: usize = 48;
 const ANGLE: usize = 64;
 const STOPS: [usize; 2] = [68, 88];
+const BORDER_COLOR: usize = 112;
+const BORDER_WIDTHS: usize = 144;
 
 const SOLID_TAG: u32 = 0;
 const GRADIENT_TAG: u32 = 1;
@@ -52,6 +54,14 @@ const YELLOW: u32 = 0xFFEA_B308;
 const RED: u32 = 0xFFEF_4444;
 const PEAK: u32 = 0xFFD3_D3D3;
 const PEAK_LOUD: u32 = 0xFFFF_A500;
+
+/// How opaque a glow is half a pixel past its picture, then for each pixel
+/// more: the `TestCord` plugin's drop shadows added up.
+const GLOW: [f32; GLOW_REACH as usize] = [
+   0.918, 0.791, 0.633, 0.492, 0.382, 0.294, 0.221, 0.16, 0.113, 0.077, 0.05, 0.032, 0.02,
+];
+/// The width of the line around a speaker's tile.
+const RING: f32 = 2.0;
 
 /// How many frames the renderer may skip new levels before its damage tracking
 /// is taken for not seeing them.
@@ -114,7 +124,11 @@ pub unsafe fn paint(scene: usize) -> Option<Painted> {
          };
          let original = *quad;
          painted.saved.push((std::ptr::from_mut(quad), original));
-         draw(quad, marker, voice_meters::shown(marker.slot));
+         match marker.part {
+            Part::Glow(reach) => draw_glow(quad, reach, voice_meters::lit(marker.slot)),
+            Part::Ring => draw_ring(quad, voice_meters::lit(marker.slot)),
+            _ => draw(quad, marker, voice_meters::shown(marker.slot)),
+         }
          hash.write(quad);
       }
       painted.hash = hash.finish();
@@ -182,6 +196,7 @@ fn draw(quad: &mut Quad, marker: Marker, shown: Option<(f32, Option<f32>)>) {
          }
          return;
       },
+      Part::Glow(_) | Part::Ring => return,
    };
    let [x, y, w, h] = read4(quad, BOUNDS);
    // The colors stay put and the level uncovers them.
@@ -204,7 +219,8 @@ fn draw(quad: &mut Quad, marker: Marker, shown: Option<(f32, Option<f32>)>) {
       }
    };
    let (top, bottom) = (edge(to), edge(from));
-   let (low, high) = (solid(quad, low), solid(quad, high));
+   let around = opacity(quad, marker.part);
+   let (low, high) = (solid(low, around), solid(high, around));
    write4(quad, BOUNDS, [x, top, w, bottom - top]);
    write4(quad, MASK, [
       mask_x,
@@ -216,10 +232,47 @@ fn draw(quad: &mut Quad, marker: Marker, shown: Option<(f32, Option<f32>)>) {
       write4(quad, SOLID, low);
       return;
    }
+   // Zero degrees runs from the bottom to the top.
+   gradient(quad, 0.0, low, high);
+}
+
+/// The layer of a speaker's glow that reaches `reach` pixels past the picture,
+/// on top of the layers that reach further. Together they are as opaque at
+/// each pixel as [`GLOW`] says.
+fn draw_glow(quad: &mut Quad, reach: u8, lit: Option<(f32, [u32; 2])>) {
+   let (lit, [left, right]) = lit.unwrap_or_default();
+   let alpha = glow_alpha(reach, lit) * opacity(quad, Part::Glow(reach));
+   if alpha <= 0.0 {
+      hide(quad);
+      return;
+   }
+   gradient(quad, 90.0, solid(left, alpha), solid(right, alpha));
+}
+
+fn glow_alpha(reach: u8, lit: f32) -> f32 {
+   let through = |reach: usize| 1.0 - lit * GLOW.get(reach).copied().unwrap_or(0.0);
+   let reach = usize::from(reach);
+   reach
+      .checked_sub(1)
+      .map_or(0.0, |inner| 1.0 - through(inner) / through(reach))
+}
+
+/// The line just inside the edge of a speaker's tile.
+fn draw_ring(quad: &mut Quad, lit: Option<(f32, [u32; 2])>) {
+   let (lit, [color, _]) = lit.unwrap_or_default();
+   let alpha = lit * opacity(quad, Part::Ring);
+   hide(quad);
+   if alpha > 0.0 {
+      write4(quad, BORDER_COLOR, solid(color, alpha));
+      write4(quad, BORDER_WIDTHS, [RING; 4]);
+   }
+}
+
+/// Fills `quad` from `low` to `high` along `angle` degrees.
+fn gradient(quad: &mut Quad, angle: f32, low: [f32; 4], high: [f32; 4]) {
    put(quad, TAG, GRADIENT_TAG.to_le_bytes());
    put(quad, COLOR_SPACE, 0u32.to_le_bytes());
-   // Zero degrees runs from the bottom to the top.
-   put(quad, ANGLE, 0.0f32.to_le_bytes());
+   put(quad, ANGLE, angle.to_le_bytes());
    for (stop, (color, at)) in STOPS.into_iter().zip([(low, 0.0f32), (high, 1.0)]) {
       write4(quad, stop, color);
       put(quad, stop + 16, at.to_le_bytes());
@@ -237,16 +290,21 @@ fn draw_peak(quad: &mut Quad, tile: bool, peak: f32) {
    } else {
       PEAK
    };
-   let color = solid(quad, argb);
+   let color = solid(argb, opacity(quad, Part::Peak));
    let top = (h - thick).mul_add(1.0 - peak, y);
    write4(quad, BOUNDS, [x, top, w, thick]);
    write4(quad, SOLID, color);
 }
 
-/// `argb` as opaque as the elements around the marker in `quad` left it.
-fn solid(quad: &Quad, argb: u32) -> [f32; 4] {
+/// How opaque the elements around the marker of `part` in `quad` left it.
+fn opacity(quad: &Quad, part: Part) -> f32 {
+   read4(quad, SOLID)[3] / part.alpha()
+}
+
+/// `argb`'s color with the opacity `alpha`.
+fn solid(argb: u32, alpha: f32) -> [f32; 4] {
    let [h, s, l, _] = argb_to_hsla(argb);
-   [h, s, l, read4(quad, SOLID)[3] / MARKER_ALPHA]
+   [h, s, l, alpha]
 }
 
 fn hide(quad: &mut Quad) {
@@ -343,6 +401,48 @@ mod tests {
             hash:  0,
          });
          assert_eq!(live, original);
+      }
+   }
+
+   const COLORS: [u32; 2] = [0xFF89_B4FA, 0xFFCB_A6F7];
+
+   #[test]
+   fn the_glows_layers_add_up() {
+      for lit in [0.3, 1.0] {
+         let mut through = 1.0;
+         for reach in (1..=GLOW_REACH).rev() {
+            let (mut quad, _) = quad(Part::Glow(reach));
+            draw_glow(&mut quad, reach, Some((lit, COLORS)));
+            assert_eq!(quad[TAG..TAG + 4], GRADIENT_TAG.to_le_bytes());
+            let [h, s, l, alpha] = read4(&quad, STOPS[0]);
+            let [blue_h, blue_s, blue_l, _] = argb_to_hsla(COLORS[0]);
+            near([h, s, l, 1.0], [blue_h, blue_s, blue_l, 1.0]);
+            through *= 1.0 - alpha;
+            let wanted = lit * GLOW[usize::from(reach) - 1];
+            assert!((1.0 - through - wanted).abs() < 0.001, "{reach} at {lit}");
+         }
+      }
+   }
+
+   #[test]
+   fn the_ring_is_only_a_line() {
+      let (mut live, marker) = quad(Part::Ring);
+      assert_eq!(super::marker(&live), Some(marker));
+      draw_ring(&mut live, Some((1.0, COLORS)));
+      assert!(hidden(&live));
+      near(read4(&live, BORDER_WIDTHS), [2.0; 4]);
+      near(read4(&live, BORDER_COLOR), argb_to_hsla(COLORS[0]));
+   }
+
+   #[test]
+   fn silence_has_no_light() {
+      for lit in [None, Some((0.0, COLORS))] {
+         let (mut glow, _) = quad(Part::Glow(4));
+         draw_glow(&mut glow, 4, lit);
+         let (mut ring, _) = quad(Part::Ring);
+         draw_ring(&mut ring, lit);
+         assert!(hidden(&glow) && hidden(&ring));
+         near(read4(&ring, BORDER_WIDTHS), [0.0; 4]);
       }
    }
 

@@ -33,6 +33,7 @@ use crate::{
 const ROW_ICONS_ID: &[u8] = b"voice-user-icons";
 const ROW_NAME_ID: &[u8] = b"voice-user-name-box";
 const TILE_CHILD: &[u8] = b"CallTile.module__tileChild";
+const SPEAKING: &[u8] = b"tile-speaking-leaf";
 
 /// How many calls after its id the icons element may take to build.
 const ICON_CALLS: usize = 8;
@@ -227,6 +228,205 @@ fn tile(ix: &Index<'_>, func: &Func<'_>) -> Found<CallTile> {
       owner: slot(owner)?,
       width: tile_width(ix, &steps),
    })
+}
+
+/// What fills a call tile: the picture or camera, and the border drawn around
+/// someone who speaks.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct TilePicture {
+   /// `content.child(picture or camera)`.
+   pub content_site:  usize,
+   /// `tile.child(speaking border)`.
+   pub speaking_site: usize,
+   /// The byte at `[rbp+camera]` is zero when the content is the picture.
+   pub camera:        usize,
+   /// `[rbp+height]` is the height the tile was handed, an `f32`.
+   pub height:        usize,
+   /// `[[rbp+context]]` is the `&mut App`.
+   pub context:       usize,
+}
+
+/// Finds [`TilePicture`] in the same render as [`CallTile`].
+pub fn tile_picture(ix: &Index<'_>) -> Found<TilePicture> {
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
+   crate::locate::one_decoded("call tile picture", ix.literal(TILE_CHILD), |func| {
+      picture(ix, &func)
+   })
+}
+
+/// How far behind its jump the picture's path may note that it is no camera.
+const CAMERA_WITHIN: usize = 200;
+
+/// The picture is built into a frame slot, and its path alone clears the flag
+/// that says whether the content is a camera:
+///
+/// ```text
+/// lea rcx,[rbp+content]
+/// call picture
+/// xor r15d,r15d
+/// jmp on
+/// ```
+///
+/// The content is then moved into `content.child(...)`, the same `Div::child`
+/// the speaking border goes through.
+fn picture(ix: &Index<'_>, func: &Func<'_>) -> Found<TilePicture> {
+   let steps = func.steps();
+   let raw = |step: &Step| ix.image.read(step.at, usize::from(step.len));
+   let (border, _) = literal_load(ix, &steps, SPEAKING)?;
+   let built = direct_calls(&steps, 0)
+      .filter_map(|at| {
+         let after = steps.get(at + 1..at + 5)?;
+         let (flag, target) = after.windows(2).find_map(|pair| {
+            match (pair[0].op, pair[1].op) {
+               (Op::Imm { reg, value: 0 }, Op::Jump(target)) => Some((reg, target)),
+               _ => None,
+            }
+         })?;
+         let content = slots(ix, &steps, at)[0]?;
+         let low = usize::try_from(content).ok()?;
+         let mut moves = steps
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| {
+               let half = |step, code: &[u8]| raw(step).and_then(|bytes| frame_disp(bytes, code));
+               half(&pair[0], &[0x0F, 0x28, 0x85]) == Some(low)
+                  && half(&pair[1], &[0x0F, 0x28, 0x8D]) == Some(low + 16)
+            })
+            .map(|(moved, _)| moved);
+         let (Some(moved), None) = (moves.next(), moves.next()) else {
+            return None;
+         };
+         Some((direct_calls(&steps, moved).next()?, flag, target))
+      })
+      .collect::<Vec<_>>();
+   let (content, flag, target) = one("tile picture", &built)?;
+   let content = steps[content];
+   let speaking = direct_calls(&steps, border)
+      .map(|at| steps[at])
+      .find(|step| step.op == content.op)
+      .ok_or("the speaking border goes on no tile")?;
+   for call in [content, speaking] {
+      if !rows::hookable(ix, &call) {
+         return Err(format!(
+            "the tile's call at {:#x} cannot be hooked",
+            call.at
+         ));
+      }
+   }
+   let from = steps
+      .iter()
+      .position(|step| step.at == target)
+      .ok_or("the picture's path leaves the tile")?;
+   let camera = steps[from..]
+      .iter()
+      .take(CAMERA_WITHIN)
+      .take_while(|step| step.writes & (1 << flag) == 0)
+      .find_map(|step| {
+         match step.op {
+            Op::Store {
+               value: Value::Reg(reg),
+               base: RBP,
+               offset,
+               size: 4,
+            } if reg == flag => usize::try_from(offset).ok(),
+            _ => None,
+         }
+      })
+      .ok_or("the tile does not note what fills it")?;
+   let tested = steps.iter().any(|step| {
+      raw(step)
+         .and_then(|bytes| bytes.strip_suffix(&[0]))
+         .and_then(|bytes| frame_disp(bytes, &[0x80, 0xBD]))
+         == Some(camera)
+   });
+   if !tested {
+      return Err("the tile does not look at what fills it".to_owned());
+   }
+   let (height, context) = height_and_context(ix, &steps)?;
+   Ok(TilePicture {
+      content_site: content.at,
+      speaking_site: speaking.at,
+      camera,
+      height,
+      context,
+   })
+}
+
+/// Where the tile's fifth and ninth arguments sit in its frame, its height
+/// and its context, from the prologue that makes the frame:
+///
+/// ```text
+/// mov eax,size
+/// call __chkstk
+/// sub rsp,rax
+/// lea rbp,[rsp+base]
+/// ```
+fn height_and_context(ix: &Index<'_>, steps: &[Step]) -> Found<(usize, usize)> {
+   const HEIGHT: usize = 4;
+   const CONTEXT: usize = 8;
+   let raw = |step: &Step| ix.image.read(step.at, usize::from(step.len));
+   let mut pushes = 0;
+   let mut made = None;
+   for (at, step) in steps.iter().take(PROLOGUE).enumerate() {
+      match raw(step) {
+         Some([0x50..=0x57] | [0x41, 0x50..=0x57]) => pushes += 1,
+         Some(bytes) => {
+            made = frame_disp(bytes, &[0xB8]).map(|size| (at, size));
+            break;
+         },
+         None => break,
+      }
+   }
+   let (at, size) = made.ok_or("the tile's frame has no size")?;
+   let base = match steps.get(at + 1..at + 4) {
+      Some([check, sub, lea])
+         if matches!(check.op, Op::Call(_))
+            && raw(sub).is_some_and(|code| code == [0x48, 0x29, 0xC4]) =>
+      {
+         raw(lea).and_then(|bytes| frame_disp(bytes, &[0x48, 0x8D, 0xAC, 0x24]))
+      },
+      _ => None,
+   }
+   .ok_or("the tile's frame has no base")?;
+   let slot = |argument: usize| {
+      (size + 8 * (pushes + 1 + argument))
+         .checked_sub(base)
+         .ok_or("the tile's arguments sit below its frame")
+   };
+   let (height, context) = (slot(HEIGHT)?, slot(CONTEXT)?);
+   // `movss xmm,[rbp+height]`, into any register.
+   let reads_height = steps.iter().any(|step| {
+      match raw(step) {
+         Some(
+            &([0xF3, 0x0F, 0x10, modrm, a, b, c, d] | [0xF3, 0x44, 0x0F, 0x10, modrm, a, b, c, d]),
+         ) => {
+            modrm & 0xC7 == 0x85 && usize::try_from(i32::from_le_bytes([a, b, c, d])) == Ok(height)
+         },
+         _ => false,
+      }
+   });
+   let reads_app = steps
+      .iter()
+      .take(2 * PROLOGUE)
+      .enumerate()
+      .filter_map(|(at, step)| frame_load(step).map(|(reg, slot)| (at, reg, slot)))
+      .find(|&(_, _, slot)| usize::try_from(slot) == Ok(context))
+      .is_some_and(|(at, reg, _)| {
+         steps[at + 1..]
+            .iter()
+            .take(PROLOGUE)
+            .any(|step| matches!(step.op, Op::Load { base, offset: 0, size: 8, .. } if base == reg))
+      });
+   let kept = [height, context]
+      .into_iter()
+      .all(|slot| isize::try_from(slot).is_ok_and(|slot| frame_stores(steps, slot).is_empty()));
+   if reads_height && reads_app && kept {
+      Ok((height, context))
+   } else {
+      Err("the tile's height and context are not where they should be".to_owned())
+   }
 }
 
 /// The frame slot of the width the tile picks its picture's size by:
