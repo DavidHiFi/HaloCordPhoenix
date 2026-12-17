@@ -275,7 +275,7 @@ fn meter(div: *mut c_void, place: Place, spec: &Spec, user: u64, stream: bool) {
    let Some(children) = gpui::layout().map(|layout| layout.div.children) else {
       return;
    };
-   let Some(mut element) = voice_meters::slot(user, stream)
+   let Some(mut element) = voice_meters::slot(user, stream, spec.me)
       .and_then(|slot| voice_meters::element(slot, place, spec))
       .and_then(gpui::div_any)
    else {

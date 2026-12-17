@@ -44,7 +44,8 @@ use crate::{
 
 /// How a piece's text asks for a meter in its place, then `key=value` pairs
 /// joined by `&`: `side` (`left`, `right`) and `height` (percent) for tiles,
-/// `floor` (dB), `peak` (`0`, `1`) and `fps` for every meter.
+/// `floor` (dB), `peak` (`0`, `1`), `self` (`0` leaves the account's own voice
+/// out) and `fps` for every meter.
 pub const SPEC: &str = "sunbird:voice-meter?";
 
 /// The quietest level a bar may end at, in dB.
@@ -88,6 +89,8 @@ pub struct Spec {
    pub height: f32,
    pub floor:  f32,
    pub peak:   bool,
+   /// Whether the account's own voice has a meter. Its stream always does.
+   pub me:     bool,
    pub fps:    u32,
 }
 
@@ -100,6 +103,7 @@ impl Spec {
          height: 0.5,
          floor:  -60.0,
          peak:   true,
+         me:     true,
          fps:    15,
       };
       for (key, value) in text
@@ -120,6 +124,7 @@ impl Spec {
                }
             },
             "peak" => spec.peak = value != "0",
+            "self" => spec.me = value != "0",
             "fps" => spec.fps = value.parse().unwrap_or(spec.fps),
             _ => {},
          }
@@ -190,6 +195,8 @@ struct State {
    meters:  Vec<Meter>,
    /// Who is in the call the account is in, and when they last were.
    present: Vec<(Key, u64)>,
+   /// The account, once its microphone was heard.
+   me:      Option<u64>,
 }
 
 impl State {
@@ -198,6 +205,7 @@ impl State {
          slots:   None,
          meters:  Vec::new(),
          present: Vec::new(),
+         me:      None,
       }
    }
 
@@ -215,6 +223,16 @@ impl State {
       Some(slot)
    }
 
+   /// The number of someone in the call, `None` for the account itself when
+   /// `me` is off.
+   fn present(&mut self, (user, stream): Key, me: bool) -> Option<u16> {
+      let hidden = !me && !stream && self.me == Some(user);
+      let here = self.present.iter().any(|known| known.0 == (user, stream));
+      (here && !hidden)
+         .then(|| self.slot((user, stream)))
+         .flatten()
+   }
+
    /// Takes one reading: whether anyone came or went, and whether any meter
    /// moved.
    fn take(&mut self, levels: &[Level], muted: bool, floor: f32, now: u64) -> (bool, bool) {
@@ -229,6 +247,9 @@ impl State {
       let mut moved = false;
       for level in levels {
          let key = (level.user, level.stream);
+         if level.mine && !level.stream {
+            self.me = Some(level.user);
+         }
          let Some(slot) = self.slot(key).map(usize::from) else {
             continue;
          };
@@ -320,15 +341,14 @@ pub fn take_drawn() -> bool {
 }
 
 /// The number of a person's meter, or of their screen share's, while they're
-/// in the call the account is in. Asking keeps the sampler looking.
-pub fn slot(user: u64, stream: bool) -> Option<u16> {
+/// in the call the account is in. `me` is whether the account's own voice has
+/// one. Asking keeps the sampler looking.
+pub fn slot(user: u64, stream: bool, me: bool) -> Option<u16> {
    REQUESTED.store(now_ms(), Ordering::Relaxed);
    if !WATCHING.swap(true, Ordering::AcqRel) {
       voice::watch_host(heard);
    }
-   let mut state = state();
-   let present = state.present.iter().any(|known| known.0 == (user, stream));
-   present.then(|| state.slot((user, stream))).flatten()
+   state().present((user, stream), me)
 }
 
 /// Whether any plugin decorates a place that takes meters.
@@ -547,7 +567,7 @@ mod tests {
 
    #[test]
    fn a_spec_reads_back() {
-      let spec = Spec::parse("sunbird:voice-meter?side=left&height=80&floor=-40&peak=0&fps=20");
+      let spec = Spec::parse("sunbird:voice-meter?side=left&height=80&floor=-40&peak=0&self=0&fps=20");
       assert_eq!(
          spec,
          Some(Spec {
@@ -555,6 +575,7 @@ mod tests {
             height: 0.8,
             floor:  -40.0,
             peak:   false,
+            me:     false,
             fps:    20,
          })
       );
@@ -636,6 +657,26 @@ mod tests {
       assert!(!state.take(&both[..1], false, QUIET, 2000).0);
       assert!(state.take(&both[..1], false, QUIET, 5000).0);
       assert_eq!(state.present.len(), 1);
+   }
+
+   #[test]
+   fn the_account_can_leave_its_own_voice_out() {
+      let mut state = State::new();
+      let mut mine = level(7, -20.0, true, false);
+      mine.mine = true;
+      let mut stream = level(7, -20.0, true, true);
+      stream.mine = true;
+      state.take(
+         &[mine, stream, level(8, -20.0, true, false)],
+         false,
+         QUIET,
+         1000,
+      );
+      assert!(state.present((7, false), true).is_some());
+      assert_eq!(state.present((7, false), false), None);
+      assert!(state.present((7, true), false).is_some());
+      assert!(state.present((8, false), false).is_some());
+      assert_eq!(state.present((9, false), true), None);
    }
 
    #[test]
