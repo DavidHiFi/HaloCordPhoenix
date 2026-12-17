@@ -203,6 +203,10 @@ names! {
       /// Chat images load at the size they were uploaded at, scaled down to the area of a
       /// 2000 by 1200 picture when larger (Windows).
       FullImages = "full-images",
+      /// The GIF picker opens on its Favorites category (Windows).
+      GifFavoritesFirst = "gif-favorites-first",
+      /// Krisp's noise suppression never loads, from Discord's next start (Windows).
+      BlockKrisp = "block-krisp",
       /// The channel permissions page opens in its advanced view until the user picks a
       /// view with its toggle (Windows).
       AdvancedPermissions = "advanced-permissions",

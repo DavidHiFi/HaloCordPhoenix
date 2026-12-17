@@ -186,6 +186,11 @@ pub enum Tweak {
    /// Chat images load at the size they were uploaded at, scaled down to the
    /// area of a 2000 by 1200 picture when larger. Windows only.
    FullImages,
+   /// The GIF picker opens on its Favorites category. Windows only.
+   GifFavoritesFirst,
+   /// Krisp's noise suppression never loads, from Discord's next start.
+   /// Windows only.
+   BlockKrisp,
    /// The channel permissions page opens in its advanced view until the
    /// user picks a view with its toggle. Windows only.
    AdvancedPermissions,
@@ -255,6 +260,8 @@ impl FromStr for Tweak {
          "trust-downloads" => Self::TrustDownloads,
          "original-images" => Self::OriginalImages,
          "full-images" => Self::FullImages,
+         "gif-favorites-first" => Self::GifFavoritesFirst,
+         "block-krisp" => Self::BlockKrisp,
          "advanced-permissions" => Self::AdvancedPermissions,
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,

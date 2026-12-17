@@ -53,6 +53,8 @@ pub enum Hold {
    SoundVolume(u8),
    GifQuality(u8),
    GpuPreference(u8),
+   GifFavoritesFirst,
+   BlockKrisp,
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -103,6 +105,8 @@ impl Hold {
          Self::SoundVolume(_) => "sound volume",
          Self::GifQuality(_) => "GIF requests",
          Self::GpuPreference(_) => "graphics preference",
+         Self::GifFavoritesFirst => "GIF picker favorites",
+         Self::BlockKrisp => "Krisp",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -234,6 +238,12 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       },
       #[cfg(not(windows))]
       Hold::GpuPreference(_) => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::GifFavoritesFirst => crate::gif_favorites::ready(),
+      #[cfg(all(windows, x86_desktop))]
+      Hold::BlockKrisp => crate::krisp_block::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::GifFavoritesFirst | Hold::BlockKrisp => false,
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
@@ -330,6 +340,8 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::SoundVolume(_)
          | Hold::GifQuality(_)
          | Hold::GpuPreference(_)
+         | Hold::GifFavoritesFirst
+         | Hold::BlockKrisp
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -389,6 +401,8 @@ fn apply(held: &[Held]) {
          both || holds(Hold::TrustDownloads),
       );
       crate::image_size::enable(holds(Hold::OriginalImages), holds(Hold::FullImages));
+      crate::gif_favorites::enable(holds(Hold::GifFavoritesFirst));
+      crate::krisp_block::enable(holds(Hold::BlockKrisp));
    }
    #[cfg(all(windows, x86_desktop))]
    crate::advanced_permissions::enable(

@@ -323,6 +323,8 @@ impl Platform for Mobile {
          | Tweak::TrustDownloads
          | Tweak::OriginalImages
          | Tweak::FullImages
+         | Tweak::GifFavoritesFirst
+         | Tweak::BlockKrisp
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
