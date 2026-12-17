@@ -134,8 +134,12 @@ mod toolbar;
 mod typing_dots;
 mod user_link;
 mod user_panel;
+#[cfg(all(windows, x86_desktop))]
+mod voice_meters;
 #[cfg(x86_desktop)]
 mod voice_panel;
+#[cfg(all(windows, x86_desktop))]
+mod voice_rows;
 mod user_volume;
 #[cfg(windows)]
 #[path = "../../inject/src/channel.rs"]
@@ -637,6 +641,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
    feature("window_frames", || frames::install(&ix));
+   // After the two above, whose hooks the meters draw through.
+   #[cfg(all(windows, x86_desktop))]
+   feature("voice_rows", || voice_rows::install(&image, &ix));
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "macos")]
    feature("krisp", || krisp::install(&image));
@@ -2039,7 +2046,10 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       | Decoration::AuthorName
       | Decoration::ChannelStart
       | Decoration::ChannelEnd
-      | Decoration::SettingsPage => {
+      | Decoration::SettingsPage
+      | Decoration::VoiceUser
+      | Decoration::CallTile
+      | Decoration::StreamTile => {
          if let Some(place) = members::Place::of(decoration) {
             place.decorations().redecorate(id);
          }

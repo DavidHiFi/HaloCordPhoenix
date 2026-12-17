@@ -306,5 +306,11 @@ names! {
       /// At the top of Discord's settings page, on Desktop. The id is the page's
       /// number, which `platform::settings_page_name` names.
       SettingsPage = "settings-page",
+      /// At the end of a person's row in a voice channel, on Windows. The id is the user's.
+      VoiceUser = "voice-user",
+      /// Over a person's tile in a call, on Windows. The id is the user's.
+      CallTile = "call-tile",
+      /// Over a screen share's tile in a call, on Windows. The id is the streamer's.
+      StreamTile = "stream-tile",
    }
 }

@@ -48,7 +48,7 @@ struct Registration {
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 11] = [const { AtomicUsize::new(0) }; 11];
+static COUNTS: [AtomicUsize; 14] = [const { AtomicUsize::new(0) }; 14];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -63,6 +63,9 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::MessageContentMarkup => 8,
       Decoration::MessageText => 9,
       Decoration::SettingsPage => 10,
+      Decoration::VoiceUser => 11,
+      Decoration::CallTile => 12,
+      Decoration::StreamTile => 13,
    }
 }
 
@@ -81,6 +84,9 @@ pub fn named(name: &str) -> Option<Decoration> {
       "channel-end" => Decoration::ChannelEnd,
       "server-tooltip" => Decoration::ServerTooltip,
       "settings-page" => Decoration::SettingsPage,
+      "voice-user" => Decoration::VoiceUser,
+      "call-tile" => Decoration::CallTile,
+      "stream-tile" => Decoration::StreamTile,
       _ => return None,
    })
 }
@@ -274,6 +280,13 @@ mod tests {
    }
 
    #[test]
+   fn voice_places_are_named() {
+      assert_eq!(named("voice-user"), Some(Decoration::VoiceUser));
+      assert_eq!(named("call-tile"), Some(Decoration::CallTile));
+      assert_eq!(named("stream-tile"), Some(Decoration::StreamTile));
+   }
+
+   #[test]
    fn every_place_has_its_own_slot() {
       let places = [
          Decoration::MessageContent,
@@ -287,6 +300,9 @@ mod tests {
          Decoration::MessageContentMarkup,
          Decoration::MessageText,
          Decoration::SettingsPage,
+         Decoration::VoiceUser,
+         Decoration::CallTile,
+         Decoration::StreamTile,
       ];
       let mut slots = places.map(slot).to_vec();
       slots.sort_unstable();

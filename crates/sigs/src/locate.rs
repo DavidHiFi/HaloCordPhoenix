@@ -123,6 +123,8 @@ pub mod viewer_wheel;
 #[cfg(desktop_locators)]
 pub mod voice_panel;
 #[cfg(desktop_locators)]
+pub mod voice_row;
+#[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
 pub mod video_policy;

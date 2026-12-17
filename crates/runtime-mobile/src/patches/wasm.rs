@@ -155,7 +155,10 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       | Decoration::ChannelEnd
       | Decoration::ServerTooltip
       | Decoration::MessageText
-      | Decoration::SettingsPage => None,
+      | Decoration::SettingsPage
+      | Decoration::VoiceUser
+      | Decoration::CallTile
+      | Decoration::StreamTile => None,
    }
 }
 
