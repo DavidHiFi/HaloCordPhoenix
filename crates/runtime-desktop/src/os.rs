@@ -124,6 +124,11 @@ pub trait DesktopOs {
       Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
    }
 
+   /// Bytes of memory this process holds right now, where the OS can tell.
+   fn memory_in_use() -> Result<u64, phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
+
    /// Whole seconds since the keyboard or mouse was last used anywhere on
    /// this machine, where the OS can tell.
    fn seconds_since_input() -> Result<u64, phoenix_runtime::UiRefusal> {
@@ -478,6 +483,10 @@ mod windows {
          arg: &str,
       ) -> Result<(), phoenix_runtime::UiRefusal> {
          launch::launch(program, arg)
+      }
+
+      fn memory_in_use() -> Result<u64, phoenix_runtime::UiRefusal> {
+         memory::in_use()
       }
 
       fn seconds_since_input() -> Result<u64, phoenix_runtime::UiRefusal> {
@@ -1289,6 +1298,56 @@ mod windows {
                launch(r"C:\sunbird-no-such-folder\nope.exe", "x"),
                Err(UiRefusal::Failed)
             ));
+         }
+      }
+   }
+
+   /// The working set of this process, from `K32GetProcessMemoryInfo`.
+   mod memory {
+      use phoenix_runtime::UiRefusal;
+
+      #[link(name = "kernel32")]
+      unsafe extern "system" {
+         fn GetCurrentProcess() -> *mut core::ffi::c_void;
+         fn K32GetProcessMemoryInfo(
+            process: *mut core::ffi::c_void,
+            counters: *mut Counters,
+            size: u32,
+         ) -> i32;
+      }
+
+      /// `PROCESS_MEMORY_COUNTERS`, of which only the working set is read.
+      #[repr(C)]
+      #[derive(Default)]
+      struct Counters {
+         size:        u32,
+         page_faults: u32,
+         peak:        usize,
+         working_set: usize,
+         rest:        [usize; 6],
+      }
+
+      pub fn in_use() -> Result<u64, UiRefusal> {
+         let size = core::mem::size_of::<Counters>() as u32;
+         let mut counters = Counters {
+            size,
+            ..Counters::default()
+         };
+         // SAFETY: the pseudo handle needs no closing, and `counters` outlives
+         // the call at the size it is told.
+         let asked =
+            unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) };
+         if asked == 0 {
+            return Err(UiRefusal::Failed);
+         }
+         Ok(counters.working_set as u64)
+      }
+
+      #[cfg(test)]
+      mod tests {
+         #[test]
+         fn this_process_holds_some_memory() {
+            assert!(super::in_use().is_ok_and(|bytes| bytes > 100_000));
          }
       }
    }

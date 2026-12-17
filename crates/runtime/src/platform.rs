@@ -804,6 +804,15 @@ pub struct BannerPicture<'a> {
    pub round: bool,
 }
 
+/// What a plugin's banner opens when its Jump button is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BannerJump {
+   /// The server, or `None` for a DM.
+   pub guild:   Option<u64>,
+   pub channel: u64,
+   pub message: Option<u64>,
+}
+
 /// Why the platform could not register a wasm slash command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandRefusal {
@@ -957,7 +966,8 @@ pub trait Platform: Sync {
    fn notify(&self, notice: Notice<'_>);
 
    /// Shows plugin `plugin`'s banner, closing it after a few seconds unless
-   /// `sticky`, with `picture` on its left where the platform draws one.
+   /// `sticky`, with `picture` on its left and a button to `jump` where the
+   /// platform draws them.
    fn banner(
       &self,
       _plugin: &str,
@@ -965,6 +975,7 @@ pub trait Platform: Sync {
       _body: Option<&str>,
       _sticky: bool,
       _picture: Option<BannerPicture<'_>>,
+      _jump: Option<BannerJump>,
    ) {
    }
 
@@ -1130,6 +1141,11 @@ pub trait Platform: Sync {
    /// Starts `program` (an absolute `.exe` path) with `arg` as its only
    /// argument and no console window, returning once it has started.
    fn launch_program(&self, _program: &str, _arg: &str) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Bytes of memory Discord itself holds right now.
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

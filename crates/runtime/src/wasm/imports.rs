@@ -2612,6 +2612,23 @@ pub(crate) fn icon_uri(icon: &Icon) -> Option<&str> {
 }
 
 impl Guest {
+   /// The picture for a banner, or none from a host the plugin may not load images from.
+   fn banner_picture<'a>(
+      &self,
+      url: &'a str,
+      round: bool,
+   ) -> Option<crate::platform::BannerPicture<'a>> {
+      if url.starts_with("https://") && self.plugin.permissions.image(url) {
+         return Some(crate::platform::BannerPicture { url, round });
+      }
+      log::warn!(
+         "[{}] notify: no picture from {}",
+         self.plugin.name,
+         url_host(url).as_deref().unwrap_or("that URL")
+      );
+      None
+   }
+
    fn allowed(&self, component: &ui::Component) -> Result<(), ui::UiError> {
       let uri = match component {
          ui::Component::Image(image) => Some(image.url.as_str()),
@@ -3541,7 +3558,7 @@ impl ui::Host for Guest {
 
    fn notify(&mut self, title: String, body: Option<String>, sticky: bool) {
       if let Some(platform) = crate::platform() {
-         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, None);
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, None, None);
       }
    }
 
@@ -3553,21 +3570,34 @@ impl ui::Host for Guest {
       url: String,
       shape: ui::PictureShape,
    ) {
-      let picture = if url.starts_with("https://") && self.plugin.permissions.image(&url) {
-         Some(crate::platform::BannerPicture {
-            url:   &url,
-            round: matches!(shape, ui::PictureShape::Circle),
-         })
-      } else {
-         log::warn!(
-            "[{}] notify: no picture from {}",
-            self.plugin.name,
-            url_host(&url).as_deref().unwrap_or("that URL")
-         );
-         None
-      };
+      let picture = self.banner_picture(&url, matches!(shape, ui::PictureShape::Circle));
       if let Some(platform) = crate::platform() {
-         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture);
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture, None);
+      }
+   }
+
+   fn notify_jump(
+      &mut self,
+      title: String,
+      body: Option<String>,
+      sticky: bool,
+      picture: Option<String>,
+      guild: Option<u64>,
+      channel: u64,
+      message: Option<u64>,
+   ) {
+      let picture = picture
+         .as_deref()
+         .and_then(|url| self.banner_picture(url, true));
+      let jump = (channel != 0 && guild != Some(0) && message != Some(0)).then_some(
+         crate::platform::BannerJump {
+            guild,
+            channel,
+            message,
+         },
+      );
+      if let Some(platform) = crate::platform() {
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture, jump);
       }
    }
 
@@ -3601,6 +3631,13 @@ impl ui::Host for Guest {
       crate::platform()
          .ok_or(ui::UiError::NotOnThisPlatform)?
          .launch_program(&program, &arg)
+         .map_err(refusal)
+   }
+
+   fn memory_in_use(&mut self) -> Result<u64, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .memory_in_use()
          .map_err(refusal)
    }
 

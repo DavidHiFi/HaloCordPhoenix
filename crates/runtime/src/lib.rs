@@ -75,6 +75,7 @@ pub mod websocket;
 
 pub use platform::{
    Align,
+   BannerJump,
    BannerPicture,
    ButtonSpec,
    ButtonStyle,

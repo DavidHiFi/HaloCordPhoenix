@@ -1459,6 +1459,10 @@ impl Platform for Desktop {
       Os::launch_program(program, arg)
    }
 
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
+      Os::memory_in_use()
+   }
+
    fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
       Os::seconds_since_input()
    }
@@ -1647,7 +1651,23 @@ impl Platform for Desktop {
       body: Option<&str>,
       sticky: bool,
       picture: Option<phoenix_runtime::BannerPicture<'_>>,
+      jump: Option<phoenix_runtime::BannerJump>,
    ) {
+      let source = plugin.to_owned();
+      let actions = jump
+         .map(|jump| {
+            notices::NoticeAction::new("Jump", true, move || {
+               if let Err(refused) =
+                  phoenix_runtime::platform().map_or(Ok(()), |platform| {
+                     platform.navigate(jump.guild, jump.channel, jump.message)
+                  })
+               {
+                  log::warn!("[{source}] notify: no jump: {refused:?}");
+               }
+            })
+         })
+         .into_iter()
+         .collect();
       let shown = notices::show(notices::Notice {
          source:    plugin.to_owned(),
          title:     title.to_owned(),
@@ -1661,7 +1681,7 @@ impl Platform for Desktop {
                round: picture.round,
             }
          }),
-         actions:   Vec::new(),
+         actions,
       });
       if shown.is_none() {
          phoenix_ui_desktop::notify(title, body);
