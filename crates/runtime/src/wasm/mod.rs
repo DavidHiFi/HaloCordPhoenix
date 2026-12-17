@@ -227,6 +227,7 @@ pub struct Shared {
    storage:     PathBuf,
    io:          Mutex<Io>,
    stored:      Arc<Mutex<imports::Stored>>,
+   usage:       crate::usage::Usage,
 }
 
 /// The handler interfaces a plugin exports. Only `lifecycle` is required,
@@ -714,6 +715,7 @@ impl Host {
             stored:      imports::stored(&storage),
             storage,
             io:          Mutex::default(),
+            usage:       crate::usage::Usage::default(),
          }),
          bytes: bytes.into(),
          header,
@@ -828,6 +830,12 @@ impl Host {
    #[must_use]
    pub fn bundled(&self, name: &str) -> Option<Arc<[u8]>> {
       lock(&self.bundled).get(name).cloned()
+   }
+
+   /// What plugin `name` has cost since it loaded.
+   #[must_use]
+   pub fn usage(&self, name: &str) -> Option<crate::usage::UsageTotals> {
+      self.plugin(name).map(|plugin| plugin.shared.usage.totals())
    }
 
    /// The component plugin `name` runs.

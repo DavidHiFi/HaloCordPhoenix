@@ -129,10 +129,13 @@ pub fn add(plugin: &str, name: &str, spec: Spec) -> Result<u64, String> {
    Ok(id)
 }
 
-/// Replaces patch `id`'s rows.
+/// Replaces patch `id`'s rows, redrawing if they changed.
 pub fn update(id: u64, spec: Spec) {
    let mut patches = PATCHES.lock().unwrap_or_else(PoisonError::into_inner);
    if let Some(patch) = patches.iter_mut().find(|patch| patch.id == id) {
+      if patch.before == spec.before && patch.after == spec.after && patch.hidden == spec.hidden {
+         return;
+      }
       patch.before = spec.before;
       patch.after = spec.after;
       patch.hidden = spec.hidden;

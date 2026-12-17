@@ -33,7 +33,6 @@ use std::{
 use phoenix_hook::image::Image;
 
 use crate::{
-   accessories,
    gpui::{
       RawAnyElement,
       RawDiv,
@@ -64,6 +63,7 @@ use crate::{
 pub const ANCHOR: &[u8] = b"user-panels";
 
 /// A button on a plugin panel: its icon, else its label.
+#[derive(PartialEq, Eq)]
 pub struct Button {
    pub id:     u64,
    pub label:  String,
@@ -74,6 +74,7 @@ pub struct Button {
 }
 
 /// A bar filled to `value` (0 to 1), with `start` and `end` under its ends.
+#[derive(PartialEq)]
 pub struct Progress {
    pub value: f32,
    pub start: String,
@@ -81,6 +82,7 @@ pub struct Progress {
 }
 
 /// A plugin panel as the render draws it.
+#[derive(PartialEq)]
 pub struct Panel {
    pub id:       u64,
    /// A URL drawn square before the title and subtitle, as tall as both.
@@ -304,6 +306,12 @@ unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usiz
    let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
    let outer = IN_PANEL.replace(true);
    let cards = CARDS.take();
+   // SAFETY: the render's arguments are live, and only one that is the
+   // current view's Window is read as such.
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   unsafe {
+      crate::redraw::capture_if_window(crate::redraw::Target::UserPanel, a3);
+   }
    // The render's last argument is `&mut App`, which `img` takes on newer
    // builds; keep it on this thread while the render and panel cards build.
    // SAFETY: forwards every argument to the render.
@@ -482,17 +490,26 @@ fn quest_holder(inset: f32) -> Option<RawDiv> {
    push_any(&mut holder, &mut element).then_some(holder)
 }
 
-/// Adds or replaces the panel with `panel.id` and redraws. Panels stay in id
-/// order (the order they were added), so one hidden and shown again keeps its
+/// Redraws the user panel, which the account row is part of.
+pub fn redraw() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::UserPanel]);
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   crate::accessories::invalidate_discord_windows();
+}
+
+/// Adds or replaces the panel with `panel.id` and redraws if it changed.
+/// Panels stay in id order (the order they were added), so one hidden and shown again keeps its
 /// place.
 pub fn set(panel: Panel) {
    let mut panels = PANELS.lock().unwrap_or_else(PoisonError::into_inner);
    match panels.binary_search_by_key(&panel.id, |known| known.id) {
+      Ok(at) if panels[at] == panel => return,
       Ok(at) => panels[at] = panel,
       Err(at) => panels.insert(at, panel),
    }
    drop(panels);
-   accessories::invalidate_discord_windows();
+   redraw();
 }
 
 pub fn remove(ids: &[u64]) {
@@ -501,7 +518,7 @@ pub fn remove(ids: &[u64]) {
    panels.retain(|panel| !ids.contains(&panel.id));
    if panels.len() != before {
       drop(panels);
-      accessories::invalidate_discord_windows();
+      redraw();
    }
 }
 

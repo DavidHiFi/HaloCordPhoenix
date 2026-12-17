@@ -290,12 +290,34 @@ pub(crate) fn stored(path: &Path) -> Arc<Mutex<Stored>> {
 static WRITERS: Mutex<usize> = Mutex::new(0);
 static WRITTEN: Condvar = Condvar::new();
 
+/// Writers pausing between writes, which [`flush`] wakes.
+static PAUSED: Condvar = Condvar::new();
+/// How many callers wait in [`flush`].
+static FLUSHING: Mutex<usize> = Mutex::new(0);
+/// The least time between two writes of one storage file, so a plugin that
+/// stores on every event costs a few writes a second. The first change still
+/// goes out at once.
+const WRITE_GAP: Duration = Duration::from_millis(150);
+
 /// Waits up to `wait` for queued storage writes to reach the disk.
 pub(crate) fn flush(wait: Duration) {
+   *lock(&FLUSHING) += 1;
+   PAUSED.notify_all();
    let writers = lock(&WRITERS);
    drop(
       WRITTEN
          .wait_timeout_while(writers, wait, |writers| *writers > 0)
+         .unwrap_or_else(PoisonError::into_inner),
+   );
+   *lock(&FLUSHING) -= 1;
+}
+
+/// Waits out [`WRITE_GAP`], or until a [`flush`] wants everything written.
+fn pause() {
+   let flushing = lock(&FLUSHING);
+   drop(
+      PAUSED
+         .wait_timeout_while(flushing, WRITE_GAP, |flushing| *flushing == 0)
          .unwrap_or_else(PoisonError::into_inner),
    );
 }
@@ -336,6 +358,8 @@ impl Writer {
             log::error!("[{}] storage: {err}", plugin.name);
             lock(&plugin.stored).failed = true;
          }
+         plugin.usage.storage_writes.add(1);
+         pause();
       }
       self.0 = None;
    }
@@ -414,7 +438,17 @@ impl storage::Host for Guest {
 
    fn set(&mut self, key: String, json: String) -> Result<(), storage::StorageError> {
       let value = RawValue::from_string(json).map_err(|_| storage::StorageError::BadJson)?;
-      self.with_stored(|values| values.insert(key, value))?;
+      // Storing what is already stored changes nothing on disk.
+      let same = self.with_stored(|values| {
+         let same = values.get(&key).is_some_and(|old| old.get() == value.get());
+         if !same {
+            values.insert(key, value);
+         }
+         same
+      })?;
+      if same && !lock(&self.plugin.stored).failed {
+         return Ok(());
+      }
       self.write_behind()
    }
 

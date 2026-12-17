@@ -123,6 +123,7 @@ impl Guest {
 
 impl ui::HostDecorator for Guest {
    fn invalidate(&mut self, decorator: Resource<Decorator>, id: Option<u64>) {
+      self.plugin.usage.invalidated.add(1);
       if let Ok(decorator) = self.table.get(&decorator)
          && let Some(platform) = crate::platform()
       {
