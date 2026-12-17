@@ -22,6 +22,7 @@ pub mod decorations;
 pub mod endpoint;
 pub mod entities;
 pub mod imports;
+mod pace;
 pub mod json;
 pub mod notifications;
 pub mod pages;
@@ -228,6 +229,7 @@ pub struct Shared {
    io:          Mutex<Io>,
    stored:      Arc<Mutex<imports::Stored>>,
    usage:       crate::usage::Usage,
+   pace:        pace::Pace,
 }
 
 /// The handler interfaces a plugin exports. Only `lifecycle` is required,
@@ -716,6 +718,7 @@ impl Host {
             storage,
             io:          Mutex::default(),
             usage:       crate::usage::Usage::default(),
+            pace:        pace::Pace::default(),
          }),
          bytes: bytes.into(),
          header,

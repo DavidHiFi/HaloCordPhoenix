@@ -2,13 +2,21 @@
 //! channels and server tooltips, asked for per item by the platforms'
 //! drawing workers.
 
-use std::sync::{
-   Mutex,
-   Weak,
-   atomic::{
-      AtomicU64,
-      AtomicUsize,
-      Ordering,
+use std::{
+   sync::{
+      Arc,
+      Mutex,
+      Weak,
+      atomic::{
+         AtomicU64,
+         AtomicUsize,
+         Ordering,
+      },
+   },
+   thread,
+   time::{
+      Duration,
+      Instant,
    },
 };
 
@@ -24,7 +32,10 @@ use crate::{
       Guest,
       bindings::sunbird::plugin::ui,
       lock,
-      session::Session,
+      session::{
+         self,
+         Session,
+      },
    },
 };
 
@@ -125,6 +136,7 @@ impl ui::HostDecorator for Guest {
    fn invalidate(&mut self, decorator: Resource<Decorator>, id: Option<u64>) {
       self.plugin.usage.invalidated.add(1);
       if let Ok(decorator) = self.table.get(&decorator)
+         && !self.plugin.pace.holds(decorator.0.id, Instant::now())
          && let Some(platform) = crate::platform()
       {
          platform.redecorate(&decorator.0, id);
@@ -177,12 +189,18 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
             registration.decorator.priority,
          )
       })?;
-   let rendered = session.upgrade()?.blocking(async |accessor, exports| {
+   let session = session.upgrade()?;
+   let started = Instant::now();
+   let rendered = session.blocking(async |accessor, exports| {
       match exports.ui.as_ref() {
          Some(handler) => handler.call_render(accessor, tag, id).await,
          None => Ok(None),
       }
-   })??;
+   });
+   if let Some(pause) = session.shared.pace.drew(started.elapsed(), Instant::now()) {
+      hold_back(&session, pause);
+   }
+   let rendered = rendered??;
    let pieces = rendered
       .pieces
       .into_iter()
@@ -200,6 +218,30 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
       pieces,
       tint: rendered.tint,
    })
+}
+
+/// Leaves a plugin that draws too slowly as it is on screen for `pause`, then
+/// redraws what it asked for meanwhile.
+fn hold_back(session: &Arc<Session>, pause: Duration) {
+   log::warn!(
+      "[{}] draws slowly, its redraws wait {pause:?}",
+      session.shared.name
+   );
+   let shared = Arc::clone(&session.shared);
+   session::detach(move || {
+      thread::sleep(pause);
+      let held = shared.pace.resume();
+      let decorators = lock(&REGISTRATIONS)
+         .iter()
+         .filter(|registration| held.contains(&registration.decorator.id))
+         .map(|registration| registration.decorator.clone())
+         .collect::<Vec<_>>();
+      if let Some(platform) = crate::platform() {
+         for decorator in &decorators {
+            platform.redecorate(decorator, None);
+         }
+      }
+   });
 }
 
 impl From<ui::Glyph> for Glyph {
