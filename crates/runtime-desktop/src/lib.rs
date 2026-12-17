@@ -966,6 +966,7 @@ impl Platform for Desktop {
             let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(place, buttons::Button {
                id,
+               owner,
                label,
                tint,
                background,
@@ -993,6 +994,7 @@ impl Platform for Desktop {
          Some(MountSlot::GifPicker) => gif_picker::set_button(
             buttons::Button {
                id,
+               owner,
                label,
                tint,
                background,

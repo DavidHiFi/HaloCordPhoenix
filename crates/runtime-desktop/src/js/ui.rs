@@ -1788,8 +1788,10 @@ fn add_composer_button<'js>(
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
+   let owner = plugin.to_owned();
    buttons::set(place, Button {
       id,
+      owner: owner.clone(),
       label,
       tint,
       background: None,
@@ -1852,6 +1854,7 @@ fn add_composer_button<'js>(
                }
                Button {
                   id,
+                  owner: owner.clone(),
                   label: state.0.clone(),
                   tint: state.1,
                   background: None,

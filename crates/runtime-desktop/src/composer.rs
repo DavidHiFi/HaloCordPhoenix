@@ -190,6 +190,8 @@ pub mod buttons {
    #[derive(PartialEq, Eq)]
    pub struct Button {
       pub id:    u64,
+      /// The plugin that drew it, which places it in the account row.
+      pub owner: String,
       pub label: String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
@@ -229,7 +231,15 @@ pub mod buttons {
       match buttons.iter_mut().find(|known| known.id == button.id) {
          Some(known) if *known == button => return,
          Some(known) => *known = button,
-         None => buttons.push(button),
+         None => {
+            buttons.push(button);
+            if place == Place::Account {
+               let order = ORDER.lock().unwrap_or_else(PoisonError::into_inner);
+               // Stable, so buttons the layout doesn't name keep their mount
+               // order, after the named ones.
+               buttons.sort_by_key(|button| rank(&order, &button.owner));
+            }
+         },
       }
       drop(buttons);
       match place {
@@ -257,6 +267,31 @@ pub mod buttons {
    /// Whether the account row's device-menu chevrons stay hidden, from a
    /// line `chevrons=hide` in the same file.
    static CHEVRONS_HIDDEN: AtomicBool = AtomicBool::new(false);
+   /// The plugins whose account buttons come first, left to right, from a
+   /// line `order=name,name` in the same file.
+   static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+   /// Where `owner`'s account buttons go: its place in `order`, else last.
+   fn rank(order: &[String], owner: &str) -> usize {
+      order
+         .iter()
+         .position(|name| name == owner)
+         .unwrap_or(order.len())
+   }
+
+   /// The plugin names on the `order=` line of the layout file `text`.
+   fn parse_order(text: &str) -> Vec<String> {
+      text
+         .lines()
+         .find_map(|line| line.trim().strip_prefix("order="))
+         .unwrap_or_default()
+         .split(',')
+         .map(str::trim)
+         .filter(|name| !name.is_empty())
+         .map(str::to_owned)
+         .collect()
+   }
+
    /// What turns [`ABOVE`] on, in Sunbird's home: a line `above=1`.
    const LAYOUT_FILE: &str = "account-buttons.conf";
 
@@ -268,6 +303,7 @@ pub mod buttons {
       let chevrons = text.lines().any(|line| line.trim() == "chevrons=hide");
       ABOVE.store(on, Ordering::Release);
       CHEVRONS_HIDDEN.store(chevrons, Ordering::Release);
+      *ORDER.lock().unwrap_or_else(PoisonError::into_inner) = parse_order(&text);
       log::info!(
          "account buttons: {}{}",
          if on { "in a row above the account row" } else { "in the account row" },
@@ -905,5 +941,27 @@ pub mod buttons {
             });
          tx
       })
+   }
+
+   #[cfg(test)]
+   mod tests {
+      use super::{
+         parse_order,
+         rank,
+      };
+
+      #[test]
+      fn the_layout_orders_account_buttons() {
+         let order = parse_order("above=1\norder=hc-random-voice, hc-solo-audio,\nchevrons=hide\n");
+         assert_eq!(order, ["hc-random-voice", "hc-solo-audio"]);
+         let mut row = ["other", "hc-solo-audio", "another", "hc-random-voice"];
+         row.sort_by_key(|name| rank(&order, name));
+         assert_eq!(row, ["hc-random-voice", "hc-solo-audio", "other", "another"]);
+      }
+
+      #[test]
+      fn no_order_line_keeps_the_mount_order() {
+         assert!(parse_order("above=1\n").is_empty());
+      }
    }
 }
