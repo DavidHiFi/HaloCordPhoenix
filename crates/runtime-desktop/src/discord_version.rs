@@ -80,6 +80,7 @@ pub fn check() {
       pressable: false,
       picture: None,
       actions,
+      place: notices::Place::default(),
    };
    // This runs at startup, which can beat the banner hook.
    if notices::show_when_ready(notice, Duration::from_secs(60)).is_none() {

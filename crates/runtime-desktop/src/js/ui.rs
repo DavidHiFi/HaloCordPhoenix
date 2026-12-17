@@ -2465,6 +2465,7 @@ fn notify<'js>(
       pressable: on_press.is_some(),
       picture,
       actions: Vec::new(),
+      place: notices::Place::default(),
    }) else {
       phoenix_ui_desktop::notify(&title, body.as_deref());
       return noop_handle(ctx);

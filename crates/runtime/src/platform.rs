@@ -8,6 +8,7 @@ use std::{
    path::Path,
    str::FromStr,
    sync::Arc,
+   time::Duration,
 };
 
 use phoenix_hook::image::Image;
@@ -794,6 +795,35 @@ pub struct BannerPicture<'a> {
    pub round: bool,
 }
 
+/// The window corner a [`BannerSpec`] sits in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Corner {
+   #[default]
+   BottomRight,
+   BottomLeft,
+   TopRight,
+   TopLeft,
+}
+
+/// A banner a plugin places itself.
+#[derive(Clone, Copy, Debug)]
+pub struct BannerSpec<'a> {
+   pub plugin:    &'a str,
+   pub title:     &'a str,
+   pub body:      Option<&'a str>,
+   pub picture:   Option<BannerPicture<'a>>,
+   pub corner:    Corner,
+   /// How long it stays, or until it is closed.
+   pub duration:  Option<Duration>,
+   /// How solid its background is, in percent.
+   pub opacity:   u8,
+   /// The most banners its corner shows while this is the newest there.
+   pub at_most:   u8,
+   /// Whether a press on it closes it and reaches
+   /// [`crate::wasm_button_pressed`].
+   pub pressable: bool,
+}
+
 /// Why the platform could not register a wasm slash command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandRefusal {
@@ -957,6 +987,14 @@ pub trait Platform: Sync {
       _picture: Option<BannerPicture<'_>>,
    ) {
    }
+
+   /// Shows `banner` as banner `id` until it runs out, is closed, or
+   /// [`Self::remove_banner`] takes it down.
+   fn show_banner(&self, _id: u64, _banner: &BannerSpec<'_>) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn remove_banner(&self, _id: u64) {}
 
    /// The Discord build this runs in, as `web/discord.json` and the site's
    /// `discord_loaders` name it, when the platform reads one.

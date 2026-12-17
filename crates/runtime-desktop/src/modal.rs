@@ -2813,7 +2813,7 @@ unsafe extern "C" fn overlay_render_detour(
       if !sret.is_null() {
          let _ = std::panic::catch_unwind(|| {
             // SAFETY: Discord's live window and app during the workspace render.
-            if let Some(notices) = unsafe { crate::notices::build(window, app) } {
+            for notices in unsafe { crate::notices::build(window, app) } {
                push_overlay(sret, notices);
             }
          });
@@ -2948,7 +2948,7 @@ unsafe extern "C" fn settings_layer_detour(
          let notices = unsafe { crate::notices::build(window, app) };
          (scrim, notices)
       });
-      if scrim.is_none() && notices.is_none() {
+      if scrim.is_none() && notices.is_empty() {
          return;
       }
       if scrim.is_some() {
@@ -2970,7 +2970,7 @@ unsafe extern "C" fn settings_layer_detour(
          unsafe { ptr::write(sret, settings) };
          return;
       }
-      for layer in [scrim, notices].into_iter().flatten() {
+      for layer in scrim.into_iter().chain(notices) {
          over = gpui::push_div(over, layer);
       }
       gpui::write_any(over, sret);
