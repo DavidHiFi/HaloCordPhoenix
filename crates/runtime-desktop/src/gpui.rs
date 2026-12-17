@@ -2899,6 +2899,42 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32, keep_width: 
    true
 }
 
+/// Adds the icons of `pieces` to a tile Discord built by value, as one dark
+/// badge in its bottom right corner, where Discord puts a tile's own status
+/// icons. Text is left out.
+pub fn append_corner_icons(div: *mut c_void, mut pieces: Vec<Piece>) -> bool {
+   const BADGE: u32 = 0xB300_0000;
+   pieces.retain(|piece| !piece.icons.is_empty());
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   if pieces.is_empty() || div.is_null() || SVG.get().is_none() || sym.div_push_any.is_none() {
+      return false;
+   }
+   let b = Builder::new(sym);
+   let mut badge = inline_row(&b, &pieces, NAME_PIECE_PX);
+   b.style_div(&mut badge, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      let [_, right, bottom, _] = s.at.inset;
+      s.lengths(&[right, bottom], zoomed(8.0));
+      s.lengths(&s.at.padding, zoomed(4.0));
+      s.lengths(&s.at.corner_radii, zoomed(8.0));
+      s.solid_background(argb_to_hsla(BADGE));
+   });
+   let Some(mut element) = div_any(badge) else {
+      return false;
+   };
+   // SAFETY: `div` is a live `Div` that its builder call just returned, whose
+   // children sit at the decoded offset.
+   let children = unsafe {
+      div.cast::<u8>()
+         .add(sym.layout.div.children)
+         .cast::<c_void>()
+   };
+   push_child(children, &mut element);
+   true
+}
+
 /// Wraps a rendered `RawAnyElement` in place with `rows` of pieces under it,
 /// each row its pieces side by side, like Vencord's lines at the bottom of a
 /// tooltip, their text at `weight`. Without `drawn`, `sret` holds no element

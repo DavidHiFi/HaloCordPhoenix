@@ -262,9 +262,15 @@ fn decorate(
 
 fn append(div: *mut c_void, place: Place, pieces: &mut Vec<gpui::Piece>) {
    let pieces = std::mem::take(pieces);
-   // A tile lays its children over each other, so text has no place on one.
-   if !pieces.is_empty() && place == Place::Row {
+   if pieces.is_empty() {
+      return;
+   }
+   if place == Place::Row {
       gpui::append_pieces(div, &pieces, 4.0, true);
+   } else {
+      // A tile lays its children over each other, so only icons go on one, in
+      // its corner.
+      gpui::append_corner_icons(div, pieces);
    }
 }
 
