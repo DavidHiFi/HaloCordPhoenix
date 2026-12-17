@@ -1180,6 +1180,13 @@ impl Platform for Desktop {
          Tweak::GifQuality(_) => return Err(UiRefusal::Failed),
          #[cfg(not(all(windows, x86_desktop)))]
          Tweak::GifQuality(_) => return Err(UiRefusal::NotOnThisPlatform),
+         Tweak::ViewerZoomSpeed(_) if !cfg!(all(windows, x86_desktop)) => {
+            return Err(UiRefusal::NotOnThisPlatform);
+         },
+         Tweak::ViewerZoomSpeed(percent) if percent != 0 && (-1000..=1000).contains(&percent) => {
+            Hold::ViewerZoomSpeed(percent)
+         },
+         Tweak::ViewerZoomSpeed(_) => return Err(UiRefusal::Failed),
          Tweak::NoHaptics
          | Tweak::WheelLineHeight
          | Tweak::NativeTitlebar

@@ -196,6 +196,9 @@ pub enum Tweak {
    /// The GIF picker asks Discord for smaller GIFs: Discord's `tiny` size at
    /// level 1, `nano` at level 2. Windows only.
    GifQuality(u8),
+   /// The wheel zooms the media viewer at this percentage of Discord's speed, the other way
+   /// round below zero. Windows only.
+   ViewerZoomSpeed(i16),
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
@@ -203,6 +206,7 @@ pub enum Tweak {
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
 const GIF_QUALITY: &str = "gif-quality-";
+const VIEWER_ZOOM_SPEED: &str = "viewer-zoom-speed-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -248,6 +252,9 @@ impl FromStr for Tweak {
             }
             if let Some(level) = name.strip_prefix(GIF_QUALITY) {
                return level.parse().map(Self::GifQuality).map_err(drop);
+            }
+            if let Some(percent) = name.strip_prefix(VIEWER_ZOOM_SPEED) {
+               return percent.parse().map(Self::ViewerZoomSpeed).map_err(drop);
             }
             let count = name.strip_prefix(QUICK_REACTIONS).ok_or(())?;
             return count.parse().map(Self::QuickReactions).map_err(drop);

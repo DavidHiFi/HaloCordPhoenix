@@ -90,7 +90,7 @@ pub fn set_wasm_active(active: bool) {
    WASM_ACTIVE.store(active, Ordering::Release);
 }
 
-fn active() -> bool {
+pub fn active() -> bool {
    ACTIVE.load(Ordering::Acquire) || WASM_ACTIVE.load(Ordering::Acquire)
 }
 

@@ -234,6 +234,15 @@ pub fn gif_quality(level: u8) -> String {
    format!("gif-quality-{level}")
 }
 
+/// The `tweaks.take` name that has the wheel zoom the media viewer at `percent` (-1000 to 1000,
+/// not 0) of Discord's speed on Windows. Below zero the wheel zooms the other way round. It
+/// covers Ctrl with the wheel, and the wheel alone while `viewer-wheel-zoom` is held. The last
+/// one taken wins.
+#[must_use]
+pub fn viewer_zoom_speed(percent: i16) -> String {
+   format!("viewer-zoom-speed-{percent}")
+}
+
 names! {
    /// API endpoints the host matches by name, for `discord.endpoint.named`.
    Api {
