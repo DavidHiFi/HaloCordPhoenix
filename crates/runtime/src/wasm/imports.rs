@@ -2448,6 +2448,7 @@ pub enum Mounted {
    Page(u64),
    FolderIcon(u64),
    Banner(u64),
+   AccountLayout(u64),
 }
 
 impl Mounted {
@@ -2494,6 +2495,11 @@ impl Drop for Mounted {
             lock(&MOUNTS).remove(&id);
             if let Some(platform) = crate::platform() {
                platform.remove_banner(id);
+            }
+         },
+         Self::AccountLayout(id) => {
+            if let Some(platform) = crate::platform() {
+               platform.clear_account_layout(id);
             }
          },
       }
@@ -3341,6 +3347,44 @@ impl ui::Host for Guest {
       self
          .table
          .push(Mounted::FolderIcon(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn set_account_layout(
+      &mut self,
+      layout: ui::AccountLayout,
+   ) -> Result<Resource<Mounted>, ui::UiError> {
+      let sizes = [layout.icon_size, layout.button_size, layout.gap, layout.radius];
+      if sizes
+         .into_iter()
+         .flatten()
+         .any(|px| !(0.0..=96.0).contains(&px))
+      {
+         return Err(ui::UiError::Invalid);
+      }
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let id = next_id();
+      let spec = crate::platform::AccountLayoutSpec {
+         above:            layout.above,
+         hidden:           layout.hidden,
+         order:            layout.order,
+         icon_size:        layout.icon_size,
+         button_size:      layout.button_size,
+         gap:              layout.gap,
+         radius:           layout.radius,
+         fill:             layout.fill,
+         active_fill:      layout.active_fill,
+         colorful:         layout.colorful,
+         hover:            layout.hover,
+         hide_chevrons:    layout.hide_chevrons,
+         panel_background: layout.panel_background,
+      };
+      platform
+         .set_account_layout(id, &spec)
+         .map_err(refusal)?;
+      self
+         .table
+         .push(Mounted::AccountLayout(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
