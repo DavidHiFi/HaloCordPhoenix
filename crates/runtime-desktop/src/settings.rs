@@ -1132,7 +1132,7 @@ fn plugin_rows(page: u8) -> Vec<RawAnyElement> {
             icons: item.icons,
          };
          let mut row = gpui::h_row(4.0, false)?;
-         if !gpui::append_pieces((&raw mut row).cast(), &[piece], 0.0) {
+         if !gpui::append_pieces((&raw mut row).cast(), &[piece], 0.0, false) {
             return None;
          }
          gpui::div_any(row)

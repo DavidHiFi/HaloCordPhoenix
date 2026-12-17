@@ -117,7 +117,74 @@ const CURSOR_POINTING_HAND: u8 = 5;
 const BUTTON_PX: f32 = 48.0;
 const FONT_PX: f32 = 11.0;
 const ICON_PX: f32 = 20.0;
+/// Beside a label the icon shrinks to what Vencord's ServerListIndicators
+/// draws, so a count still fits the pill.
+const LABELLED_ICON_PX: f32 = 12.0;
+const ICON_GAP_PX: f32 = 4.0;
+/// Room kept between a pill's content and its left and right edges.
+const PAD_X_PX: f32 = 2.0;
+const PAD_Y_PX: f32 = 4.0;
+const LINE_PX: f32 = FONT_PX + 3.0;
+/// One line of label sits in a box as tall as an icon alone, so a row of
+/// pills lines up.
+const LABEL_MIN_PX: f32 = ICON_PX;
+/// The widest a pill grows for its label: the 72 px rail less a little air.
+const WIDEST_PX: f32 = 64.0;
 const SEMIBOLD: f32 = 600.0;
+
+/// How a pill makes room for its label, so nothing is cut off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Layout {
+   /// The pill's own width.
+   width:   f32,
+   /// The icon stands over the label instead of beside it.
+   stacked: bool,
+   /// The width the label wraps at, when one line of it is too long.
+   wrap:    Option<f32>,
+}
+
+/// About as wide as `text` draws at [`FONT_PX`] semibold. A little over the
+/// real width for every common letter, so what fits by this fits on screen.
+fn text_px(text: &str) -> f32 {
+   text
+      .chars()
+      .map(|c| match c {
+         ' ' | '.' | ',' | ':' | ';' | '!' | '\'' | '|' | 'i' | 'j' | 'l' | 'I' => 0.32,
+         'f' | 'r' | 't' | '(' | ')' | '-' | '/' => 0.46,
+         '0'..='9' => 0.62,
+         'm' | 'w' | 'M' | 'W' | '%' | '@' => 0.96,
+         'A'..='Z' => 0.74,
+         'a'..='z' | '+' => 0.64,
+         // Emoji and full-width scripts.
+         _ => 1.2,
+      })
+      .sum::<f32>()
+      * FONT_PX
+}
+
+fn layout(parts: &Parts<'_>) -> Layout {
+   let Some(text) = parts.text else {
+      return Layout {
+         width:   BUTTON_PX,
+         stacked: false,
+         wrap:    None,
+      };
+   };
+   let text = text_px(text);
+   if parts.icon && LABELLED_ICON_PX + ICON_GAP_PX + text <= PAD_X_PX.mul_add(-2.0, BUTTON_PX) {
+      return Layout {
+         width:   BUTTON_PX,
+         stacked: false,
+         wrap:    None,
+      };
+   }
+   let room = PAD_X_PX.mul_add(-2.0, WIDEST_PX);
+   Layout {
+      width:   PAD_X_PX.mul_add(2.0, text).clamp(BUTTON_PX, WIDEST_PX),
+      stacked: parts.icon,
+      wrap:    (text > room).then_some(room),
+   }
+}
 
 static ORIGINAL: OnceLock<ItemFn> = OnceLock::new();
 static HEIGHTS: OnceLock<Heights> = OnceLock::new();
@@ -269,7 +336,10 @@ extern "C" fn item(
 fn decorate(sret: *mut RawAnyElement) {
    let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
    buttons.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-   let pills = buttons.iter().filter_map(pill).collect::<Vec<_>>();
+   let pills = buttons
+      .iter()
+      .filter_map(|button| pill(button).map(|cell| (button.id, button.label.clone(), cell)))
+      .collect::<Vec<_>>();
    drop(buttons);
    if pills.is_empty() {
       return;
@@ -289,8 +359,16 @@ fn decorate(sret: *mut RawAnyElement) {
       unsafe { ptr::write(sret, home) };
       return;
    }
-   for pill in pills {
-      column = push_div(column, pill);
+   for (id, label, pill) in pills {
+      if crate::composer::buttons::tooltips_ready() {
+         if let Some(mut any) =
+            crate::composer::buttons::wrap_tooltip(pill, id, &label, "sunbird-server-list")
+         {
+            push_any(&mut column, &mut any);
+         }
+      } else {
+         column = push_div(column, pill);
+      }
    }
    write_any(column, sret);
 }
@@ -302,22 +380,20 @@ fn pill(button: &Button) -> Option<RawDiv> {
    let palette = sunbird_palette();
    let color = color_to_hsla(palette.text_muted, None);
    // A build that cannot draw SVGs shows the label alone, or nothing.
+   let icon_px = if parts.text.is_some() { LABELLED_ICON_PX } else { ICON_PX };
    let mut icon = button
       .icon
-      .and_then(|path| svg_any(path, gpui_px(ICON_PX), color));
+      .and_then(|path| svg_any(path, gpui_px(icon_px), color));
    if icon.is_none() {
       parts.icon = false;
       parts.text?;
    }
-   let gap = if parts.icon && parts.text.is_some() { 4.0 } else { 0.0 };
-   let mut pill = h_row(gap, false)?;
+   let layout = layout(&parts);
+   let gap = if parts.icon && parts.text.is_some() { ICON_GAP_PX } else { 0.0 };
+   let mut pill = if layout.stacked { v_stack(0.0)? } else { h_row(gap, false)? };
    style_div(&mut pill, |s| {
-      // Icon buttons are a server icon wide; a text-only pill sizes to its
-      // words instead of squeezing them into the same box.
-      if parts.icon {
-         s.length(s.at.size[0], gpui_px(BUTTON_PX));
-      }
-      s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(4.0));
+      s.length(s.at.size[0], gpui_px(layout.width));
+      s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(PAD_Y_PX));
       s.lengths(&s.at.corner_radii, gpui_px(8.0));
       s.set(s.at.justify_content, JUSTIFY_CENTER);
       s.set(s.at.align_items, ALIGN_CENTER);
@@ -338,11 +414,16 @@ fn pill(button: &Button) -> Option<RawDiv> {
    if let Some(text) = parts.text {
       let mut label = h_row(0.0, false)?;
       style_div(&mut label, |s| {
-         s.length(s.at.size[1], gpui_px(ICON_PX));
+         if let Some(width) = layout.wrap {
+            s.length(s.at.size[0], gpui_px(width));
+         }
+         // A label of more lines makes the pill taller.
+         let height = if layout.stacked { LINE_PX } else { LABEL_MIN_PX };
+         s.length(s.at.min_size[1], gpui_px(height));
          s.set(s.at.align_items, ALIGN_CENTER);
          s.set(s.at.justify_content, JUSTIFY_CENTER);
          s.length(s.at.font_size, gpui_px(FONT_PX));
-         s.length(s.at.line_height, gpui_px(FONT_PX + 3.0));
+         s.length(s.at.line_height, gpui_px(LINE_PX));
          s.hsla(s.at.text_color, color);
          if let Some(field) = s.at.font_weight {
             // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
@@ -428,9 +509,63 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
 #[cfg(test)]
 mod tests {
    use super::{
+      BUTTON_PX,
+      ICON_GAP_PX,
+      LABELLED_ICON_PX,
+      Layout,
+      PAD_X_PX,
       Parts,
+      WIDEST_PX,
+      layout,
       parts,
+      text_px,
    };
+
+   fn laid(label: &str, icon: bool) -> Layout {
+      layout(&parts(label, icon).expect("the button shows something"))
+   }
+
+   #[test]
+   fn big_counts_fit_beside_their_icon_in_a_server_icons_width() {
+      for count in ["12", "27", "115", "200", "999", "8888"] {
+         let layout = laid(count, true);
+         assert!(!layout.stacked && layout.wrap.is_none(), "{count}: {layout:?}");
+         assert!(layout.width <= BUTTON_PX, "{count}: {layout:?}");
+         let content = LABELLED_ICON_PX + ICON_GAP_PX + text_px(count);
+         assert!(PAD_X_PX.mul_add(2.0, content) <= layout.width, "{count}: {content}");
+      }
+   }
+
+   #[test]
+   fn a_longer_count_moves_under_its_icon() {
+      for count in ["10000", "12,345"] {
+         let layout = laid(count, true);
+         assert!(layout.stacked && layout.wrap.is_none(), "{count}: {layout:?}");
+      }
+   }
+
+   #[test]
+   fn words_widen_the_pill_before_they_wrap() {
+      let online = laid("27 online", false);
+      assert!(online.width > BUTTON_PX && online.width <= WIDEST_PX, "{online:?}");
+      assert_eq!(online.wrap, None);
+      for label in ["115 servers", "999 online now"] {
+         let layout = laid(label, false);
+         assert!((layout.width - WIDEST_PX).abs() < f32::EPSILON, "{label}: {layout:?}");
+         assert!(layout.wrap.is_some(), "{label}: {layout:?}");
+      }
+   }
+
+   #[test]
+   fn every_pill_stays_inside_the_rail() {
+      for label in ["", "1", "999 online", "a very long label from a plugin"] {
+         for icon in [true, false] {
+            if parts(label, icon).is_some() {
+               assert!(laid(label, icon).width <= WIDEST_PX, "{label}");
+            }
+         }
+      }
+   }
 
    #[test]
    fn a_blank_label_never_becomes_text() {

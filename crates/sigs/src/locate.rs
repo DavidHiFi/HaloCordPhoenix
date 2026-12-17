@@ -125,6 +125,8 @@ pub mod voice_panel;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
+pub mod video_policy;
+#[cfg(desktop_locators)]
 pub mod titlebar;
 #[cfg(desktop_locators)]
 pub mod tokio;
@@ -566,6 +568,16 @@ pub const LOCATORS: &[Locator] = &[
       name:     "build expiry",
       families: DESKTOP,
       run:      |ix| build_expiry::state(ix).map(|found| format!("{found:x?}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "build expiry twin",
+      families: DESKTOP,
+      run:      |ix| {
+         build_expiry::twin(ix).map(|found| {
+            found.map_or_else(|| "none in this build".to_owned(), |found| format!("{found:x?}"))
+         })
+      },
    },
    Locator {
       name:     "media fetch",

@@ -269,6 +269,9 @@ names! {
       AccountActions = "account-actions",
       HeaderActions = "header-actions",
       ServerList = "server-list",
+      /// The title bar row over the window's content, at its right end, on Desktop. Hosts from
+      /// before it refuse it as `not-found-in-this-build`.
+      TitleBar = "title-bar",
       GifPicker = "gif-picker",
       SettingsPage = "settings-page",
    }

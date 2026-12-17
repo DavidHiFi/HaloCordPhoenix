@@ -556,7 +556,7 @@ pub mod buttons {
          s.length(s.at.padding[3], gpui_rems(LEAD_REMS));
       });
       for button in buttons.iter() {
-         if let Some(cell) = icon_button(button, 0.0) {
+         if let Some(cell) = icon_button(button, gpui_rems(ICON_REMS), gpui_rems(0.0)) {
             ours = push_cell(ours, cell, button, "sunbird-composer");
          }
       }
@@ -600,7 +600,7 @@ pub mod buttons {
          s.lengths(&s.at.gap, gpui_rems(ACCOUNT_GAP_REMS));
       });
       for button in buttons.iter() {
-         if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
+         if let Some(cell) = icon_button(button, gpui_rems(ICON_REMS), gpui_rems(ACCOUNT_PAD_REMS)) {
             ours = push_cell(ours, cell, button, "sunbird-account");
          }
       }
@@ -613,7 +613,7 @@ pub mod buttons {
    fn push_cell(mut row: RawDiv, cell: RawDiv, button: &Button, prefix: &str) -> RawDiv {
       match CLICKABLE.get() {
          Some(found) => {
-            push_any(&mut row, &mut tooltipped(cell, button, found, prefix));
+            push_any(&mut row, &mut tooltipped(cell, button, found, prefix, TOOLTIP_ABOVE));
             row
          },
          None => push_div(row, cell),
@@ -624,8 +624,9 @@ pub mod buttons {
    static CLICKABLE: OnceLock<clickable::Clickable> = OnceLock::new();
    /// Bytes a `Clickable` is built in.
    const CLICKABLE_CAP: usize = 0x400;
-   /// `TooltipPlacement::Above`.
+   /// `TooltipPlacement::Above` and `Below`.
    const TOOLTIP_ABOVE: u8 = 0;
+   const TOOLTIP_BELOW: u8 = 1;
 
    fn install_tooltips(ix: &crate::located::LazyIndex<'_>) {
       let found = crate::located::get("clickable::clickable", || clickable::clickable(ix))
@@ -669,12 +670,13 @@ pub mod buttons {
    }
 
    /// `cell` inside a Mana `Clickable` labeled `button.label`, which shows the
-   /// label as its tooltip above the button.
+   /// label as its tooltip on the `placement` side of the button.
    fn tooltipped(
       cell: RawDiv,
       button: &Button,
       found: &clickable::Clickable,
       prefix: &str,
+      placement: u8,
    ) -> RawAnyElement {
       type NewFn =
          unsafe extern "C" fn(*mut u8, *const u8, usize, *mut gpui::SharedString) -> *mut u8;
@@ -700,7 +702,7 @@ pub mod buttons {
          ptr::copy_nonoverlapping(at, div.as_mut_ptr(), found.inner_size);
          push_any(&mut div, &mut inner);
          ptr::copy_nonoverlapping(div.as_mut_ptr(), at, found.inner_size);
-         built.put(found.tooltip, TOOLTIP_ABOVE);
+         built.put(found.tooltip, placement);
          into_any(out.as_mut_ptr(), built.as_mut_ptr());
          out.assume_init()
       }
@@ -708,17 +710,45 @@ pub mod buttons {
    /// `button` drawn like the chat bar's own, with its label as a tooltip
    /// where Mana's `Clickable` was found.
    pub fn element(button: &Button) -> Option<RawAnyElement> {
-      let cell = icon_button(button, 0.0)?;
+      let cell = icon_button(button, gpui_rems(ICON_REMS), gpui_rems(0.0))?;
       match CLICKABLE.get() {
-         Some(found) => Some(tooltipped(cell, button, found, "sunbird-gif")),
+         Some(found) => Some(tooltipped(cell, button, found, "sunbird-gif", TOOLTIP_ABOVE)),
          None => gpui::div_any(cell),
       }
    }
 
+   /// `button` for the title bar row: its icon `icon_px` wide with `pad_px`
+   /// around it, and its tooltip below, as nothing shows above the row.
+   pub fn title_cell(button: &Button, icon_px: f32, pad_px: f32) -> Option<RawAnyElement> {
+      let cell = icon_button(button, gpui_px(icon_px), gpui_px(pad_px))?;
+      match CLICKABLE.get() {
+         Some(found) => Some(tooltipped(cell, button, found, "sunbird-title-bar", TOOLTIP_BELOW)),
+         None => gpui::div_any(cell),
+      }
+   }
+
+   /// Whether button tooltips were found in this build.
+   pub fn tooltips_ready() -> bool {
+      CLICKABLE.get().is_some()
+   }
+
+   /// `cell` in a tooltip labeled `label`, where Mana's `Clickable` was
+   /// found, for buttons other modules draw themselves.
+   pub fn wrap_tooltip(
+      cell: RawDiv,
+      id: u64,
+      label: &str,
+      prefix: &str,
+   ) -> Option<RawAnyElement> {
+      let found = CLICKABLE.get()?;
+      let button = Button { id, label: label.to_owned(), tint: None, background: None, icon: None };
+      Some(tooltipped(cell, &button, found, prefix, TOOLTIP_ABOVE))
+   }
+
    /// A button drawn like the chat bar's own: its icon in Discord's
    /// interactive icon color, or the plugin's tint while it has one, with
-   /// `pad_rems` around it.
-   fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
+   /// `pad` around it.
+   fn icon_button(button: &Button, icon_size: u64, pad: u64) -> Option<RawDiv> {
       let color = button.tint.map_or_else(
          || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
          gpui::argb_to_hsla,
@@ -726,17 +756,25 @@ pub mod buttons {
       let mut cell = h_row(0.0, false)?;
       style_div(&mut cell, |s| {
          s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
-         if pad_rems > 0.0 {
-            s.lengths(&s.at.padding, gpui_rems(pad_rems));
-         }
+         // The hover box is rounded like a sounding button's background.
+         s.lengths(&s.at.corner_radii, gpui_rems(0.5));
+         s.lengths(&s.at.padding, pad);
          if let Some(background) = button.background {
             s.solid_background(gpui::argb_to_hsla(background));
-            s.lengths(&s.at.corner_radii, gpui_rems(0.5));
          }
       });
+      #[cfg(all(windows, x86_desktop))]
+      {
+         let palette = crate::mana_theme::sunbird_palette();
+         crate::gpui::hover_background(
+            &mut cell,
+            &format!("sunbird-icon-button-{}", button.id),
+            crate::mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.10), None),
+         );
+      }
       if let Some(mut icon) = button
          .icon
-         .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))
+         .and_then(|path| svg_any(path, icon_size, color))
       {
          push_any(&mut cell, &mut icon);
       } else {

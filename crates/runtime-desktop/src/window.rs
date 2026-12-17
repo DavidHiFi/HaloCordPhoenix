@@ -82,6 +82,9 @@ pub struct WindowConfig {
    /// With the native titlebar, Discord's own title row (back and forward,
    /// the inbox, help and its window buttons) hides too.
    pub hide_title_row:  bool,
+   /// The row hidden that way shows plugins' title bar buttons. Off, they draw
+   /// in the channel header.
+   pub title_buttons:   bool,
    pub glass:           Glass,
    /// The colour the glass is tinted with.
    pub tint:            Color,
@@ -129,6 +132,7 @@ impl Default for WindowConfig {
       Self {
          native_titlebar: true,
          hide_title_row:  true,
+         title_buttons:   true,
          glass:           Glass::Frosted,
          tint:            MOCHA_CRUST,
          strength:        55,
@@ -176,6 +180,7 @@ impl WindowConfig {
          let _ = match key.trim() {
             "native_titlebar" => flag(raw).map(|v| config.native_titlebar = v),
             "hide_title_row" => flag(raw).map(|v| config.hide_title_row = v),
+            "title_buttons" => flag(raw).map(|v| config.title_buttons = v),
             "glass" => Glass::parse(raw).map(|v| config.glass = v),
             "tint" => parse_css_color(raw.trim()).map(|v| config.tint = v.with_alpha(u8::MAX)),
             "strength" => percent(raw, 100).map(|v| config.strength = v),
@@ -206,12 +211,14 @@ impl WindowConfig {
    #[must_use]
    pub fn render(&self) -> String {
       format!(
-         "native_titlebar={}\nhide_title_row={}\nglass={}\ntint={}\nstrength={}\nshade={}\nmenu_fill={}\n\
+         "native_titlebar={}\nhide_title_row={}\ntitle_buttons={}\nglass={}\ntint={}\nstrength={}\n\
+          shade={}\nmenu_fill={}\n\
           menu_opacity={}\nunfocused={}\n\
           battery_glass={}\ncorners={}\nicon={}\nicon_path={}\ntray_icon={}\nshortcuts={}\n\
           no_min_size={}\n",
          self.native_titlebar,
          self.hide_title_row,
+         self.title_buttons,
          self.glass.name(),
          hex(self.tint),
          self.strength,
@@ -339,6 +346,7 @@ fn apply(config: &WindowConfig) {
    windows::apply(config);
    #[cfg(not(windows))]
    let _ = config;
+   crate::title_bar::reroute();
 }
 
 /// Hooks Discord's titlebar strip and tray icon, from `prepare`.
@@ -373,6 +381,24 @@ pub fn status() -> String {
 pub fn start() {
    #[cfg(windows)]
    windows::start(&load());
+   crate::title_bar::reroute();
+}
+
+/// Whether Discord's title row is hooked, so plugin buttons can draw in it.
+pub fn title_row_hooked() -> bool {
+   #[cfg(windows)]
+   return windows::row_ready();
+   #[cfg(not(windows))]
+   false
+}
+
+/// Whether plugins' title bar buttons draw in the strip Discord's hidden title
+/// row leaves.
+pub fn title_bar_buttons() -> bool {
+   #[cfg(windows)]
+   return windows::title_buttons();
+   #[cfg(not(windows))]
+   false
 }
 
 #[cfg(test)]
@@ -398,6 +424,7 @@ mod tests {
       let config = WindowConfig {
          native_titlebar: false,
          hide_title_row:  false,
+         title_buttons:   false,
          glass:           Glass::Clear,
          tint:            phoenix_themes::Color::rgb(0x1e, 0x1e, 0x2e),
          strength:        38,
@@ -445,6 +472,7 @@ mod tests {
       let config = WindowConfig::default();
       assert!(config.native_titlebar);
       assert!(config.hide_title_row);
+      assert!(config.title_buttons);
       assert_eq!(config.glass, Glass::Frosted);
       assert_eq!(config.tint, phoenix_themes::Color::rgb(0x11, 0x11, 0x1b));
       assert_eq!(config.strength, 55);

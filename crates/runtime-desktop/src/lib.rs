@@ -55,6 +55,8 @@ mod gpui_theme;
 mod headers;
 mod health;
 mod here_guild;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod hidden_video;
 mod holds;
 mod icons;
 mod js;
@@ -123,6 +125,8 @@ mod streamer_mode;
 mod sticker;
 mod stream;
 mod super_reactions;
+#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has the strip to draw in"))]
+mod title_bar;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
@@ -294,6 +298,16 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
       title: page.title.clone(),
       sections,
    }
+}
+
+/// The channel header's icon for `button`. The toolbar draws only Mana icons,
+/// so anything else shows the plugin glyph.
+fn toolbar_glyph(button: &ButtonSpec) -> Option<u16> {
+   let name = match &button.icon {
+      Some(IconSpec::Mana(name)) => Some(name.as_str()),
+      Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
+   };
+   context_menu::map_icon(name).or_else(|| context_menu::map_icon(None))
 }
 
 /// The buttons in a dialog's `footer` tree, in order. A disabled one draws as
@@ -609,6 +623,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("role_click", || role_click::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("hidden_video", || {
+      hidden_video::install(&image, &ix, hidden_video::wanted(home));
+   });
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
    // Stereo hooks belong to the hc-stereo-loader native plugin, not startup.
@@ -830,26 +848,38 @@ fn route_direct_calls(image: &Image<'static>) {
 
 /// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
 /// past its 14-day window keeps connecting instead of dropping the gateway
-/// and blocking on "Build expired".
+/// and blocking on "Build expired". Then the same for its twin that answers
+/// through the return slot, where a build has one: 2.0.100825 reads that one
+/// for the "This build expires in N days" nag and the "Build expired" state.
 fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   let found = match located::BUILD_EXPIRY.get(ix) {
-      Ok(found) => found,
-      Err(err) => {
-         log::warn!("build expiry: {err}, leaving it");
-         return;
-      },
-   };
+   match located::BUILD_EXPIRY.get(ix) {
+      Ok(found) => rewrite_expiry(image, "build expiry", found),
+      Err(err) => log::warn!("build expiry: {err}, leaving it"),
+   }
+   match located::BUILD_EXPIRY_TWIN.get(ix) {
+      Ok(Some(found)) => rewrite_expiry(image, "build expiry twin", found),
+      Ok(None) => log::info!("build expiry twin: none in this build"),
+      Err(err) => log::warn!("build expiry twin: {err}, leaving it"),
+   }
+}
+
+/// Writes `found`'s own "not expiring" tail over its state site.
+fn rewrite_expiry(
+   image: &Image<'static>,
+   what: &str,
+   found: phoenix_sigs::locate::build_expiry::BuildExpiry,
+) {
    // The function's own "not expiring" tail, which reads nothing relative to
    // where it runs.
    let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
-      log::warn!("build expiry: the tail at {:#x} is not mapped, leaving it", found.tail);
+      log::warn!("{what}: the tail at {:#x} is not mapped, leaving it", found.tail);
       return;
    };
    // SAFETY: Discord's own code, written from `DllMain` or the constructor
    // before it runs.
    match unsafe { image.write_code(found.state, &never) } {
-      Ok(()) => log::info!("build expiry: off"),
-      Err(err) => log::error!("build expiry: {err}"),
+      Ok(()) => log::info!("{what}: off"),
+      Err(err) => log::error!("{what}: {err}"),
    }
 }
 
@@ -920,6 +950,7 @@ impl Platform for Desktop {
          MountSlot::AccountActions => buttons::account_hooked(),
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
+         MountSlot::TitleBar => title_bar::ready(),
          MountSlot::GifPicker => gif_picker::buttons_ready(),
       };
       if !drawn {
@@ -973,15 +1004,25 @@ impl Platform for Desktop {
                icon,
             });
          },
+         Some(MountSlot::TitleBar) => title_bar::set(
+            buttons::Button {
+               id,
+               label,
+               tint,
+               background,
+               // Every cell is an icon wide, which the strip's drag test
+               // counts on.
+               icon: button
+                  .icon
+                  .as_ref()
+                  .and_then(icons::path)
+                  .or_else(|| icons::path(&IconSpec::Mana("PuzzlePiecePlus".to_owned()))),
+            },
+            toolbar_glyph(button),
+            owner,
+         ),
          Some(MountSlot::HeaderActions) => {
-            let name = match &button.icon {
-               Some(IconSpec::Mana(name)) => Some(name.as_str()),
-               Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
-            };
-            // The toolbar draws only Mana icons, so anything else shows the
-            // plugin glyph.
-            let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
-            if let Some(icon) = icon {
+            if let Some(icon) = toolbar_glyph(button) {
                toolbar::set(id, icon, label, 0);
             }
          },
@@ -1015,6 +1056,7 @@ impl Platform for Desktop {
       match slot {
          Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
+         Some(MountSlot::TitleBar) => title_bar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
          None => folder_icons::remove(id),
