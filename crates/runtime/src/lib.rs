@@ -110,6 +110,7 @@ pub use platform::{
    PageSpec,
    PanelButtonSpec,
    PanelSpec,
+   AccountLayoutSpec,
    PickedGif,
    Picker,
    Piece,

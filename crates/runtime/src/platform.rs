@@ -116,6 +116,26 @@ pub struct PanelSpec {
    pub buttons:  Vec<PanelButtonSpec>,
 }
 
+/// How a layout plugin wants the account row's plugin buttons laid out.
+/// Every `None` keeps the loader's own value. Sizes are px at 100% zoom,
+/// colours ARGB.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountLayoutSpec {
+   pub above:            Option<bool>,
+   pub hidden:           Vec<String>,
+   pub order:            Vec<String>,
+   pub icon_size:        Option<f32>,
+   pub button_size:      Option<f32>,
+   pub gap:              Option<f32>,
+   pub radius:           Option<f32>,
+   pub fill:             Option<u32>,
+   pub active_fill:      Option<u32>,
+   pub colorful:         Vec<String>,
+   pub hover:            Option<u32>,
+   pub hide_chevrons:    Option<bool>,
+   pub panel_background: Option<u32>,
+}
+
 /// Why the platform could not do what a wasm plugin asked.
 #[derive(Clone, Copy, Debug)]
 pub enum UiRefusal {
@@ -1114,6 +1134,16 @@ pub trait Platform: Sync {
    fn update_button(&self, _id: u64, _button: &ButtonSpec) {}
 
    fn unmount(&self, _id: u64) {}
+
+   /// Lays the account row out as `layout` says, as layout `id`, until
+   /// [`Self::clear_account_layout`] takes `id` back. The latest layout wins.
+   fn set_account_layout(&self, _id: u64, _layout: &AccountLayoutSpec) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Brings the loader's own account row layout back if layout `id` is the
+   /// one showing.
+   fn clear_account_layout(&self, _id: u64) {}
 
    /// Draws the picture at `url`, an `http(s)` URL the plugin may load, in
    /// place of server folder `folder`'s icons as picture `id`, until

@@ -1022,6 +1022,7 @@ impl Platform for Desktop {
                tint,
                background,
                icon,
+               active: button.active && !danger,
             });
          },
          Some(MountSlot::TitleBar) => title_bar::set(
@@ -1038,6 +1039,7 @@ impl Platform for Desktop {
                   .as_ref()
                   .and_then(icons::path)
                   .or_else(|| icons::path(&IconSpec::Mana("PuzzlePiecePlus".to_owned()))),
+               active: button.active && !danger,
             },
             toolbar_glyph(button),
             owner,
@@ -1061,6 +1063,7 @@ impl Platform for Desktop {
                tint,
                background,
                icon: button.icon.as_ref().and_then(icons::path),
+               active: button.active && !danger,
             },
             button.menu.clone(),
          ),
@@ -1082,6 +1085,22 @@ impl Platform for Desktop {
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
          None => folder_icons::remove(id),
       }
+   }
+
+   fn set_account_layout(
+      &self,
+      id: u64,
+      layout: &phoenix_runtime::AccountLayoutSpec,
+   ) -> Result<(), UiRefusal> {
+      if !buttons::account_hooked() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      buttons::set_layout(id, layout.clone());
+      Ok(())
+   }
+
+   fn clear_account_layout(&self, id: u64) {
+      buttons::clear_layout(id);
    }
 
    fn set_folder_icon(&self, id: u64, folder: u64, url: &str) -> Result<(), UiRefusal> {

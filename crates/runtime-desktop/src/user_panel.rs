@@ -633,12 +633,17 @@ fn account_buttons() -> Option<RawDiv> {
       s.length(s.at.size[0], W_FULL);
       s.set(s.at.flex_wrap, FLEX_WRAP);
    });
+   let background = crate::composer::buttons::panel_background();
    let mut frame = h_row(0.0, false)?;
    style_div(&mut frame, |s| {
       s.length(s.at.size[0], W_FULL);
       s.float(s.at.flex_shrink, 0.0);
       s.set(s.at.align_items, ALIGN_CENTER);
       s.lengths(&s.at.padding, zoomed(PAD_PX));
+      if let Some(background) = background {
+         s.lengths(&s.at.corner_radii, zoomed(PAD_PX));
+         s.solid_background(crate::gpui::argb_to_hsla(background));
+      }
    });
    Some(push_div(frame, row))
 }
