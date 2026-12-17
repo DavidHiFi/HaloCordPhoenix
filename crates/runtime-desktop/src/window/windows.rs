@@ -134,6 +134,10 @@ const GCLP_HICONSM: i32 = -34;
 const GWLP_WNDPROC: i32 = -4;
 const SM_CXICON: i32 = 11;
 const SM_CXSMICON: i32 = 49;
+const GWL_STYLE: i32 = -16;
+const SM_CYCAPTION: i32 = 4;
+const SM_CYSIZEFRAME: i32 = 33;
+const SM_CXPADDEDBORDER: i32 = 92;
 const SM_CXMINTRACK: i32 = 34;
 const SM_CYMINTRACK: i32 = 35;
 const IMAGE_ICON: u32 = 1;
@@ -226,6 +230,15 @@ struct Margins {
 }
 
 #[repr(C)]
+#[derive(Debug, Default)]
+struct Rect {
+   left:   i32,
+   top:    i32,
+   right:  i32,
+   bottom: i32,
+}
+
+#[repr(C)]
 struct Point {
    x: i32,
    y: i32,
@@ -274,6 +287,8 @@ unsafe extern "system" {
    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
    fn GetAncestor(hwnd: isize, flags: u32) -> isize;
    fn GetForegroundWindow() -> isize;
+   fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+   fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
    fn IsWindow(hwnd: isize) -> i32;
    fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
    fn SetWindowPos(
@@ -838,6 +853,53 @@ fn note_touch(hwnd: isize, lparam: isize, screen: bool) {
    crate::channel_hold::touched(point.x as f32 / scale, point.y as f32 / scale);
 }
 
+/// Whether `y` is below a caption of `caption` pixels under a frame of `frame`
+/// pixels, in a window whose top edge is at `top`.
+const fn past_caption(y: i32, top: i32, frame: i32, caption: i32) -> bool {
+   y >= top + frame + caption
+}
+
+/// Whether the screen point in `lparam` is below Windows' caption, measured
+/// from the window's edge rather than from the client area Windows worked out.
+fn below_caption(hwnd: isize, lparam: isize) -> bool {
+   let mut rect = Rect::default();
+   // SAFETY: fills the struct passed; the metrics are plain calls.
+   unsafe {
+      if GetWindowRect(hwnd, &raw mut rect) == 0 {
+         return false;
+      }
+      let dpi = GetDpiForWindow(hwnd).max(96);
+      past_caption(
+         i32::from((lparam >> 16) as u16 as i16),
+         rect.top,
+         GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi),
+         GetSystemMetricsForDpi(SM_CYCAPTION, dpi),
+      )
+   }
+}
+
+/// Records once what the window looked like when Windows took its content for
+/// the caption, and has Windows lay the frame out again.
+fn caption_spread(hwnd: isize, lparam: isize) {
+   static SEEN: AtomicBool = AtomicBool::new(false);
+   if SEEN.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   let (mut rect, mut client) = (Rect::default(), Rect::default());
+   // SAFETY: each call fills the struct passed or reads the live window.
+   let (style, front) = unsafe {
+      GetWindowRect(hwnd, &raw mut rect);
+      GetClientRect(hwnd, &raw mut client);
+      (GetWindowLongPtrW(hwnd, GWL_STYLE), GetForegroundWindow() == hwnd)
+   };
+   log::warn!(
+      "window: Windows took the content for the title bar at {:#x}, kept it clickable; window \
+       {rect:?}, content {client:?}, style {style:#x}, in front {front}",
+      lparam as u32
+   );
+   frame(hwnd);
+}
+
 /// How far a wheel message turns, from its `wparam`'s high word.
 fn wheel_delta(wparam: usize) -> i32 {
    i32::from((wparam >> 16) as u16 as i16)
@@ -918,6 +980,11 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
       },
       WM_NCHITTEST if native => {
          let hit = default();
+         if hit == HTCAPTION && below_caption(hwnd, lparam) {
+            // Clicks on the content would drag the window instead.
+            caption_spread(hwnd, lparam);
+            return HTCLIENT;
+         }
          if hit != HTCLIENT {
             return hit;
          }
@@ -1555,7 +1622,17 @@ pub fn status() -> String {
 
 #[cfg(test)]
 mod tests {
-   use super::{Msg, PeekMessageW, WM_MOUSEWHEEL, WM_QUIT, merge_wheel, png_to_ico, wheel_delta, wide};
+   use super::{
+      Msg,
+      PeekMessageW,
+      WM_MOUSEWHEEL,
+      WM_QUIT,
+      merge_wheel,
+      past_caption,
+      png_to_ico,
+      wheel_delta,
+      wide,
+   };
 
    #[link(name = "user32")]
    unsafe extern "system" {
@@ -1578,6 +1655,15 @@ mod tests {
    }
 
    const HWND_MESSAGE: isize = -3;
+
+   #[test]
+   fn only_the_top_band_is_the_caption() {
+      // A window on a monitor above the main one, at 100%: 8 + 23 pixels.
+      assert!(!past_caption(-1060, -1060, 8, 23));
+      assert!(!past_caption(-1030, -1060, 8, 23));
+      assert!(past_caption(-1029, -1060, 8, 23));
+      assert!(past_caption(-60, -1060, 8, 23));
+   }
 
    fn turn(delta: i16) -> usize {
       usize::from(delta as u16) << 16
