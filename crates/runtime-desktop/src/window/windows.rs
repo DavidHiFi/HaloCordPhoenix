@@ -71,6 +71,7 @@ const CLASS: &str = "Zed::Window";
 const MAX_WINDOWS: usize = 16;
 
 const WM_ACTIVATE: u32 = 0x0006;
+const WM_QUIT: u32 = 0x0012;
 const WM_SIZE: u32 = 0x0005;
 const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_SETTINGCHANGE: u32 = 0x001A;
@@ -84,6 +85,8 @@ const WM_NCPAINT: u32 = 0x0085;
 const WM_NCACTIVATE: u32 = 0x0086;
 const WM_NCMOUSEMOVE: u32 = 0x00A0;
 const WM_NCXBUTTONDBLCLK: u32 = 0x00AD;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_POWERBROADCAST: u32 = 0x0218;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
 const WM_NCMOUSEHOVER: u32 = 0x02A0;
@@ -111,6 +114,13 @@ const HTCLOSE: isize = 20;
 const HTHELP: isize = 21;
 
 const SIZE_MAXIMIZED: usize = 2;
+
+/// Takes a message off the queue, looking at posted ones only, so the turns of
+/// a real wheel, which arrive as input, stay where they are.
+const PM_REMOVE_POSTED: u32 = 0x0001 | (0x0098 << 16);
+/// The most one merged wheel message turns: three notches, which is a frame's
+/// worth of the fastest auto-scroll at 60 frames a second.
+const WHEEL_LIMIT: i32 = 360;
 
 /// GPUI's `Display::None`.
 const DISPLAY_NONE: u8 = 3;
@@ -286,6 +296,7 @@ unsafe extern "system" {
    fn PeekMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
    fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
    fn DispatchMessageW(msg: *const Msg) -> isize;
+   fn PostQuitMessage(code: i32);
    fn SetWinEventHook(
       min: u32,
       max: u32,
@@ -808,6 +819,42 @@ fn release(hwnd: isize) {
    FRAMED.store(!windows().is_empty() && NATIVE.load(Ordering::Acquire), Ordering::Release);
 }
 
+/// How far a wheel message turns, from its `wparam`'s high word.
+fn wheel_delta(wparam: usize) -> i32 {
+   i32::from((wparam >> 16) as u16 as i16)
+}
+
+/// Folds the posted wheel messages waiting behind this one into it. Windows
+/// hands out posted messages before clicks and painting, so while Discord is
+/// busy an auto-scroll tool's turns pile up, hold the window still, then play
+/// out long after the scroll ended. What a stall piled up past the limit goes.
+fn merge_wheel(hwnd: isize, msg: u32, wparam: usize) -> usize {
+   let mut total = wheel_delta(wparam);
+   let mut merged = false;
+   // Bounded, so a tool that posts without end cannot hold the thread here.
+   for _ in 0..1024 {
+      // SAFETY: an all-zero `Msg` is a valid one.
+      let mut next: Msg = unsafe { std::mem::zeroed() };
+      // SAFETY: `next` is this thread's own buffer and `hwnd` its own window.
+      if unsafe { PeekMessageW(&raw mut next, hwnd, msg, msg, PM_REMOVE_POSTED) } == 0 {
+         break;
+      }
+      if next.message == WM_QUIT {
+         // The quit message ignores the range asked for, so it goes back.
+         // SAFETY: posts to this thread's own queue.
+         unsafe { PostQuitMessage(next.wparam as i32) };
+         break;
+      }
+      total += wheel_delta(next.wparam);
+      merged = true;
+   }
+   if !merged {
+      return wparam;
+   }
+   let delta = total.clamp(-WHEEL_LIMIT, WHEEL_LIMIT) as i16 as u16;
+   (wparam & 0xFFFF) | (usize::from(delta) << 16)
+}
+
 unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
    let Some(old) = previous_proc(hwnd) else {
       // SAFETY: the default procedure takes any window message.
@@ -819,6 +866,11 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
    let default = || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
    let native = NATIVE.load(Ordering::Acquire);
    match msg {
+      WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+         let wparam = merge_wheel(hwnd, msg, wparam);
+         // SAFETY: as `forward`, with the turns folded together.
+         unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) }
+      },
       WM_NCDESTROY => {
          // SAFETY: puts GPUI's procedure back before the window goes.
          unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old) };
@@ -1479,7 +1531,98 @@ pub fn status() -> String {
 
 #[cfg(test)]
 mod tests {
-   use super::png_to_ico;
+   use super::{Msg, PeekMessageW, WM_MOUSEWHEEL, WM_QUIT, merge_wheel, png_to_ico, wheel_delta, wide};
+
+   #[link(name = "user32")]
+   unsafe extern "system" {
+      fn CreateWindowExW(
+         ex_style: u32,
+         class: *const u16,
+         name: *const u16,
+         style: u32,
+         x: i32,
+         y: i32,
+         cx: i32,
+         cy: i32,
+         parent: isize,
+         menu: isize,
+         instance: isize,
+         param: isize,
+      ) -> isize;
+      fn DestroyWindow(hwnd: isize) -> i32;
+      fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+   }
+
+   const HWND_MESSAGE: isize = -3;
+
+   fn turn(delta: i16) -> usize {
+      usize::from(delta as u16) << 16
+   }
+
+   fn with_window(test: impl FnOnce(isize)) {
+      let class = wide("STATIC");
+      // SAFETY: a message-only window of a system class, gone again below.
+      let hwnd = unsafe {
+         CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0)
+      };
+      assert_ne!(hwnd, 0);
+      test(hwnd);
+      // SAFETY: the window made above, on the thread that made it.
+      unsafe { DestroyWindow(hwnd) };
+   }
+
+   fn post_turns(hwnd: isize, delta: i16, count: usize) {
+      for _ in 0..count {
+         // SAFETY: posts to this test's own window.
+         assert_ne!(unsafe { PostMessageW(hwnd, WM_MOUSEWHEEL, turn(delta), 0) }, 0);
+      }
+   }
+
+   fn next_message(hwnd: isize) -> Option<u32> {
+      // SAFETY: an all-zero `Msg` is valid, and the peek fills this one.
+      unsafe {
+         let mut msg: Msg = std::mem::zeroed();
+         (PeekMessageW(&raw mut msg, hwnd, 0, 0, 1) != 0).then_some(msg.message)
+      }
+   }
+
+   #[test]
+   fn a_lone_turn_passes_unchanged() {
+      with_window(|hwnd| {
+         let wparam = turn(1200) | 0x0008;
+         assert_eq!(merge_wheel(hwnd, WM_MOUSEWHEEL, wparam), wparam);
+      });
+   }
+
+   #[test]
+   fn waiting_turns_add_up_and_keep_the_keys() {
+      with_window(|hwnd| {
+         post_turns(hwnd, -40, 3);
+         let merged = merge_wheel(hwnd, WM_MOUSEWHEEL, turn(-40) | 0x0008);
+         assert_eq!(wheel_delta(merged), -160);
+         assert_eq!(merged & 0xFFFF, 0x0008);
+      });
+   }
+
+   #[test]
+   fn a_backlog_is_cut_to_the_limit() {
+      with_window(|hwnd| {
+         post_turns(hwnd, 120, 300);
+         assert_eq!(wheel_delta(merge_wheel(hwnd, WM_MOUSEWHEEL, turn(120))), 360);
+         assert_eq!(next_message(hwnd), None);
+      });
+   }
+
+   #[test]
+   fn merging_keeps_a_waiting_quit() {
+      with_window(|hwnd| {
+         // SAFETY: posts to this test thread's own queue.
+         unsafe { super::PostQuitMessage(0) };
+         let merged = merge_wheel(hwnd, WM_MOUSEWHEEL, turn(120));
+         assert_eq!(wheel_delta(merged), 120);
+         assert_eq!(next_message(0), Some(WM_QUIT));
+      });
+   }
 
    #[test]
    fn wraps_a_png_as_an_ico() {
