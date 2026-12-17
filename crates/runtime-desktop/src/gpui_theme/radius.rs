@@ -14,7 +14,7 @@ use crate::gpui_theme::geometry::{
    write4,
 };
 
-static SCENE: OnceLock<SceneDraw> = OnceLock::new();
+pub(super) static SCENE: OnceLock<SceneDraw> = OnceLock::new();
 /// Whether the renderer draw is hooked, so native libraries' draw callbacks
 /// run.
 pub static DRAW_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -63,7 +63,7 @@ const CLIP: Layout = Layout {
    size:  64,
    radii: &[(16, 0), (48, 32)],
 };
-const MAX_PRIMITIVES: usize = 65_536;
+pub(super) const MAX_PRIMITIVES: usize = 65_536;
 
 /// Restores every changed geometry field when `draw` returns (or unwinds),
 /// so re-presenting the same `Scene` never compounds `--radius-scale`.
@@ -89,7 +89,7 @@ impl Drop for GeometryGuard {
 /// # Safety
 ///
 /// `scene + at` must point to a live `Vec` (`cap`, `ptr`, `len`).
-const unsafe fn vec_at(scene: usize, at: usize) -> Option<(usize, usize, usize)> {
+pub(super) const unsafe fn vec_at(scene: usize, at: usize) -> Option<(usize, usize, usize)> {
    let Some(addr) = scene.checked_add(at) else {
       return None;
    };
@@ -277,6 +277,16 @@ mod abi {
       };
       // SAFETY: `a1` (`rdx`) is `&Scene`; `_guard` restores radii on exit.
       let _guard = unsafe { super::scale_once(a1) };
+      // The entry hook paints the meters where it runs, before the renderer
+      // compares this scene with the last.
+      #[cfg(x86_desktop)]
+      let _meters = if super::SCALED.get() == a1 {
+         crate::gpui_theme::meters::drew();
+         None
+      } else {
+         // SAFETY: as above.
+         unsafe { crate::gpui_theme::meters::paint(a1) }
+      };
       let _draw = super::NativeDraw::enter(a0);
       // SAFETY: forwarding Win64 register arguments to `orig`.
       unsafe { orig(a0, a1, a2, a3) }
@@ -289,10 +299,17 @@ mod abi {
       // SAFETY: `a1` (`rdx`) is `&Scene`; `_guard` restores radii on exit,
       // after `SCALED` is put back.
       let _guard = unsafe { super::scale_scene_radii(a1) };
+      // SAFETY: as above, and the markers come back before the radii do.
+      #[cfg(x86_desktop)]
+      let meters = unsafe { crate::gpui_theme::meters::paint(a1) };
+      #[cfg(x86_desktop)]
+      crate::gpui_theme::meters::begin();
       let outer = super::SCALED.replace(a1);
       // SAFETY: forwarding Win64 register arguments to `orig`.
       let ret = unsafe { orig(a0, a1, a2, a3) };
       super::SCALED.set(outer);
+      #[cfg(x86_desktop)]
+      crate::gpui_theme::meters::finish(a0, meters);
       ret
    }
 }

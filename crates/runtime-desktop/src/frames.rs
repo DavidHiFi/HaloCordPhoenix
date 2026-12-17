@@ -10,6 +10,13 @@ pub use imp::{
    present_again,
    set_animating,
 };
+#[cfg(all(windows, x86_desktop))]
+pub use imp::{
+   hold_damage_off,
+   hook_for_meters,
+   meters_shown,
+   present_meters,
+};
 
 #[cfg(not(all(x86_desktop, any(windows, target_os = "linux"))))]
 pub const fn install(_ix: &crate::located::LazyIndex<'_>) {}
@@ -112,7 +119,7 @@ mod imp {
    pub fn set_animating(on: bool) -> bool {
       if !on {
          ANIMATING.store(false, Ordering::Release);
-         sync_damage_tracking(false);
+         sync_damage_tracking(full_frames());
          return true;
       }
       if FOUND.get().is_none() || !hook_present() {
@@ -122,6 +129,134 @@ mod imp {
       sync_damage_tracking(true);
       start_pump();
       true
+   }
+
+   /// Whether something besides animation needs every frame drawn whole.
+   fn full_frames() -> bool {
+      #[cfg(windows)]
+      let full = METERS_FULL.load(Ordering::Acquire);
+      #[cfg(not(windows))]
+      let full = false;
+      full
+   }
+
+   /// How long a window showing voice meters may go without a present before
+   /// it's asked for a frame, in milliseconds.
+   #[cfg(windows)]
+   const METERS_STALLED_MS: u64 = 250;
+   /// How long before such a window counts as closed, hidden or minimized. One
+   /// that comes back presents, which counts it in again.
+   #[cfg(windows)]
+   const METERS_GONE_MS: u64 = 10_000;
+   /// The least time between two asks.
+   #[cfg(windows)]
+   const METERS_ASK_MS: u64 = 500;
+
+   /// A window that showed voice meters.
+   #[cfg(windows)]
+   struct MeterWindow {
+      /// Where its `needs_present` sits.
+      flag:      usize,
+      /// Whether its last scene had meters.
+      shown:     bool,
+      presented: u64,
+   }
+
+   #[cfg(windows)]
+   static METER_WINDOWS: Mutex<Vec<MeterWindow>> = Mutex::new(Vec::new());
+   /// Whether voice meters need Discord's damage tracking off.
+   #[cfg(windows)]
+   static METERS_FULL: AtomicBool = AtomicBool::new(false);
+
+   /// Hooks what moving voice meters takes. False when it can't be.
+   #[cfg(windows)]
+   pub fn hook_for_meters() -> bool {
+      hook_present()
+   }
+
+   /// Keeps Discord's damage tracking off for voice meters, or lets it back on.
+   #[cfg(windows)]
+   pub fn hold_damage_off(on: bool) {
+      if METERS_FULL.swap(on, Ordering::AcqRel) != on {
+         sync_damage_tracking(on || ANIMATING.load(Ordering::Acquire));
+      }
+   }
+
+   /// Whether any window's last scene had voice meters.
+   #[cfg(windows)]
+   pub fn meters_shown() -> bool {
+      METER_WINDOWS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter()
+         .any(|window| window.shown)
+   }
+
+   /// Notes whether the scene `window` just presented had voice meters.
+   #[cfg(windows)]
+   fn note_meters(window: usize) {
+      let shown = crate::voice_meters::take_drawn();
+      if !crate::voice_meters::armed() {
+         return;
+      }
+      let Some(flag) = FOUND
+         .get()
+         .and_then(|found| needs_present(window, found.needs_present))
+      else {
+         return;
+      };
+      let mut windows = METER_WINDOWS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner);
+      if let Some(known) = windows.iter_mut().find(|known| known.flag == flag) {
+         known.shown = shown;
+         known.presented = now_ms();
+      } else if shown {
+         // SAFETY: the strong count of the `Rc` that `needs_present` just
+         // read, on the thread it belongs to. It is never let go, so the flag
+         // stays readable after the window closes: a few bytes per window.
+         unsafe {
+            let strong = std::ptr::with_exposed_provenance_mut::<usize>(flag - RC_VALUE);
+            strong.write(strong.read() + 1);
+         }
+         windows.push(MeterWindow {
+            flag,
+            shown,
+            presented: now_ms(),
+         });
+      }
+   }
+
+   /// Has every window showing voice meters present its last scene again, from
+   /// any thread.
+   #[cfg(windows)]
+   pub fn present_meters() {
+      static ASKED: AtomicU64 = AtomicU64::new(0);
+      let now = now_ms();
+      let mut stalled = false;
+      for window in METER_WINDOWS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter_mut()
+         .filter(|window| window.shown)
+      {
+         let still = now.saturating_sub(window.presented);
+         if still > METERS_GONE_MS {
+            window.shown = false;
+            continue;
+         }
+         // SAFETY: a `bool` in an `Rc` that `note_meters` keeps alive. GPUI
+         // reads and writes it as a plain byte on its thread, so at worst a
+         // present is early or one tick late.
+         let flag =
+            unsafe { AtomicU8::from_ptr(std::ptr::with_exposed_provenance_mut(window.flag)) };
+         flag.store(1, Ordering::Release);
+         stalled |= still >= METERS_STALLED_MS;
+      }
+      if stalled && now.saturating_sub(ASKED.load(Ordering::Relaxed)) >= METERS_ASK_MS {
+         ASKED.store(now, Ordering::Relaxed);
+         Os::request_frames();
+      }
    }
 
    pub fn present_again(pace_with_display: bool) {
@@ -217,6 +352,8 @@ mod imp {
       // SAFETY: forwarding `&self`.
       unsafe { orig(window) };
       let wanted = PRESENT_AGAIN.replace(outer);
+      #[cfg(windows)]
+      note_meters(window);
       if wanted == 0 || !ANIMATING.load(Ordering::Acquire) {
          return;
       }
