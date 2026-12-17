@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod announced_stream;
 mod avatar_viewer;
 mod backdrop;
 mod badges;

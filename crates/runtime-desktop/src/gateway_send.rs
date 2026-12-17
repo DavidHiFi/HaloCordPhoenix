@@ -130,6 +130,11 @@ unsafe extern "C" fn start_send_detour(
          if !text.trim_start().starts_with('{') {
             return;
          }
+         if let Some(frame) = crate::announced_stream::take(text) {
+            // SAFETY: msg.payload is an owned host String.
+            unsafe { replace_host_string(&mut msg.payload, frame.as_bytes(), installed) };
+            return;
+         }
          match observe_send(text) {
             SendAction::Pass => {},
             SendAction::Drop => {
