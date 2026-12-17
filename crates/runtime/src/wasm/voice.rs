@@ -466,6 +466,8 @@ struct Sampler {
    connected:     bool,
    /// Whether the account's own microphone reaches nobody.
    muted:         bool,
+   /// Whether the account deafened itself.
+   deafened:      bool,
    me:            Option<u64>,
    stats:         Option<(Instant, Vec<Heard>)>,
 }
@@ -488,6 +490,7 @@ impl Sampler {
       self.muted = state
          .as_ref()
          .is_some_and(|state| state.muted || state.self_mute || state.self_deaf);
+      self.deafened = state.as_ref().is_some_and(|state| state.self_deaf);
       let Some(channel) = state.and_then(|state| state.channel) else {
          self.stats = None;
          return std::mem::take(&mut self.connected).then(Vec::new);
@@ -587,9 +590,18 @@ fn add_watch(watch: Watch) -> u64 {
 }
 
 /// What the host's own meters do with each reading: everyone's levels, empty
-/// while the account is in no call, and whether its microphone is muted. Gives
-/// how long until the next, or `None` to stop.
-pub type HostSink = fn(&[Level], bool) -> Option<Duration>;
+/// while the account is in no call, and how it hears and is heard. Gives how
+/// long until the next, or `None` to stop.
+pub type HostSink = fn(&[Level], Own) -> Option<Duration>;
+
+/// The account's own switches in the call it is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Own {
+   /// Whether its microphone reaches nobody.
+   pub muted:    bool,
+   /// Whether it deafened itself.
+   pub deafened: bool,
+}
 
 /// The host's own watch, which takes voices and streams alike.
 struct HostWatch {
@@ -615,8 +627,8 @@ pub fn watch_host(sink: HostSink) {
 
 /// Reads `levels` into the host watch `id`, and times its next reading or
 /// drops it, unless another took its place meanwhile.
-fn deliver_host(id: u64, sink: HostSink, now: Instant, levels: &[Level], muted: bool) {
-   let next = sink(levels, muted);
+fn deliver_host(id: u64, sink: HostSink, now: Instant, levels: &[Level], own: Own) {
+   let next = sink(levels, own);
    let mut host = lock(&HOST);
    if let Some(watch) = host.as_mut().filter(|watch| watch.id == id) {
       match next {
@@ -713,7 +725,11 @@ fn sample() {
          // `None` while in a call is a tick that read nothing, which the
          // condition above rules out here.
          let levels = levels.as_deref().unwrap_or_default();
-         deliver_host(id, sink, now, levels, sampler.muted);
+         let own = Own {
+            muted:    sampler.muted,
+            deafened: sampler.deafened,
+         };
+         deliver_host(id, sink, now, levels, own);
       }
       let wait = match &levels {
          Some(levels) => {
