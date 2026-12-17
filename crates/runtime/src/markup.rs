@@ -541,6 +541,10 @@ fn closing(text: &str, at: usize, to: usize, mark: &str) -> Option<usize> {
    None
 }
 
+/// What a masked link may point at: a page, or the music apps `ui.open-url` opens.
+const MASKED: [&str; 7] =
+   ["https://", "http://", "spotify:", "music:", "itms:", "tidal:", "deezer:"];
+
 /// `[label](https://...)`: its label, URL and length.
 fn masked_link(text: &str) -> Option<(&str, &str, usize)> {
    let close = text.find("](")?;
@@ -551,7 +555,7 @@ fn masked_link(text: &str) -> Option<(&str, &str, usize)> {
    let url = &text[close + 2..];
    let end = url.find(')')?;
    let target = url[..end].trim_matches(|c| c == '<' || c == '>');
-   if !(target.starts_with("https://") || target.starts_with("http://"))
+   if !MASKED.iter().any(|scheme| target.starts_with(scheme))
       || target.contains(char::is_whitespace)
    {
       return None;
@@ -1604,6 +1608,7 @@ mod tests {
          "https://a.example",
          "https://b.example"
       )]);
+      assert_eq!(spans("[Spotify](spotify:track:1)"), vec![link("Spotify", "spotify:track:1")]);
       assert_eq!(spans("xhttps://a.b"), vec![text("xhttps://a.b", Style::default())]);
    }
 
