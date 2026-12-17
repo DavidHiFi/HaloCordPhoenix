@@ -179,13 +179,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>, home:
       log::warn!("voice panel: Div::id is not hooked, the voice panel keeps its look");
       return;
    }
-   if !gpui::supports_hover_style() {
-      log::warn!("voice panel: hover styles are not supported, the voice panel keeps its look");
-      return;
-   }
-   let found = match crate::located::get("voice_panel::voice_panel", || {
-      phoenix_sigs::locate::voice_panel::voice_panel(ix)
-   }) {
+   let found = match crate::located::VOICE_PANEL.get(ix) {
       Ok(found) => found,
       Err(err) => {
          log::warn!("voice panel: {err}, the voice panel keeps its look");
@@ -207,6 +201,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>, home:
       return;
    };
    let _ = ELEMENT_ID.set(element_id);
+   if !gpui::supports_hover_style() {
+      log::warn!("voice panel: hover styles are not supported, the voice panel keeps its look");
+      return;
+   }
    // SAFETY: as above, and `render_detour` passes the render's four arguments
    // through and returns what it returns.
    if let Some(orig) = unsafe {
@@ -308,16 +306,43 @@ unsafe extern "C" fn element_id_detour(
       .get()
       .expect("the detour only runs once ELEMENT_ID is set");
    let inside = INSIDE.with_borrow(Option::is_some);
+   let account = crate::composer::buttons::chevrons_hidden() && crate::user_panel::inside();
    // SAFETY: the caller's `ElementId`, read before `Div::id` takes it.
-   let name = (inside && !id.is_null()).then(|| unsafe { element_name(id) }).flatten();
+   let name = ((inside || account) && !id.is_null()).then(|| unsafe { element_name(id) }).flatten();
    // SAFETY: forwards `Div::id`'s own arguments.
    let out = unsafe { orig(out, div, id) };
    if let Some(name) = name
       && !out.is_null()
    {
+      if account && name.ends_with(CHEVRON) {
+         // SAFETY: `out` holds the div `Div::id` just returned.
+         hide(unsafe { &mut *out });
+      }
       note(name.as_bytes(), out);
    }
    out
+}
+
+/// The end of the name Discord gives the device menu arrow beside Mute and
+/// Deafen.
+const CHEVRON: &str = "-chevron";
+
+/// Takes `div` out of its row. The button around it may set its own display
+/// when it draws, so it also leaves the layout and draws clear.
+fn hide(div: &mut RawDiv) {
+   const DISPLAY_NONE: u8 = 3;
+   const POSITION_ABSOLUTE: u8 = 1;
+   const OVERFLOW_HIDDEN: u8 = 2;
+   static TOLD: std::sync::Once = std::sync::Once::new();
+   gpui::style_div(div, |s| {
+      s.set(s.at.display, DISPLAY_NONE);
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      s.lengths(&s.at.max_size, gpui_px(0.0));
+      s.float(s.at.opacity, 0.0);
+   });
+   TOLD.call_once(|| log::info!("user panel: device menu arrows hidden"));
 }
 
 /// The name of an `ElementId::Name`.

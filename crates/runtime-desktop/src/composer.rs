@@ -458,12 +458,6 @@ pub mod buttons {
       crate::voice_panel::note(id, out);
       let in_bar = IN_BAR.get();
       let in_panel = crate::user_panel::inside();
-      if CHEVRONS_HIDDEN.load(Ordering::Acquire)
-         && (id == b"account-input-menu" || id == b"account-output-menu")
-      {
-         // SAFETY: `out` holds the div `Div::id` just returned.
-         style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
-      }
       #[cfg(any(x86_desktop, arm64_desktop))]
       let in_box = in_bar || super::input::in_field();
       #[cfg(any(x86_desktop, arm64_desktop))]
@@ -482,6 +476,13 @@ pub mod buttons {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
       }
       out
+   }
+
+   /// Whether the arrows beside Mute and Deafen stay hidden. `voice_panel`
+   /// hooks the `Div::id` that names them.
+   #[cfg(x86_desktop)]
+   pub fn chevrons_hidden() -> bool {
+      CHEVRONS_HIDDEN.load(Ordering::Acquire)
    }
 
    /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws

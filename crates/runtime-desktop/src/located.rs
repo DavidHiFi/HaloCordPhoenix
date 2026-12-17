@@ -375,6 +375,13 @@ pub static PENDING_COUNTS: Locator<PendingCounts> =
    Locator::new("counts::pending_counts", |ix| counts::pending_counts(ix));
 pub static SELECTABLE: Locator<Selectable> =
    Locator::new("selectable::selectable", |ix| selectable::selectable(ix));
+/// Reads the body of `Div::id`, which the composer buttons hook, so it runs
+/// in [`prefetch`].
+#[cfg(x86_desktop)]
+pub static VOICE_PANEL: Locator<phoenix_sigs::locate::voice_panel::VoicePanel> =
+   Locator::new("voice_panel::panel", |ix| {
+      phoenix_sigs::locate::voice_panel::voice_panel(ix)
+   });
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
@@ -468,6 +475,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
+      #[cfg(x86_desktop)]
+      &VOICE_PANEL,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
    ];
