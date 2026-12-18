@@ -141,6 +141,7 @@ const SM_CXICON: i32 = 11;
 const SM_CXSMICON: i32 = 49;
 const GWL_STYLE: i32 = -16;
 const SM_CYCAPTION: i32 = 4;
+const SM_CXSIZEFRAME: i32 = 32;
 const SM_CYSIZEFRAME: i32 = 33;
 const SM_CXPADDEDBORDER: i32 = 92;
 const SM_CXMINTRACK: i32 = 34;
@@ -927,6 +928,32 @@ const fn past_caption(y: i32, top: i32, frame: i32, caption: i32) -> bool {
    y >= top + frame + caption
 }
 
+/// Use the outer window as the reference, independent of both the cached
+/// control under the mouse and the origin of the custom client area.
+fn in_body(rect: &Rect, lparam: isize, edge_x: i32, edge_y: i32, header: i32) -> bool {
+   let x = i32::from(lparam as u16 as i16);
+   let y = i32::from((lparam >> 16) as u16 as i16);
+   x >= rect.left + edge_x && x < rect.right - edge_x
+      && y >= rect.top + edge_y + header && y < rect.bottom - edge_y
+}
+
+fn body_point(hwnd: isize, lparam: isize) -> bool {
+   let mut rect = Rect::default();
+   // SAFETY: the live HWND and an owned output buffer. The metrics are reads.
+   unsafe {
+      if GetWindowRect(hwnd, &raw mut rect) == 0 {
+         return false;
+      }
+      let dpi = GetDpiForWindow(hwnd).max(96);
+      let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      let edge_x = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad;
+      let edge_y = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad;
+      let caption = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+      let strip = (crate::title_bar::STRIP_PX as i32 * dpi as i32 + 95) / 96;
+      in_body(&rect, lparam, edge_x, edge_y, caption + strip)
+   }
+}
+
 /// Whether the screen point in `lparam` is below Windows' caption, measured
 /// from the window's edge rather than from the client area Windows worked out.
 fn below_caption(hwnd: isize, lparam: isize) -> bool {
@@ -1046,6 +1073,9 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          post(POST_REFRESH);
          default()
       },
+      // Resolve the body before either frame procedure can consume a
+      // synchronous hit test. Edges, caption and plugin strip stay separate.
+      WM_NCHITTEST if body_point(hwnd, lparam) => HTCLIENT,
       WM_NCHITTEST if native => {
          let hit = default();
          if hit == HTCAPTION && below_caption(hwnd, lparam) {
@@ -1801,6 +1831,26 @@ mod tests {
       assert_eq!(hit(true, true), super::HTCAPTION);
       assert_eq!(hit(false, false), super::HTCAPTION);
       assert_eq!(super::strip_hit(0, 1.0, false, || false, || super::HTCLOSE), super::HTCLIENT);
+   }
+
+   #[test]
+   fn content_on_an_upper_monitor_never_goes_to_a_frame_handler() {
+      let rect = super::Rect { left: 334, top: -1060, right: 2228, bottom: -13 };
+      let body = |x: i32, y: i32| {
+         let packed = (isize::from(y as i16) << 16) | x as u16 as isize;
+         super::in_body(&rect, packed, 8, 8, 23 + 32)
+      };
+      for row in 0..19 {
+         for col in 0..19 {
+            assert!(body(361 + col * 100, -995 + row * 51));
+         }
+      }
+      assert!(!body(1281, -1045)); // real title bar
+      assert!(!body(1281, -1012)); // plugin row
+      assert!(!body(340, -537)); // left resize border
+      assert!(!body(2220, -537)); // right resize border
+      assert!(!body(1281, -21)); // bottom resize border
+      assert!(body(342, -997));
    }
 
    fn turn(delta: i16) -> usize {
