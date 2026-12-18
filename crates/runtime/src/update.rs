@@ -285,6 +285,10 @@ pub enum LoaderUpdates {
    /// would repeat after each restart, so it is never offered, and site
    /// plugins update unless they declare a newer `min-sunbird`.
    Development(Option<PathBuf>),
+   /// `HaloCordPhoenix-Setup.exe`: the installed loader is HaloCord Phoenix's
+   /// own build, which upstream Sunbird's site must not replace. Like
+   /// [`Self::Development`], the site's loader is never offered.
+   Setup,
 }
 
 impl LoaderUpdates {
@@ -293,16 +297,22 @@ impl LoaderUpdates {
       matches!(self, Self::InApp)
    }
 
+   /// Whether the site's loader is never offered: a development build, or
+   /// one `HaloCordPhoenix-Setup.exe` installed.
    #[must_use]
    pub const fn development(&self) -> bool {
-      matches!(self, Self::Development(_))
+      matches!(self, Self::Development(_) | Self::Setup)
    }
 
    /// The line the update page shows for a development build.
    #[must_use]
    pub fn development_note(&self) -> Option<String> {
-      let Self::Development(path) = self else {
-         return None;
+      let path = match self {
+         Self::Development(path) => path,
+         Self::Setup => {
+            return Some("Loader updates come from HaloCordPhoenix-Setup.exe".to_owned());
+         },
+         Self::InApp | Self::ByHand => return None,
       };
       Some(path.as_ref().map_or_else(
          || "Development build: loader updates are off".to_owned(),
@@ -368,7 +378,7 @@ impl Site {
 
    pub(crate) fn selected(&self, name: &str) -> Result<crate::Code, String> {
       if outdated(&self.loader) {
-         return Err(format!("update Sunbird to {} first", self.loader));
+         return Err(format!("update HaloCord Phoenix to {} first", self.loader));
       }
       if let Some(&crc) = self.wasm_plugins.get(name) {
          download_component(name, Some(crc)).map(crate::Code::Wasm)
@@ -722,7 +732,7 @@ fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
          let newer = min.as_deref().is_some_and(outdated);
          if newer {
             log::info!(
-               "{name}'s update needs Sunbird {min:?}, held back on this development build"
+               "{name}'s update needs HaloCord Phoenix {min:?}, held back on this development build"
             );
          }
          newer
@@ -874,8 +884,8 @@ pub fn check_now() {
             let (line, toast) = loader_updates().development_note().map_or_else(
                || {
                   (
-                     format!("Sunbird {VERSION} is up to date."),
-                     "Sunbird is up to date",
+                     format!("HaloCord Phoenix {VERSION} is up to date."),
+                     "HaloCord Phoenix is up to date",
                   )
                },
                |note| {
@@ -917,7 +927,7 @@ pub fn apply() {
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("Sunbird is up to date");
+         crate::toast("HaloCord Phoenix is up to date");
          return;
       };
       // The site's plugins are built against its loader and can call API this
@@ -930,7 +940,7 @@ pub fn apply() {
             return;
          }
          let msg = format!(
-            "Sunbird {version} is available, {}.",
+            "HaloCord Phoenix {version} is available, {}.",
             platform.loader_update_hint()
          );
          slot.finish(Some(msg.clone()));
@@ -1077,7 +1087,7 @@ fn install_update(
       && let Some(min) = crate::Header::from(source.as_str()).min_sunbird
       && outdated(&min)
    {
-      return Err(format!("needs Sunbird {min}, update Sunbird first"));
+      return Err(format!("needs HaloCord Phoenix {min}, update HaloCord Phoenix first"));
    }
    let adds = vet(name, &fetched)?;
    if !adds.is_empty() && !allow(&adds) {
@@ -1628,12 +1638,22 @@ mod tests {
       ));
       assert!(offered(OLDER, pre, Channel::Stable, &LoaderUpdates::InApp));
       assert!(!offered(OLDER, pre, Channel::Stable, &dev));
+      // HaloCord Phoenix's own build is never swapped for upstream's.
+      for channel in Channel::ALL {
+         for site in [NEWER, OLDER, RUNNING] {
+            assert!(!offered(site, RUNNING, channel, &LoaderUpdates::Setup));
+         }
+      }
    }
 
    #[test]
    fn notes_development_builds() {
       assert_eq!(LoaderUpdates::InApp.development_note(), None);
       assert_eq!(LoaderUpdates::ByHand.development_note(), None);
+      assert_eq!(
+         LoaderUpdates::Setup.development_note().as_deref(),
+         Some("Loader updates come from HaloCordPhoenix-Setup.exe")
+      );
       assert_eq!(
          LoaderUpdates::Development(None)
             .development_note()

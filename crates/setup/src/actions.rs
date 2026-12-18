@@ -1,0 +1,132 @@
+//! Install, update and uninstall, shared by the window and `--quiet`.
+
+use std::{
+   env,
+   path::PathBuf,
+   sync::Mutex,
+};
+
+use crate::{
+   files::{
+      self,
+      Payload,
+   },
+   system,
+};
+
+static LAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/HaloCordPhoenix.exe"));
+static LOADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/phoenix.dll"));
+static VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/version.txt"));
+
+/// Setup's own copy and its folder, deleted once this process exits.
+static DELETE_ON_EXIT: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+
+/// Runs last: cleans up what this process couldn't delete while it ran.
+pub fn finish(cleanup_self: bool) {
+   if let Some((me, dir)) = DELETE_ON_EXIT.lock().ok().and_then(|mut later| later.take()) {
+      system::delete_after_exit(&me, Some(&dir));
+   } else if cleanup_self {
+      system::delete_self_later();
+   }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Task {
+   Install,
+   Uninstall,
+}
+
+const fn payload() -> Payload<'static> {
+   Payload { launcher: LAUNCHER, loader: LOADER, version: VERSION }
+}
+
+/// The HaloCord Phoenix build inside this Setup.
+pub fn version() -> &'static str {
+   if VERSION.is_empty() { concat!("v", env!("CARGO_PKG_VERSION")) } else { VERSION }
+}
+
+/// `%LOCALAPPDATA%\HaloCordPhoenix`.
+pub fn folder() -> PathBuf {
+   system::local().map_or_else(|_| PathBuf::from(halocord_paths::HOME), |local| halocord_paths::home(&local))
+}
+
+/// The installed version, or `None` when nothing is installed.
+pub fn installed() -> Option<String> {
+   files::installed(&folder())
+}
+
+pub fn run(task: Task) -> Result<String, String> {
+   match task {
+      Task::Install => install(),
+      Task::Uninstall => uninstall(),
+   }
+}
+
+pub fn open() -> std::io::Result<()> {
+   system::open(&folder())
+}
+
+fn install() -> Result<String, String> {
+   let local = system::local().map_err(|err| err.to_string())?;
+   let dir = halocord_paths::home(&local);
+   let me = env::current_exe().map_err(|err| format!("Setup couldn't find itself: {err}"))?;
+   files::install(&dir, &payload(), &me).map_err(|err| {
+      format!("Couldn't put the files in {}: {err}\n\nClose Discord and try again.", dir.display())
+   })?;
+   // The launcher moves Sunbird's folder across, then makes the Start menu
+   // and Desktop shortcuts. It exits 2 when the shortcuts fail.
+   let shortcuts = match system::run_launcher(&dir, &["--shortcuts"]) {
+      Ok(0) => None,
+      Ok(code) => Some(format!("the launcher exited with code {code}")),
+      Err(err) => Some(err.to_string()),
+   };
+   let entry = system::entry(&dir, VERSION, files::size_kib(&dir));
+   let apps = system::write_entry(system::UNINSTALL_KEY, &entry).err();
+   let mut message = format!(
+      "Installed {} in {}.\n\nStart Discord from the HaloCord Phoenix shortcut in the Start menu.",
+      version(),
+      dir.display()
+   );
+   if let Some(err) = shortcuts {
+      message = format!("The files are in place, but the shortcuts weren't made ({err}). Try again.");
+      return Err(message);
+   }
+   if let Some(err) = apps {
+      message.push_str(&format!("\n\nIt isn't listed in Settings > Apps ({err}). Uninstall it from this Setup."));
+   }
+   Ok(message)
+}
+
+fn uninstall() -> Result<String, String> {
+   let local = system::local().map_err(|err| err.to_string())?;
+   let dir = halocord_paths::home(&local);
+   if dir.join(halocord_paths::LAUNCHER).is_file() {
+      // Removes the shortcuts, the start-at-login value and the discord://
+      // link the launcher made. It can't delete itself, so Setup finishes.
+      let _ = system::run_launcher(&dir, &["--uninstall", "--quiet"]);
+   }
+   let mut left = files::remove(&dir);
+   // The installed Setup, run from the Apps list without --uninstall, can't
+   // delete itself while it runs: it goes a moment after this window closes.
+   if let Ok(me) = env::current_exe()
+      && files::inside(&me, &dir)
+   {
+      left.retain(|path| !files::same_file(path, &me));
+      if let Ok(mut later) = DELETE_ON_EXIT.lock() {
+         *later = Some((me, dir.clone()));
+      }
+   }
+   if !left.is_empty() {
+      let names: Vec<String> =
+         left.iter().take(3).map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+      return Err(format!(
+         "Discord is still using {}. Close Discord, then uninstall again.",
+         names.join(", ")
+      ));
+   }
+   system::delete_entry(system::UNINSTALL_KEY)
+      .map_err(|err| format!("The files are gone, but the Settings > Apps entry stayed ({err})."))?;
+   Ok("HaloCord Phoenix is removed. Discord Phoenix, your login, and your plugins and their settings are \
+       untouched."
+      .into())
+}

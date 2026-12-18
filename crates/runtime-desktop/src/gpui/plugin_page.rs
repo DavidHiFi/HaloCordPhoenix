@@ -118,7 +118,7 @@ fn list() -> PageModalSpec {
    }
    sections.extend(switches);
    PageModalSpec {
-      title: "Sunbird plugins".to_owned(),
+      title: "HaloCord Phoenix plugins".to_owned(),
       sections,
    }
 }

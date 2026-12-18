@@ -534,7 +534,7 @@ impl Engine {
          .and_then(|source| {
             if let Some(min) = loaded.header.min_sunbird.as_deref().filter(|min| outdated(min)) {
                return Err(Error::Js(format!(
-                  "needs Sunbird {min}, update Sunbird first"
+                  "needs HaloCord Phoenix {min}, update HaloCord Phoenix first"
                )));
             }
             source

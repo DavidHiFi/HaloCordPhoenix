@@ -1,0 +1,9 @@
+[package]
+name              = "halocord-paths"
+description       = "Where HaloCord Phoenix keeps its files, and the one-time move from Sunbird's folders"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true

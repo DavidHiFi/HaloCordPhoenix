@@ -85,7 +85,7 @@ fn self_update(
       return Err(format!("Signed with another key, {REPATCH}"));
    }
    slot.step("Downloading loader...");
-   let _ = crate::picker::toast("Downloading Sunbird update...");
+   let _ = crate::picker::toast("Downloading HaloCord Phoenix update...");
 
    let loader = loader()?;
    let base = crate::host::base_apk().map_err(|err| format!("Self-update failed: {err}"))?;

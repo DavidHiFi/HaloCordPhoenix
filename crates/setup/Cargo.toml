@@ -1,0 +1,16 @@
+[package]
+name = "halocord-setup"
+description = "HaloCordPhoenix-Setup.exe: installs, updates and removes HaloCord Phoenix for one Windows user"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "HaloCordPhoenix-Setup"
+path = "src/main.rs"
+
+[dependencies]
+halocord-paths = { workspace = true }
+
+[lints]
+workspace = true

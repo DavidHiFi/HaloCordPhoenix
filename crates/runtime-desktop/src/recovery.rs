@@ -31,7 +31,7 @@ use phoenix_ui_desktop::{
 
 use crate::managed;
 
-const TITLE: &str = "Sunbird - Patch Error";
+const TITLE: &str = "HaloCord Phoenix - Patch Error";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -58,6 +58,18 @@ fn run() {
       })
       .collect::<Vec<_>>()
       .join("\n");
+   if managed::managed().is_some() && !halocord_paths::upstream_updates() {
+      alert(
+         TITLE,
+         &format!(
+            "HaloCord Phoenix {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord \
+             most likely updated before HaloCord Phoenix did. Install the newest \
+             HaloCordPhoenix-Setup.exe, or use the HaloCord Phoenix (access gate only) shortcut \
+             to use Discord without plugins until then."
+         ),
+      );
+      return;
+   }
    if let managed::Loader::Development(path) = managed::loader() {
       let from = path
          .as_ref()
@@ -65,16 +77,16 @@ fn run() {
       alert(
          TITLE,
          &format!(
-            "Sunbird {VERSION} could not patch this Discord build:\n\n{failed}\n\nThis is a \
-             development build{from}, which Sunbird does not update. Build a newer one, or start \
-             Discord through the installed Sunbird launcher."
+            "HaloCord Phoenix {VERSION} could not patch this Discord build:\n\n{failed}\n\nThis is a \
+             development build{from}, which HaloCord Phoenix does not update. Build a newer one, or start \
+             Discord through the installed HaloCord Phoenix launcher."
          ),
       );
       return;
    }
    let asked = format!(
-      "Sunbird {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord most likely \
-       updated before Sunbird did. Check for a Sunbird update and install it now?"
+      "HaloCord Phoenix {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord most likely \
+       updated before HaloCord Phoenix did. Check for a HaloCord Phoenix update and install it now?"
    );
    if !confirm(TITLE, &asked) {
       log::info!("recovery: update declined");
@@ -86,7 +98,7 @@ fn run() {
          alert(
             TITLE,
             &format!(
-               "The update check failed: {err}\n\nTry again later from the Sunbird tray menu."
+               "The update check failed: {err}\n\nTry again later from the HaloCord Phoenix tray menu."
             ),
          );
          return;
@@ -97,8 +109,8 @@ fn run() {
       alert(
          TITLE,
          &format!(
-            "Sunbird {VERSION} is already the latest release. Discord likely updated before a \
-             Sunbird build for it shipped.\n\nUntil one does, start Sunbird in access-gate-only \
+            "HaloCord Phoenix {VERSION} is already the latest release. Discord likely updated before a \
+             HaloCord Phoenix build for it shipped.\n\nUntil one does, start HaloCord Phoenix in access-gate-only \
              mode (--gate-only) to use Discord without plugins, or wait for an update."
          ),
       );
@@ -108,7 +120,7 @@ fn run() {
       log::error!("recovery: {err}");
       alert(
          TITLE,
-         &format!("Installing Sunbird {version} failed: {err}"),
+         &format!("Installing HaloCord Phoenix {version} failed: {err}"),
       );
       return;
    }
@@ -122,13 +134,13 @@ fn run() {
    // An old Windows launcher ignores `--wait-pid` and would find this
    // Discord still running.
    refresh_launcher();
-   log::info!("recovery: installed Sunbird {version}, restarting");
+   log::info!("recovery: installed HaloCord Phoenix {version}, restarting");
    if let Err(err) = restart() {
       alert(
          TITLE,
          &format!(
-            "Sunbird updated to {version}, but Discord could not be restarted ({err}). Quit \
-             Discord and open Sunbird again."
+            "HaloCord Phoenix updated to {version}, but Discord could not be restarted ({err}). Quit \
+             Discord and open HaloCord Phoenix again."
          ),
       );
    }
@@ -137,7 +149,7 @@ fn run() {
 /// Spawns the launcher to start Discord again once this process exits, then
 /// exits. Returns only when it could not.
 pub fn restart() -> Result<(), String> {
-   let launcher = phoenix_ui_desktop::launcher().ok_or("the Sunbird launcher is not installed")?;
+   let launcher = phoenix_ui_desktop::launcher().ok_or("the HaloCord Phoenix launcher is not installed")?;
    spawn_after_exit(&launcher, std::process::id())
       .map_err(|err| format!("{}: {err}", launcher.display()))?;
    std::process::exit(0);
@@ -200,13 +212,18 @@ pub fn update_launcher(crcs: &BTreeMap<String, u32>) -> Result<bool, String> {
    let Some(&expected) = crcs.get(LAUNCHER) else {
       return Ok(false);
    };
+   // HaloCordPhoenix-Setup.exe installs the launcher; upstream's would
+   // replace this build.
+   if !halocord_paths::upstream_updates() {
+      return Ok(false);
+   }
    let Some(loader) = managed::managed() else {
       return Ok(false);
    };
    let home = loader
       .parent()
       .ok_or("the loader path has no parent directory")?;
-   let launcher = phoenix_ui_desktop::launcher().ok_or("the Sunbird launcher is not installed")?;
+   let launcher = phoenix_ui_desktop::launcher().ok_or("the HaloCord Phoenix launcher is not installed")?;
    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
    replace_launcher(home, &launcher, expected)
 }
@@ -230,7 +247,7 @@ fn replace_launcher(_home: &Path, launcher: &Path, expected: u32) -> Result<bool
    let bytes = update::download_released(LAUNCHER, b"MZ", expected)?;
    swap(launcher, &bytes)?;
    // Held only when a launcher still runs; its next start removes it then.
-   let _ = std::fs::remove_file(launcher.with_file_name("sunbird.exe.old"));
+   let _ = std::fs::remove_file(launcher.with_file_name(format!("{}.old", halocord_paths::LAUNCHER)));
    Ok(true)
 }
 
@@ -356,11 +373,11 @@ pub fn install_loader(version: &str, update: &Update) -> Result<(), String> {
       return Err(match managed::loader() {
          managed::Loader::Development(Some(path)) => {
             format!(
-               "{} was not installed by the Sunbird launcher, so it is left alone",
+               "{} was not installed by the HaloCord Phoenix launcher, so it is left alone",
                path.display()
             )
          },
-         _ => "this loader was not installed by the Sunbird launcher".to_owned(),
+         _ => "this loader was not installed by the HaloCord Phoenix launcher".to_owned(),
       });
    };
    let stamp = dest.with_file_name(managed::STAMP);

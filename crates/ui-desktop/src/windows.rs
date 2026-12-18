@@ -448,7 +448,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "Sunbird — Click for DevTools");
+   fill_wide(&mut nid.sz_tip, "HaloCord Phoenix — Click for DevTools");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -469,7 +469,7 @@ fn start_tray() {
 
 fn run_tray_loop() {
    let class_name = wide("SunbirdTrayWindow");
-   let title = wide("Sunbird");
+   let title = wide("HaloCord Phoenix");
    let taskbar_msg_name = wide("TaskbarCreated");
    // SAFETY: Win32 hidden message window, hotkey, and tray registration on
    // dedicated thread.
@@ -923,7 +923,9 @@ const ERROR_FILE_NOT_FOUND: i32 = 2;
 const ERROR_MORE_DATA: i32 = 234;
 const ERROR_NO_MORE_ITEMS: i32 = 259;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "Sunbird";
+const RUN_VALUE: &str = "HaloCordPhoenix";
+/// Sunbird's start-at-login value, which the launcher moves to `RUN_VALUE`.
+const LEGACY_RUN_VALUE: &str = "Sunbird";
 const PROTOCOL_KEY: &str = r"Software\Classes\discord";
 const GPU_KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
 /// The highest graphics preference Windows takes: the fastest processor.
@@ -999,8 +1001,8 @@ fn run_command(launcher: &Path, args: &str) -> Vec<u16> {
       .collect()
 }
 
-/// `%LOCALAPPDATA%\Sunbird\sunbird.exe`, or the launcher that started this
-/// Discord when it is an installed `sunbird.exe`.
+/// `%LOCALAPPDATA%\HaloCordPhoenix\HaloCordPhoenix.exe`, or the launcher
+/// that started this Discord when it is an installed `HaloCordPhoenix.exe`.
 fn launcher() -> Option<PathBuf> {
    let started = std::env::var_os("SUNBIRD_RESTART_EXE")
       .map(PathBuf::from)
@@ -1008,14 +1010,25 @@ fn launcher() -> Option<PathBuf> {
          path.is_file()
             && path
                .file_name()
-               .is_some_and(|name| name.eq_ignore_ascii_case("sunbird.exe"))
+               .is_some_and(|name| name.eq_ignore_ascii_case(halocord_paths::LAUNCHER))
       });
    started.or_else(|| {
-      let installed = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-         .join("Sunbird")
-         .join("sunbird.exe");
+      let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+      let installed = halocord_paths::launcher(&local);
       installed.is_file().then_some(installed)
    })
+}
+
+/// Sunbird's old launcher, lowercased for matching registry commands. It
+/// stays in its folder as a backup, so commands naming it are taken back.
+fn legacy_launcher() -> Option<String> {
+   let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+   Some(
+      halocord_paths::legacy_launcher(&local)
+         .display()
+         .to_string()
+         .to_lowercase(),
+   )
 }
 
 fn set_autostart(mode: Autostart) -> Result<(), Error> {
@@ -1034,10 +1047,14 @@ fn set_autostart(mode: Autostart) -> Result<(), Error> {
 fn claim_links() -> Result<(), Error> {
    let command = format!("\"{}\" -- --url -- \"%1\"", installed_launcher()?.display());
    let phoenix = phoenix_exe()?;
+   let legacy = legacy_launcher();
    let watched = open_key(PROTOCOL_KEY, KEY_NOTIFY)?;
    spawn_watch("discord links", watched, move || {
-      let reclaim = read_value(LINK_KEY, "")
-         .is_none_or(|current| current != command && current.to_lowercase().contains(&phoenix));
+      let reclaim = read_value(LINK_KEY, "").is_none_or(|current| {
+         let lower = current.to_lowercase();
+         current != command
+            && (lower.contains(&phoenix) || legacy.as_ref().is_some_and(|old| lower.contains(old)))
+      });
       if reclaim { write_value(LINK_KEY, "", Some(&command)) } else { Ok(()) }
    })
 }
@@ -1055,6 +1072,13 @@ fn claim_startup() -> Result<(), Error> {
       let ours = read_value(RUN_KEY, RUN_VALUE).is_some();
       for (name, command) in string_values(RUN_KEY)? {
          if name == RUN_VALUE {
+            continue;
+         }
+         // Sunbird's entry starts the old launcher, which the new one replaces.
+         if name == LEGACY_RUN_VALUE {
+            if ours {
+               write_value(RUN_KEY, &name, None)?;
+            }
             continue;
          }
          let lower = command.to_lowercase();
@@ -1205,7 +1229,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "the Sunbird launcher is not installed".to_owned(),
+         message: "the HaloCord Phoenix launcher is not installed".to_owned(),
       }
    })
 }
@@ -1452,8 +1476,8 @@ mod toast {
 
    const TOAST_THREAD: &str = "sunbird-toast";
 
-   const APP_ID: &str = "tools.sunbird.Sunbird";
-   const APP_KEY: &str = r"Software\Classes\AppUserModelId\tools.sunbird.Sunbird";
+   const APP_ID: &str = "DavidHiFi.HaloCordPhoenix";
+   const APP_KEY: &str = r"Software\Classes\AppUserModelId\DavidHiFi.HaloCordPhoenix";
    const GROUP: &str = "sunbird";
 
    #[link(name = "runtimeobject")]
@@ -1590,7 +1614,7 @@ mod toast {
    fn notifier() -> Option<Com> {
       static REGISTERED: OnceLock<bool> = OnceLock::new();
       let registered = *REGISTERED.get_or_init(|| {
-         super::write_value(APP_KEY, "DisplayName", Some("Sunbird"))
+         super::write_value(APP_KEY, "DisplayName", Some("HaloCord Phoenix"))
             .inspect_err(|err| log::info!("toast: {err}"))
             .is_ok()
       });

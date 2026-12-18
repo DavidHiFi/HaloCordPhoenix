@@ -3,8 +3,8 @@
 //!
 //! Discord's own shortcuts are pointed at the launcher too. Pinning Discord's
 //! window copies its Start Menu shortcut, so once Discord crashed or quit,
-//! that pin and the Start Menu entry would start it without Sunbird, at the
-//! access gate.
+//! that pin and the Start Menu entry would start it without HaloCord Phoenix,
+//! at the access gate.
 
 use std::{
    ffi::{
@@ -224,14 +224,22 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
    let links = [
-      (programs.join("Sunbird.lnk"), "", "Discord with Sunbird"),
-      (desktop.join("Sunbird.lnk"), "", "Discord with Sunbird"),
+      (programs.join("HaloCord Phoenix.lnk"), "", "Discord with HaloCord Phoenix"),
+      (desktop.join("HaloCord Phoenix.lnk"), "", "Discord with HaloCord Phoenix"),
       (
-         programs.join("Sunbird (access gate only).lnk"),
+         programs.join("HaloCord Phoenix (access gate only).lnk"),
          "--no-runtime",
          "Discord past the access gate, without plugins",
       ),
    ];
+   // Sunbird's shortcuts start its old launcher, which stays only as a backup.
+   for lnk in [
+      programs.join("Sunbird.lnk"),
+      desktop.join("Sunbird.lnk"),
+      programs.join("Sunbird (access gate only).lnk"),
+   ] {
+      let _ = fs::remove_file(lnk);
+   }
    let icon = crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe"));
    if remove {
       for (lnk, ..) in &links {
@@ -253,14 +261,19 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
    Ok(())
 }
 
-/// Points Discord's own shortcuts at `launcher`. Runs on every start, since
-/// Discord's setup and a new pin write them again.
-pub fn route(app: &Path, launcher: &Path) -> misstep::Result<()> {
+/// Points Discord's own shortcuts, and pins of Sunbird's `legacy` launcher,
+/// at `launcher`. Runs on every start, since Discord's setup and a new pin
+/// write them again.
+pub fn route(app: &Path, launcher: &Path, legacy: &Path) -> misstep::Result<()> {
    init_com()?;
    // Every shortcut in these folders is read, so one that fails to load
    // leaves the rest to be routed.
    for lnk in discord_links()? {
-      let _ = retarget(&lnk, |path| crate::discord::is_client(app, path), launcher);
+      let _ = retarget(
+         &lnk,
+         |path| crate::discord::is_client(app, path) || same_path(path, legacy),
+         launcher,
+      );
    }
    // A Discord update that renames its executable deletes the old one, which
    // these shortcuts took their icon from.
@@ -299,7 +312,8 @@ fn links() -> misstep::Result<Vec<PathBuf>> {
       .collect())
 }
 
-/// Shortcuts that may start Discord. Sunbird's own are left out.
+/// Shortcuts that may start Discord. HaloCord Phoenix's own are left out, and
+/// Sunbird's, which `sync` deletes.
 fn discord_links() -> misstep::Result<Vec<PathBuf>> {
    Ok(links()?
       .into_iter()
@@ -307,7 +321,7 @@ fn discord_links() -> misstep::Result<Vec<PathBuf>> {
          !path
             .file_name()
             .and_then(OsStr::to_str)
-            .is_some_and(|name| name.starts_with("Sunbird"))
+            .is_some_and(|name| name.starts_with("HaloCord Phoenix") || name.starts_with("Sunbird"))
       })
       .collect())
 }

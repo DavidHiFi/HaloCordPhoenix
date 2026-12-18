@@ -44,6 +44,9 @@ pub enum Loader {
 impl Loader {
    pub fn updates(&self) -> LoaderUpdates {
       match self {
+         // HaloCord Phoenix's own build: upstream Sunbird's loader would
+         // replace it, so new ones come from HaloCordPhoenix-Setup.exe.
+         Self::Managed(_) if !halocord_paths::upstream_updates() => LoaderUpdates::Setup,
          Self::Managed(_) => LoaderUpdates::InApp,
          Self::Development(path) => LoaderUpdates::Development(path.clone()),
       }
@@ -105,7 +108,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 #[cfg(windows)]
 fn managed_path() -> Option<PathBuf> {
    let local = std::env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty())?;
-   Some(PathBuf::from(local).join("Sunbird").join("phoenix.dll"))
+   Some(halocord_paths::home(Path::new(&local)).join("phoenix.dll"))
 }
 
 /// Where the launcher keeps the loader it installs: its `home`, which the
@@ -236,7 +239,7 @@ impl Kept {
             auto_update: true,
          } => {
             format!(
-               "Sunbird's launcher replaced it with {by} when Discord restarted, the loader the \
+               "HaloCord Phoenix's launcher replaced it with {by} when Discord restarted, the loader the \
                 site lists for the {} channel and this Discord build (auto update is on in \
                 launcher.conf)",
                Channel::of_version(by).label()
@@ -247,7 +250,7 @@ impl Kept {
             auto_update: false,
          } => {
             format!(
-               "Sunbird's launcher replaced it with {by} when Discord restarted. Auto update is \
+               "HaloCord Phoenix's launcher replaced it with {by} when Discord restarted. Auto update is \
                 off in launcher.conf, so the launcher only does that when the channel there \
                 differs from the installed loader's"
             )
@@ -255,7 +258,7 @@ impl Kept {
          Self::NotLoaded { running } => {
             format!(
                "it is installed, but Discord started with {running}. Quit Discord from the tray \
-                and open Sunbird again"
+                and open HaloCord Phoenix again"
             )
          },
       }
@@ -367,14 +370,14 @@ mod tests {
    #[test]
    fn compares_canonical_paths() {
       let dir = scratch("paths");
-      let home = dir.join("Sunbird");
+      let home = dir.join("HaloCordPhoenix");
       fs::create_dir_all(&home).unwrap();
       let loader = home.join("loader.bin");
       fs::write(&loader, b"loader").unwrap();
       let other = dir.join("loader.bin");
       fs::write(&other, b"loader").unwrap();
       assert!(same_file(&loader, &loader));
-      assert!(same_file(&home.join("../Sunbird/./loader.bin"), &loader));
+      assert!(same_file(&home.join("../HaloCordPhoenix/./loader.bin"), &loader));
       assert!(!same_file(&other, &loader));
       assert!(!same_file(
          &home.join("missing.bin"),
@@ -392,7 +395,7 @@ mod tests {
    #[test]
    fn tells_managed_loaders_from_development_builds() {
       let dir = scratch("classify");
-      let home = dir.join("Sunbird");
+      let home = dir.join("HaloCordPhoenix");
       let target = dir.join("target");
       fs::create_dir_all(&home).unwrap();
       fs::create_dir_all(&target).unwrap();
@@ -413,10 +416,10 @@ mod tests {
       );
       assert_eq!(
          classify(
-            Some(home.join("../Sunbird/loader.bin")),
+            Some(home.join("../HaloCordPhoenix/loader.bin")),
             Some(installed.clone())
          ),
-         Loader::Managed(home.join("../Sunbird/loader.bin"))
+         Loader::Managed(home.join("../HaloCordPhoenix/loader.bin"))
       );
       // A local build, even with a version file beside it.
       fs::write(target.join(STAMP), "2026.12.07.1200-abc1234\n").unwrap();
@@ -432,7 +435,12 @@ mod tests {
          classify(None, Some(installed.clone())),
          Loader::Development(None)
       );
-      assert_eq!(Loader::Managed(installed).updates(), LoaderUpdates::InApp);
+      let expected = if halocord_paths::upstream_updates() {
+         LoaderUpdates::InApp
+      } else {
+         LoaderUpdates::Setup
+      };
+      assert_eq!(Loader::Managed(installed).updates(), expected);
       assert_eq!(
          Loader::Development(Some(built.clone())).updates(),
          LoaderUpdates::Development(Some(built))
