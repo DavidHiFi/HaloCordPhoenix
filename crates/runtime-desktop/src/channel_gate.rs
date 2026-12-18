@@ -198,6 +198,16 @@ fn is_staged(version: &str) -> bool {
    crate::discord_update::is_staged(version)
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn auto_fetch(version: &str) -> bool {
+   crate::discord_update::auto_fetch(version)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn auto_fetch(_version: &str) -> bool {
+   crate::config::load().auto_update
+}
+
 #[cfg(not(any(windows, target_os = "linux")))]
 const fn is_staged(_version: &str) -> bool {
    false
@@ -564,7 +574,7 @@ pub fn check_on_start() {
          // as on stable.
          if updater() == Updater::Sunbird
             && !is_staged(&pin.version)
-            && crate::config::load().auto_update
+            && auto_fetch(&pin.version)
          {
             download_on_start(pin);
          } else if discord_pins::once_per_pin(PROMPTED, &pin.version) {

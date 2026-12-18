@@ -36,6 +36,10 @@ pub struct LauncherConfig {
    /// manifest picker won't install a newer build, which Sunbird's hooks
    /// aren't checked against yet. On by default.
    pub hold_discord_at_pin: bool,
+   /// Downloads a newer Discord build on start when this loader's own
+   /// `web/discord.json` lists it (`discord_pins::built_for`), even with
+   /// `auto_update` off; the launcher installs it on the next start.
+   pub auto_update_discord: bool,
    /// Starts the debug shell at launch, for holders of the token file only,
    /// so tools reach it without dev tools or `SUNBIRD_DEVTOOLS`.
    pub debug_shell:         bool,
@@ -57,6 +61,7 @@ impl Default for LauncherConfig {
          patch_build_expiry:  true,
          developer_mode:      false,
          hold_discord_at_pin: true,
+         auto_update_discord: true,
          debug_shell:         false,
          native_auto_allow:   false,
          channel:             Channel::Stable,
@@ -90,6 +95,7 @@ impl LauncherConfig {
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
             "hold_discord_at_pin" => config.hold_discord_at_pin = value,
+            "auto_update_discord" => config.auto_update_discord = value,
             "debug_shell" => config.debug_shell = value,
             "native_auto_allow" => config.native_auto_allow = value,
             _ => {},
@@ -109,6 +115,7 @@ impl LauncherConfig {
          ("patch_build_expiry", self.patch_build_expiry),
          ("developer_mode", self.developer_mode),
          ("hold_discord_at_pin", self.hold_discord_at_pin),
+         ("auto_update_discord", self.auto_update_discord),
          ("debug_shell", self.debug_shell),
          ("native_auto_allow", self.native_auto_allow),
       ] {
@@ -241,6 +248,7 @@ mod tests {
             && defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.hold_discord_at_pin
+            && defaults.auto_update_discord
             && !defaults.debug_shell
             && !defaults.native_auto_allow
             && defaults.channel == Channel::Stable
@@ -257,6 +265,7 @@ mod tests {
          patch_build_expiry:  false,
          developer_mode:      true,
          hold_discord_at_pin: false,
+         auto_update_discord: false,
          debug_shell:         true,
          native_auto_allow:   true,
          channel:             Channel::Prerelease,
