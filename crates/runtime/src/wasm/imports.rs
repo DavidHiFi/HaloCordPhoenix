@@ -941,6 +941,14 @@ pub(crate) fn save_name(name: &str) -> Option<String> {
    (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Whether `name` can name a host state: 1 to 64 lowercase ASCII letters,
+/// digits or dashes.
+fn host_state_name(name: &str) -> bool {
+   (1..=64).contains(&name.len())
+      && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+
 /// Whether `shortcut` may be taken from every program: it needs Ctrl or Alt,
 /// or one of the function keys F13 to F24 that keyboards rarely type with.
 fn global_shortcut_ok(shortcut: &ui::Shortcut) -> bool {
@@ -2874,6 +2882,20 @@ impl ui::HostUserPanel for Guest {
       self.show_user_panel(&held, panel);
    }
 
+   fn faces(&mut self, held: Resource<UserPanel>, urls: Vec<String>, more: u32) {
+      let Ok(user_panel) = self.table.get(&held) else {
+         return;
+      };
+      let id = user_panel.id;
+      let urls = urls
+         .into_iter()
+         .filter(|uri| self.plugin.permissions.image(uri))
+         .collect::<Vec<_>>();
+      if let Some(platform) = crate::platform() {
+         platform.user_panel_faces(id, &urls, more);
+      }
+   }
+
    fn drop(&mut self, held: Resource<UserPanel>) -> wasmtime::Result<()> {
       self.table.delete(held)?;
       Ok(())
@@ -3645,10 +3667,17 @@ impl ui::Host for Guest {
    fn play_sound(&mut self, wav: Option<Vec<u8>>, volume: u8) -> Result<(), ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let wav = match wav {
-         Some(mut wav) => {
-            if volume > 100 || !crate::wav::check(&wav) {
+         Some(sound) => {
+            if volume > 100 {
                return Err(ui::UiError::Invalid);
             }
+            let mut wav = if crate::wav::check(&sound) {
+               sound
+            } else if crate::sound::is_compressed(&sound) {
+               crate::sound::to_wav(sound).ok_or(ui::UiError::Invalid)?
+            } else {
+               return Err(ui::UiError::Invalid);
+            };
             if volume < 100 && !crate::wav::scale(&mut wav, volume) {
                return Err(ui::UiError::Invalid);
             }
@@ -3825,6 +3854,13 @@ impl ui::Host for Guest {
          .ok_or(ui::UiError::NotOnThisPlatform)?
          .seconds_since_input()
          .map_err(refusal)
+   }
+
+   fn host_state(&mut self, name: String) -> Result<Option<String>, ui::UiError> {
+      if !host_state_name(&name) {
+         return Err(ui::UiError::Invalid);
+      }
+      Ok(crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?.host_state(&name))
    }
 }
 
@@ -4043,6 +4079,19 @@ mod tests {
       assert!(chosen_for(&Kind::Text(String::new()), text(SETTING_TEXT_MOST + 1)).is_none());
       assert!(chosen_for(&Kind::Number(0.0), Value::Number(f64::NAN)).is_none());
       assert!(chosen_for(&Kind::Button(None), Value::Text(String::new())).is_none());
+   }
+
+   #[test]
+   fn host_state_names_are_short_lowercase_words() {
+      use super::host_state_name;
+      assert!(host_state_name("window-focused"));
+      assert!(host_state_name("system-theme"));
+      assert!(host_state_name("a1"));
+      assert!(!host_state_name(""));
+      assert!(!host_state_name("Window-Focused"));
+      assert!(!host_state_name("window focused"));
+      assert!(!host_state_name("../x"));
+      assert!(!host_state_name(&"a".repeat(65)));
    }
 
    #[test]

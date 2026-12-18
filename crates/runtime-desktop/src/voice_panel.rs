@@ -1,7 +1,7 @@
 //! The voice connected panel's HaloCord layout: resting docks on the noise
 //! suppression and disconnect buttons, a hover ring on them and on the ping
-//! chip, and the camera, stream, activities and soundboard buttons on a fixed
-//! box instead of stretched across the row.
+//! chip, and the camera, stream, activities and soundboard buttons sharing
+//! the row's width evenly, as TestCord's panel lays them out.
 //!
 //! Discord builds the whole panel in one render and sets each button's style
 //! after naming it, so a style written when `Div::id` runs would be
@@ -10,7 +10,8 @@
 //! their styles live, and the styles go in once the render returns.
 //!
 //! `voice-panel.conf` in the Sunbird home tunes it live, one `key=value` per
-//! line: `enabled`, `box` and `radius` in px at 100% zoom, `ring` in whole
+//! line: `enabled`, `stretch` (off puts the call buttons on fixed `box`
+//! squares), `box` and `radius` in px at 100% zoom, `ring` in whole
 //! pixels, `docks`, and the ids each part is drawn for (`ping`, `noise`,
 //! `disconnect`, and a comma list for `call`). Deleting the file restores the
 //! defaults.
@@ -84,6 +85,9 @@ enum Part {
 #[derive(Debug)]
 struct Settings {
    enabled: bool,
+   /// The call buttons share the row's width evenly instead of sitting on
+   /// fixed `box_px` squares.
+   stretch: bool,
    box_px:  f32,
    radius:  f32,
    ring:    f32,
@@ -102,6 +106,7 @@ impl Default for Settings {
       ids.extend(call.iter().map(|id| ((*id).to_owned(), Part::Call)));
       Self {
          enabled: true,
+         stretch: true,
          box_px: 48.0,
          radius: 8.0,
          ring: 1.0,
@@ -126,6 +131,7 @@ impl Settings {
          match key {
             "enabled" => settings.enabled = flag,
             "docks" => settings.docks = flag,
+            "stretch" => settings.stretch = flag,
             "box" => settings.box_px = px.map_or(settings.box_px, |px| px.clamp(16.0, 160.0)),
             "radius" => settings.radius = px.map_or(settings.radius, |px| px.min(80.0)),
             "ring" => settings.ring = px.map_or(settings.ring, |px| px.round().min(4.0)),
@@ -306,14 +312,23 @@ unsafe extern "C" fn element_id_detour(
       .get()
       .expect("the detour only runs once ELEMENT_ID is set");
    let inside = INSIDE.with_borrow(Option::is_some);
-   let account = crate::composer::buttons::chevrons_hidden() && crate::user_panel::inside();
+   let account = crate::panel_fit::account_row();
    // SAFETY: the caller's `ElementId`, read before `Div::id` takes it.
-   let name = ((inside || account) && !id.is_null()).then(|| unsafe { element_name(id) }).flatten();
+   let bytes = (!id.is_null()).then(|| unsafe { element_bytes(id) }).flatten();
+   let fit = bytes.and_then(|bytes| crate::panel_fit::fit_for(bytes, account));
+   let name = bytes
+      .filter(|_| inside || account)
+      .and_then(|bytes| std::str::from_utf8(bytes).ok())
+      .map(str::to_owned);
    // SAFETY: forwards `Div::id`'s own arguments.
    let out = unsafe { orig(out, div, id) };
-   if let Some(name) = name
-      && !out.is_null()
-   {
+   if out.is_null() {
+      return out;
+   }
+   if let Some(fit) = fit {
+      crate::panel_fit::apply(fit, out);
+   }
+   if let Some(name) = name {
       if account && name.ends_with(CHEVRON) {
          // SAFETY: `out` holds the div `Div::id` just returned.
          hide(unsafe { &mut *out });
@@ -345,14 +360,14 @@ fn hide(div: &mut RawDiv) {
    TOLD.call_once(|| log::info!("user panel: device menu arrows hidden"));
 }
 
-/// The name of an `ElementId::Name`.
+/// The name of an `ElementId::Name`, uncopied.
 ///
 /// # Safety
 ///
-/// `id` points to a live `ElementId`.
-unsafe fn element_name(id: *const u8) -> Option<String> {
+/// `id` points to a live `ElementId` that outlives `'a`.
+unsafe fn element_bytes<'a>(id: *const u8) -> Option<&'a [u8]> {
    // SAFETY: the caller's `ElementId`, whose name sits after its tag.
-   unsafe { (id.read() == ELEMENT_NAME).then(|| gpui::shared_str(id.add(8).cast())).flatten() }
+   unsafe { (id.read() == ELEMENT_NAME).then(|| gpui::shared_bytes(id.add(8).cast())).flatten() }
 }
 
 /// Keeps the styles of the div `Div::id` just named `id` when it is a voice
@@ -393,6 +408,7 @@ fn apply(settings: &Settings, noted: &[(Part, Styled)]) {
    let ring_width = gpui_px(settings.ring);
    let radius = zoomed(settings.radius);
    let ring = |style: &Style| style.lengths(&style.at.border_widths, ring_width);
+   let share = call_share(noted.iter().filter(|(part, _)| *part == Part::Call).count());
    for &(part, styled) in noted {
       let accent = match part {
          Part::Ping => palette.positive,
@@ -417,11 +433,20 @@ fn apply(settings: &Settings, noted: &[(Part, Styled)]) {
                      }
                   },
                   Part::Call => {
-                     let side = zoomed(settings.box_px);
-                     style.length(style.at.size[0], side);
-                     style.length(style.at.min_size[0], side);
-                     style.length(style.at.max_size[0], side);
-                     style.float(style.at.flex_shrink, 0.0);
+                     if settings.stretch {
+                        // Equal shares that shrink alike past the row's gaps,
+                        // so every button ends up the same width.
+                        style.length(style.at.size[0], gpui::fraction(share));
+                        style.length(style.at.min_size[0], gpui_px(0.0));
+                        style.length(style.at.max_size[0], gpui::W_FULL);
+                        style.float(style.at.flex_shrink, 1.0);
+                     } else {
+                        let side = zoomed(settings.box_px);
+                        style.length(style.at.size[0], side);
+                        style.length(style.at.min_size[0], side);
+                        style.length(style.at.max_size[0], side);
+                        style.float(style.at.flex_shrink, 0.0);
+                     }
                      style.lengths(&style.at.corner_radii, radius);
                   },
                }
@@ -438,12 +463,27 @@ fn apply(settings: &Settings, noted: &[(Part, Styled)]) {
    }
 }
 
+/// Each call button's share of the row when `count` of them are drawn.
+fn call_share(count: usize) -> f32 {
+   1.0 / f32::from(u16::try_from(count).unwrap_or(u16::MAX).max(1))
+}
+
 #[cfg(test)]
 mod tests {
    use super::{
       Part,
       Settings,
+      call_share,
    };
+
+   #[test]
+   fn call_buttons_share_the_row_evenly_by_default() {
+      assert!(Settings::default().stretch);
+      assert!((call_share(4) - 0.25).abs() < f32::EPSILON);
+      assert!((call_share(3) * 3.0 - 1.0).abs() < 1e-6);
+      assert!((call_share(0) - 1.0).abs() < f32::EPSILON);
+      assert!(!Settings::parse("stretch=off").stretch);
+   }
 
    #[test]
    fn defaults_name_every_button() {

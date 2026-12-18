@@ -44,6 +44,9 @@
 !crates/plugin-harness/tests/plugins/*.rs
 !crates/inject/testdata/
 !crates/inject/testdata/*.bin
+!crates/runtime/testdata/
+!crates/runtime/testdata/*.mp3
+!crates/runtime/testdata/*.ogg
 !crates/runtime/phoenix.d.ts
 !crates/ui-desktop/src/dashboard.html
 !crates/ui-mobile/src/props.in

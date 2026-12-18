@@ -13,6 +13,8 @@ mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
+#[cfg(windows)]
+mod capture;
 mod channel_gate;
 mod channels;
 #[cfg(windows)]
@@ -53,6 +55,8 @@ mod gpui;
 mod gpui_shortcuts;
 mod gpui_font;
 mod gpui_theme;
+#[cfg(windows)]
+mod halocord_update;
 mod headers;
 mod health;
 mod here_guild;
@@ -79,6 +83,8 @@ mod role_click;
 mod gif_favorites;
 #[cfg(all(windows, x86_desktop))]
 mod gif_quality;
+#[cfg(windows)]
+mod host_state;
 #[cfg(all(windows, x86_desktop))]
 mod image_size;
 #[cfg(all(windows, x86_desktop))]
@@ -103,6 +109,11 @@ mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
+mod panel_footer;
+#[cfg(x86_desktop)]
+mod panel_fit;
+mod panel_menu;
+mod panel_tune;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod place_watch;
@@ -543,6 +554,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       selectable::install(&ix);
       edge_scroll::install(&ix);
+      gpui::virtual_list::install(&ix);
+      panel_menu::install(&ix);
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
@@ -588,6 +601,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("voice_panel", || voice_panel::install(&image, &ix, home));
    composer::buttons::read_layout(home);
+   panel_tune::set_home(home);
+   panel_footer::note_start();
    if X86_CODE {
       views::install(&ix);
    }
@@ -1180,7 +1195,12 @@ impl Platform for Desktop {
    }
 
    fn remove_user_panel(&self, id: u64) {
+      user_panel::faces(id, &[], 0);
       user_panel::remove(&[id]);
+   }
+
+   fn user_panel_faces(&self, id: u64, urls: &[String], more: u32) {
+      user_panel::faces(id, urls, more);
    }
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
@@ -1266,6 +1286,7 @@ impl Platform for Desktop {
          Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
          Tweak::ViewerWheelZoom if cfg!(all(windows, x86_desktop)) => Hold::ViewerWheelZoom,
          Tweak::NoMosaic if cfg!(all(windows, x86_desktop)) => Hold::NoMosaic,
+         Tweak::HideFromCapture if cfg!(windows) => Hold::HideFromCapture,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1312,7 +1333,8 @@ impl Platform for Desktop {
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
-         | Tweak::NoMosaic => {
+         | Tweak::NoMosaic
+         | Tweak::HideFromCapture => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
@@ -1625,6 +1647,18 @@ impl Platform for Desktop {
       Os::speech_voices()
    }
 
+   fn host_state(&self, name: &str) -> Option<String> {
+      #[cfg(windows)]
+      {
+         host_state::get(name)
+      }
+      #[cfg(not(windows))]
+      {
+         let _ = name;
+         None
+      }
+   }
+
    fn save_file(&self, name: &str, bytes: &[u8]) -> Result<bool, UiRefusal> {
       let Some(path) = Os::save_path(name)? else {
          return Ok(false);
@@ -1727,6 +1761,8 @@ impl Platform for Desktop {
       }
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();
+      #[cfg(windows)]
+      halocord_update::start();
       let config = config::load();
       if config.auto_update {
          std::thread::spawn(|| {
@@ -1873,8 +1909,14 @@ impl Platform for Desktop {
       }
    }
 
+   /// HaloCord's loader comes from HaloCord's feed (`halocord_update`), so
+   /// the site's loader, upstream's, is never offered in its place.
    fn loader_updates(&self) -> phoenix_runtime::update::LoaderUpdates {
-      managed::loader().updates()
+      if cfg!(windows) {
+         phoenix_runtime::update::LoaderUpdates::Development(None)
+      } else {
+         managed::loader().updates()
+      }
    }
 
    fn discord_build(&self) -> Option<String> {

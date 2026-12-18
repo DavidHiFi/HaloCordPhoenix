@@ -10,6 +10,12 @@
 //! the render's last call, which wraps the finished stack: [`wrap_detour`]
 //! appends them there, laid over their spacers. It also puts the account
 //! buttons' row in the finished stack, right before the account row.
+//!
+//! Panels that are only a title and a line, like the call timer and the
+//! voice quality, share one short line. Every panel has an opaque fill, so
+//! the channel list never reads through. When Discord draws the Quest bar
+//! outside this render, its card opens upward over whatever is above it, so
+//! while it is open a spacer under the panels holds that room.
 
 use std::{
    cell::{
@@ -28,6 +34,7 @@ use std::{
       PoisonError,
       atomic::{
          AtomicU32,
+         AtomicU8,
          Ordering,
       },
       mpsc,
@@ -98,6 +105,32 @@ pub struct Panel {
 }
 
 static PANELS: Mutex<Vec<Panel>> = Mutex::new(Vec::new());
+
+/// The round pictures a panel draws under its heading, and how many more
+/// people a chip after them counts.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Faces {
+   urls: Vec<String>,
+   more: u32,
+}
+
+impl Faces {
+   /// The pictures drawn and the count the chip shows: the first
+   /// [`MAX_FACES`], then the rest with `more`.
+   fn shown(&self) -> (&[String], u32) {
+      let cut = self.urls.len().min(MAX_FACES);
+      let rest = u32::try_from(self.urls.len() - cut).unwrap_or(u32::MAX);
+      (&self.urls[..cut], self.more.saturating_add(rest))
+   }
+
+   fn is_empty(&self) -> bool {
+      self.urls.is_empty() && self.more == 0
+   }
+}
+
+/// Each panel's [`Faces`], by panel id. A plugin's panels are few, and a
+/// panel's entry goes when the panel is dropped.
+static FACES: Mutex<Vec<(u64, Faces)>> = Mutex::new(Vec::new());
 /// The first draw with something of ours in it is logged once.
 static TOLD: std::sync::Once = std::sync::Once::new();
 
@@ -126,7 +159,31 @@ thread_local! {
    static QUEST: RefCell<Vec<RawAnyElement>> = const { RefCell::new(Vec::new()) };
    /// Whether the last pass drew a Quest bar, so [`join`] makes its room.
    static QUEST_SEEN: Cell<bool> = const { Cell::new(false) };
+   /// Whether this thread is inside the Quest bar's render.
+   static IN_QUEST: Cell<bool> = const { Cell::new(false) };
+   /// The open card's body this Quest bar render drew, with the height
+   /// Discord gave it.
+   static QUEST_BODY: Cell<Option<Option<f32>>> = const { Cell::new(None) };
+   /// Whether this Quest bar render drew the shut bar.
+   static QUEST_SHUT: Cell<bool> = const { Cell::new(false) };
 }
+
+/// The room an open Quest card takes above its bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QuestRoom {
+   /// The height Discord gave the card's body, in its own px.
+   Discord(f32),
+   /// `quest_open` from the tune file.
+   Tuned,
+}
+
+/// The open Quest card's room, or none while it is shut or drawn inside the
+/// panel render.
+static QUEST_OPEN: Mutex<Option<QuestRoom>> = Mutex::new(None);
+/// Which Quest bar parts had their layout logged.
+static QUEST_LOGGED: AtomicU8 = AtomicU8::new(0);
+/// A body shorter than this is still animating open, or not sized.
+const QUEST_BODY_MIN_PX: f32 = 40.0;
 
 /// Buttons sit 1.25rem wide with 1.25rem between them, like the chat bar's.
 const ICON_REMS: f32 = 1.25;
@@ -158,14 +215,24 @@ const BUTTONS_PX: f32 = 28.0;
 const IMAGE_GAP_PX: f32 = 8.0;
 const IMAGE_RADIUS_PX: f32 = 4.0;
 const PAD_PX: f32 = 8.0;
+/// A face in a panel's picture row, its ring, the gap between faces, and how
+/// many it draws before the `+n` chip, as Discord's own row of viewers.
+const FACE_PX: f32 = 24.0;
+const FACE_RING_PX: f32 = 2.0;
+const FACE_GAP_PX: f32 = 4.0;
+const MAX_FACES: usize = 12;
+/// A line of short panels: its padding above and below, and its text.
+const LINE_PAD_PX: f32 = 6.0;
+const LINE_TEXT_PX: f32 = 18.0;
+const LINE_FONT_PX: f32 = 13.0;
+/// Between one panel and the next on a line.
+const LINE_SEP: &str = "\u{b7}";
+const LINE_GAP_PX: f32 = 5.0;
 /// The account buttons' row wraps: `FlexWrap::Wrap`.
 const FLEX_WRAP: u8 = 1;
 /// The stack's last children, which the account buttons go before: the account
 /// row, then the element the render adds after it.
 const AFTER_BUTTONS: usize = 2;
-/// The room the Quest bar takes at the top of the stack, from its card on
-/// screen: its padding around the icon and two text lines.
-const QUEST_PX: f32 = 72.0;
 /// The narrowest the stack gets in the channel column, in px at 100% zoom.
 /// Narrower, it stays across the rail as Discord lays it out, so the account
 /// row keeps room for the mic, headset and gear.
@@ -183,6 +250,7 @@ static QUEST_ORIG: OnceLock<QuestFn> = OnceLock::new();
 static QUEST_OUTSIDE: std::sync::Once = std::sync::Once::new();
 static FIT_TOLD: std::sync::Once = std::sync::Once::new();
 static ABOVE_TOLD: std::sync::Once = std::sync::Once::new();
+static FOOTER_TOLD: std::sync::Once = std::sync::Once::new();
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -198,7 +266,38 @@ fn height(panel: &Panel) -> f32 {
    if !panel.buttons.is_empty() {
       px += GAP_PX + BUTTONS_PX;
    }
+   if has_faces(panel.id) {
+      px += GAP_PX + FACE_PX;
+   }
    px
+}
+
+fn has_faces(id: u64) -> bool {
+   FACES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .any(|(known, _)| *known == id)
+}
+
+/// Draws `urls` as a row of round pictures under panel `id`'s heading, then a
+/// `+n` chip for the rest and `more`, or takes the row away when both are
+/// empty. Redraws only on a change.
+pub fn faces(id: u64, urls: &[String], more: u32) {
+   let faces = Faces { urls: urls.to_vec(), more };
+   let mut held = FACES.lock().unwrap_or_else(PoisonError::into_inner);
+   let at = held.iter().position(|(known, _)| *known == id);
+   match (at, faces.is_empty()) {
+      (Some(at), true) => {
+         held.swap_remove(at);
+      },
+      (Some(at), false) if held[at].1 == faces => return,
+      (Some(at), false) => held[at].1 = faces,
+      (None, true) => return,
+      (None, false) => held.push((id, faces)),
+   }
+   drop(held);
+   redraw();
 }
 
 /// Hooks the user panel render from [`crate::prepare`], after the composer
@@ -297,8 +396,14 @@ unsafe extern "C" fn quest_detour(
    cx: usize,
 ) -> *mut RawAnyElement {
    let orig = *QUEST_ORIG.get().expect("the detour only runs once QUEST_ORIG is set");
+   let outer = IN_QUEST.replace(true);
+   QUEST_BODY.set(None);
+   QUEST_SHUT.set(false);
    // SAFETY: forwards the render's own arguments.
    let ret = unsafe { orig(out, closure, window, cx) };
+   IN_QUEST.set(outer);
+   let open = (!IN_PANEL.get()).then(|| quest_room(QUEST_BODY.get(), QUEST_SHUT.get())).flatten();
+   let _ = panic::catch_unwind(|| note_quest_open(open));
    if IN_PANEL.get() {
       // SAFETY: the render just wrote its element to `out`.
       let _ = panic::catch_unwind(AssertUnwindSafe(|| unsafe { stash_quest(out) }));
@@ -380,6 +485,14 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
             ABOVE_TOLD.call_once(|| {
                log::info!("user panel: account buttons above the account row: {placed}");
             });
+         }
+         // Under the account row, before the element the render adds after it.
+         if !crate::sidebar::collapsed()
+            && let Some(footer) =
+               panic::catch_unwind(AssertUnwindSafe(crate::panel_footer::row)).unwrap_or_default()
+         {
+            let placed = insert_child(&mut div, footer, 1);
+            FOOTER_TOLD.call_once(|| log::info!("user panel: footer under the account row: {placed}"));
          }
          let quest = quest_holder(pad);
          if quest.is_none() {
@@ -487,6 +600,14 @@ pub fn off_rail() -> bool {
       && crate::sidebar::sidebar_width().is_some_and(|sidebar| fits(sidebar, inset, gutter))
 }
 
+/// The px Discord leaves between the stack and the sidebar's foot at 100%
+/// zoom, its own spacing until the stack was measured.
+pub fn gutter() -> f32 {
+   const DISCORD: f32 = 8.0;
+   let gutter = f32::from_bits(GUTTER.load(Ordering::Acquire));
+   if gutter.is_nan() { DISCORD } else { gutter }
+}
+
 /// Whether the user panel render is hooked, so panels draw.
 pub fn hooked() -> bool {
    ORIG.get().is_some()
@@ -495,6 +616,70 @@ pub fn hooked() -> bool {
 /// Whether this thread is inside the user panel render.
 pub fn inside() -> bool {
    IN_PANEL.get()
+}
+
+/// The room the Quest bar's open card takes, from what its render drew: the
+/// body it gave a height, else the tuned room. None while the bar is shut.
+fn quest_room(body: Option<Option<f32>>, shut: bool) -> Option<QuestRoom> {
+   if shut {
+      return None;
+   }
+   let px = body?;
+   Some(match px {
+      Some(px) if px >= QUEST_BODY_MIN_PX => QuestRoom::Discord(px),
+      _ => QuestRoom::Tuned,
+   })
+}
+
+/// Keeps whether the Quest card is open, and redraws the panel when that
+/// changed so the stack makes room for it or gives it back.
+fn note_quest_open(open: Option<QuestRoom>) {
+   let mut held = QUEST_OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+   if *held == open {
+      return;
+   }
+   *held = open;
+   drop(held);
+   log::info!("user panel: Quest card {open:?}");
+   // Off the render that noticed, which is still painting.
+   let _ = std::thread::Builder::new()
+      .name("sunbird-quest-room".to_owned())
+      .spawn(redraw);
+}
+
+/// Notes a part of the Quest bar its render named, from [`crate::panel_fit`],
+/// and logs each kind of part's layout once.
+pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv) {
+   use crate::panel_fit::Quest;
+   if !IN_QUEST.get() {
+      return;
+   }
+   let bit = match part {
+      Quest::Open => 1,
+      Quest::Shut => 2,
+      Quest::Part => 4,
+   };
+   let mut height = None;
+   style_div(div, |s| {
+      height = s.px(s.at.size[1]);
+      if QUEST_LOGGED.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+         log::info!(
+            "user panel: Quest {part:?}: position {:?}, inset {:?} {:?} {:?} {:?}, size {:?} x {:?}",
+            s.byte(s.at.position),
+            s.px(s.at.inset[0]),
+            s.px(s.at.inset[1]),
+            s.px(s.at.inset[2]),
+            s.px(s.at.inset[3]),
+            s.px(s.at.size[0]),
+            height,
+         );
+      }
+   });
+   match part {
+      Quest::Open => QUEST_BODY.set(Some(height)),
+      Quest::Shut => QUEST_SHUT.set(true),
+      Quest::Part => {},
+   }
 }
 
 /// Takes the element at `out` (the Quest bar, rendered inside the user panel)
@@ -525,15 +710,30 @@ fn take_quest() -> Option<RawAnyElement> {
 }
 
 /// The held Quest bar in a holder laid over the top of the stack, inside the
-/// channel column.
+/// channel column. The holder is as tall as the room [`join`] made, so the
+/// bar lays out at its full height with its date clear of its icon, on an
+/// opaque card so the list under the stack never reads through.
 fn quest_holder(inset: f32) -> Option<RawDiv> {
    let mut element = take_quest()?;
+   let tune = crate::panel_tune::get();
+   let palette = mana_theme::sunbird_palette();
+   let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
+   let line = mana_theme::color_to_hsla(palette.border, None);
    let mut holder = raw_div()?;
    style_div(&mut holder, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], gpui_px(0.0));
+      s.length(s.at.inset[0], zoomed(tune.quest_top));
       s.length(s.at.inset[1], gpui_px(0.0));
       s.length(s.at.inset[3], gpui_px(inset));
+      s.length(s.at.size[1], zoomed((tune.quest_room - tune.quest_top).max(0.0)));
+      if tune.quest_card {
+         s.solid_background(fill);
+         s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+         s.lengths(&s.at.border_widths, gpui_px(1.0));
+         s.hsla(s.at.border_color, line);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      }
    });
    push_any(&mut holder, &mut element).then_some(holder)
 }
@@ -576,32 +776,56 @@ pub fn remove(ids: &[u64]) {
 pub fn join(stack: *mut RawDiv) {
    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
       let panels = PANELS.lock().unwrap_or_else(PoisonError::into_inner);
+      let tune = crate::panel_tune::get();
       let mut room = Vec::new();
       // The Quest bar goes first, above the panels: its room comes before
       // theirs once a pass has drawn one.
       let mut top = 0.0;
       if QUEST_SEEN.get()
-         && let Some(spacer) = spacer(QUEST_PX)
+         && let Some(spacer) = spacer(tune.quest_room)
       {
          room.push(spacer);
-         top = QUEST_PX;
+         top = tune.quest_room;
       }
+      let short: Vec<bool> = panels.iter().map(|panel| tune.compact_panels && short(panel)).collect();
       let mut cards = Vec::new();
-      for panel in panels.iter() {
-         let px = height(panel);
-         if let Some((card, spacer)) = card(panel, top, px).zip(spacer(px)) {
+      for (index, block) in blocks(&short).into_iter().enumerate() {
+         let first = index == 0 && top <= 0.0;
+         let (built, px) = match block {
+            Block::Card(at) => {
+               let px = height(&panels[at]);
+               (card(&panels[at], top, px, first), px)
+            },
+            Block::Line(from, to) => {
+               let px = line_height();
+               (line_card(&panels[from..to], top, px, first), px)
+            },
+         };
+         if let Some((card, spacer)) = built.zip(spacer(px)) {
             room.push(spacer);
             cards.push(card);
             top += px;
          }
       }
-      let count = cards.len();
+      let count = panels.len();
       drop(panels);
+      // The open Quest card's room, under the panels and over its bar.
+      let open = *QUEST_OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+      if tune.quest_flow
+         && !QUEST_SEEN.get()
+         && let Some(open) = open
+         && let Some(spacer) = sized_spacer(match open {
+            QuestRoom::Discord(px) => gpui_px(px),
+            QuestRoom::Tuned => zoomed(tune.quest_open),
+         })
+      {
+         room.push(spacer);
+      }
       if room.is_empty() {
          return;
       }
       TOLD.call_once(|| {
-         log::info!("user panel: drew {count} panels");
+         log::info!("user panel: drew {count} panels in {} cards", cards.len());
       });
       // SAFETY: `stack` holds the div `Div::id` just returned, and gets back
       // the div it becomes.
@@ -612,15 +836,131 @@ pub fn join(stack: *mut RawDiv) {
    }));
 }
 
+/// How the panels lay out: a card each, or a run of short ones on one line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+   Card(usize),
+   /// Panels `from..to`.
+   Line(usize, usize),
+}
+
+/// The panels in order, runs of `short` ones as lines.
+fn blocks(short: &[bool]) -> Vec<Block> {
+   let mut blocks = Vec::new();
+   let mut at = 0;
+   while at < short.len() {
+      if short[at] {
+         let from = at;
+         while at < short.len() && short[at] {
+            at += 1;
+         }
+         blocks.push(Block::Line(from, at));
+      } else {
+         blocks.push(Block::Card(at));
+         at += 1;
+      }
+   }
+   blocks
+}
+
+/// Whether `panel` is only a one-line title and a one-line subtitle.
+fn short(panel: &Panel) -> bool {
+   panel.image.is_none()
+      && panel.progress.is_none()
+      && panel.buttons.is_empty()
+      && !panel.title.contains('\n')
+      && !panel.subtitle.contains('\n')
+}
+
+/// How tall a line of short panels draws, with its line under it.
+fn line_height() -> f32 {
+   2.0f32.mul_add(LINE_PAD_PX, LINE_TEXT_PX) + 1.0
+}
+
 /// The room one panel takes in the stack.
 fn spacer(px: f32) -> Option<RawDiv> {
+   sized_spacer(zoomed(px))
+}
+
+fn sized_spacer(height: u64) -> Option<RawDiv> {
    let mut spacer = raw_div()?;
    style_div(&mut spacer, |s| {
       s.length(s.at.size[0], W_FULL);
-      s.length(s.at.size[1], zoomed(px));
+      s.length(s.at.size[1], height);
       s.float(s.at.flex_shrink, 0.0);
    });
    Some(spacer)
+}
+
+/// A card's box over its spacer: `px` tall from `top`, with the line under
+/// it, and the opaque fill when `panel_fill` is on. The first card rounds
+/// its top corners like the Quest card.
+fn card_box(card: &mut RawDiv, top: f32, px: f32, first: bool) {
+   let tune = crate::panel_tune::get();
+   let palette = mana_theme::sunbird_palette();
+   let line = mana_theme::color_to_hsla(palette.border, None);
+   let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
+   style_div(card, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], zoomed(top));
+      s.length(s.at.inset[1], gpui_px(0.0));
+      s.length(s.at.inset[3], gpui_px(0.0));
+      s.length(s.at.size[1], zoomed(px));
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+      s.length(s.at.border_widths[2], gpui_px(1.0));
+      s.hsla(s.at.border_color, line);
+      if tune.panel_fill {
+         s.solid_background(fill);
+         if first {
+            s.lengths(&s.at.corner_radii[..2], zoomed(tune.quest_radius));
+         }
+      }
+   });
+}
+
+/// Short panels on one line, each title then its subtitle in the muted
+/// color, a dot between panels, cut off at the card's edge.
+fn line_card(panels: &[Panel], top: f32, px: f32, first: bool) -> Option<RawDiv> {
+   let palette = mana_theme::sunbird_palette();
+   let text = mana_theme::color_to_hsla(palette.text, None);
+   let muted = mana_theme::color_to_hsla(palette.text_muted, None);
+   let mut card = h_row(LINE_GAP_PX, false)?;
+   card_box(&mut card, top, px, first);
+   style_div(&mut card, |s| {
+      s.set(s.at.align_items, ALIGN_CENTER);
+      s.length(s.at.padding[0], zoomed(LINE_PAD_PX));
+      s.length(s.at.padding[2], zoomed(LINE_PAD_PX));
+      s.length(s.at.padding[1], zoomed(PAD_PX));
+      s.length(s.at.padding[3], zoomed(PAD_PX));
+   });
+   for (index, panel) in panels.iter().enumerate() {
+      if index > 0 {
+         card = push_div(card, line_text(LINE_SEP, muted)?);
+      }
+      if !panel.title.is_empty() {
+         card = push_div(card, line_text(&panel.title, text)?);
+      }
+      if !panel.subtitle.is_empty() {
+         card = push_div(card, line_text(&panel.subtitle, muted)?);
+      }
+   }
+   Some(card)
+}
+
+/// One piece of a line of short panels.
+fn line_text(text: &str, color: [f32; 4]) -> Option<RawDiv> {
+   let mut label = raw_div()?;
+   style_div(&mut label, |s| {
+      s.length(s.at.font_size, zoomed(LINE_FONT_PX));
+      s.length(s.at.line_height, zoomed(LINE_TEXT_PX));
+      s.hsla(s.at.text_color, color);
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+   });
+   let mut text = str_to_any(text)?;
+   push_any(&mut label, &mut text);
+   Some(label)
 }
 
 /// The account buttons' row, wrapping onto as many lines as the column takes.
@@ -650,27 +990,28 @@ fn account_buttons() -> Option<RawDiv> {
 
 /// Panel `index`: its title over its subtitle, then its buttons spread across
 /// the width, set off from what follows by a line in the theme's border color.
-/// It has no background of its own, so it shows the account area's.
-fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
+/// It has an opaque fill of its own (see [`card_box`]).
+fn card(panel: &Panel, top: f32, px: f32, first: bool) -> Option<RawDiv> {
    let palette = mana_theme::sunbird_palette();
    let line = mana_theme::color_to_hsla(palette.border, None);
    let icon = mana_theme::color_to_hsla(palette.icon, None);
    let accent = mana_theme::color_to_hsla(palette.accent, None);
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
    let mut card = v_stack(GAP_PX)?;
-   style_div(&mut card, |s| {
-      s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], zoomed(top));
-      s.length(s.at.inset[1], gpui_px(0.0));
-      s.length(s.at.inset[3], gpui_px(0.0));
-      s.length(s.at.size[1], zoomed(px));
-      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
-      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
-      s.lengths(&s.at.padding, zoomed(PAD_PX));
-      s.length(s.at.border_widths[2], gpui_px(1.0));
-      s.hsla(s.at.border_color, line);
-   });
+   card_box(&mut card, top, px, first);
+   style_div(&mut card, |s| s.lengths(&s.at.padding, zoomed(PAD_PX)));
    card = push_div(card, heading(panel)?);
+   let faces = FACES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .find(|(known, _)| *known == panel.id)
+      .map(|(_, faces)| faces.clone());
+   if let Some(faces) = faces
+      && let Some(row) = face_row(&faces, accent, muted)
+   {
+      card = push_div(card, row);
+   }
    if let Some(progress) = &panel.progress {
       card = push_div(card, progress_bar(progress, line, accent, muted)?);
    }
@@ -712,6 +1053,59 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
       row = push_div(row, frame);
    }
    Some(push_div(row, text))
+}
+
+/// A row of round pictures ringed in the theme's accent color, then a `+n`
+/// chip in its muted text color for the people past them.
+fn face_row(faces: &Faces, ring: [f32; 4], muted: [f32; 4]) -> Option<RawDiv> {
+   let (urls, more) = faces.shown();
+   let mut row = h_row(FACE_GAP_PX, false)?;
+   style_div(&mut row, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.size[1], zoomed(FACE_PX));
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.align_items, ALIGN_CENTER);
+   });
+   let inner = FACE_PX - 2.0 * FACE_RING_PX;
+   for url in urls {
+      let Some(mut image) = image_any(url, inner, inner, inner / 2.0) else {
+         continue;
+      };
+      let mut face = raw_div()?;
+      style_div(&mut face, |s| {
+         s.length(s.at.size[0], zoomed(FACE_PX));
+         s.length(s.at.size[1], zoomed(FACE_PX));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+         s.lengths(&s.at.corner_radii, zoomed(FACE_PX / 2.0));
+         s.lengths(&s.at.border_widths, gpui_px(FACE_RING_PX));
+         s.hsla(s.at.border_color, ring);
+      });
+      push_any(&mut face, &mut image);
+      row = push_div(row, face);
+   }
+   if more > 0 {
+      let mut chip = h_row(0.0, false)?;
+      style_div(&mut chip, |s| {
+         s.length(s.at.size[1], zoomed(FACE_PX));
+         s.length(s.at.min_size[0], zoomed(FACE_PX));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.align_items, ALIGN_CENTER);
+         s.length(s.at.padding[1], zoomed(6.0));
+         s.length(s.at.padding[3], zoomed(6.0));
+         s.lengths(&s.at.corner_radii, zoomed(FACE_PX / 2.0));
+         s.lengths(&s.at.border_widths, gpui_px(FACE_RING_PX));
+         s.hsla(s.at.border_color, muted);
+         s.length(s.at.font_size, zoomed(12.0));
+         s.length(s.at.line_height, zoomed(16.0));
+         s.hsla(s.at.text_color, muted);
+      });
+      let mut text = str_to_any(&format!("+{more}"))?;
+      push_any(&mut chip, &mut text);
+      row = push_div(row, chip);
+   }
+   Some(row)
 }
 
 /// A bar in the theme's border color filled in its accent color, over a row
@@ -844,7 +1238,38 @@ fn press(id: u64) {
 
 #[cfg(test)]
 mod tests {
-   use super::fits;
+   use super::{
+      Block,
+      QuestRoom,
+      blocks,
+      fits,
+      quest_room,
+   };
+
+   #[test]
+   fn runs_of_short_panels_share_a_line() {
+      assert_eq!(blocks(&[]), vec![]);
+      assert_eq!(blocks(&[true, true]), vec![Block::Line(0, 2)]);
+      assert_eq!(
+         blocks(&[true, false, true, true, false]),
+         vec![Block::Line(0, 1), Block::Card(1), Block::Line(2, 4), Block::Card(4)]
+      );
+   }
+
+   #[test]
+   fn a_line_is_shorter_than_one_card() {
+      let card = super::FRAME_PX + super::TEXT_PX;
+      assert!(super::line_height() < card / 1.5);
+   }
+
+   #[test]
+   fn the_quest_card_takes_room_only_while_open() {
+      assert_eq!(quest_room(None, false), None);
+      assert_eq!(quest_room(Some(Some(280.0)), true), None);
+      assert_eq!(quest_room(Some(Some(280.0)), false), Some(QuestRoom::Discord(280.0)));
+      assert_eq!(quest_room(Some(Some(12.0)), false), Some(QuestRoom::Tuned));
+      assert_eq!(quest_room(Some(None), false), Some(QuestRoom::Tuned));
+   }
 
    #[test]
    fn the_stack_leaves_the_rail_only_with_room_for_the_account_row() {
@@ -854,6 +1279,20 @@ mod tests {
       assert!(!fits(328.0, 73.0, 8.0));
       // The narrowest the resize handle allows.
       assert!(!fits(264.0, 73.0, 8.0));
+   }
+
+   #[test]
+   fn faces_past_twelve_join_the_chip() {
+      let faces = super::Faces {
+         urls: (0..15).map(|n| format!("https://cdn.discordapp.com/embed/avatars/{}.png", n % 6)).collect(),
+         more: 2,
+      };
+      let (urls, more) = faces.shown();
+      assert_eq!(urls.len(), super::MAX_FACES);
+      assert_eq!(more, 5);
+      let few = super::Faces { urls: vec!["a".into()], more: 0 };
+      assert_eq!(few.shown(), (&["a".to_owned()][..], 0));
+      assert!(super::Faces::default().is_empty());
    }
 
    #[test]

@@ -57,6 +57,7 @@ mod plugin_page;
 mod plugins;
 mod theme_store;
 mod themes;
+pub mod virtual_list;
 #[cfg(windows)]
 mod window_card;
 
@@ -539,11 +540,6 @@ enum OpenMenu {
    Developer,
 }
 
-/// Cards the Plugins tab builds on one draw. Every card calls Discord's
-/// GPUI builders, so building all of them stalls the page at a few hundred
-/// installed plugins; the rest wait behind Show more.
-const PLUGINS_PAGE: usize = 40;
-
 #[derive(Clone)]
 struct UiState {
    tab:                 Tab,
@@ -551,7 +547,6 @@ struct UiState {
    open_menu:           OpenMenu,
    source_filter:       Option<String>,
    developer_filter:    Option<String>,
-   plugins_shown:       usize,
    catalog_filter:      Option<CatalogGroup>,
    catalog_filter_open: bool,
    #[cfg(any(windows, target_os = "linux"))]
@@ -578,7 +573,6 @@ impl Default for UiState {
          open_menu:           OpenMenu::None,
          source_filter:       None,
          developer_filter:    None,
-         plugins_shown:       PLUGINS_PAGE,
          catalog_filter:      None,
          catalog_filter_open: false,
          #[cfg(any(windows, target_os = "linux"))]
@@ -623,6 +617,8 @@ enum Action {
    ToggleStaff,
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// "Always allow native code from plugins" back to its default, off.
+   ResetNativeAutoAllow,
    /// A Window card switch.
    #[cfg(windows)]
    SetWindowSwitch(fn(&mut crate::window::WindowConfig, bool)),
@@ -636,7 +632,16 @@ enum Action {
    SetAllPlugins(bool),
    OpenDevTools,
    JoinServer,
+   /// An Install updates automatically or Restart automatically switch.
+   #[cfg(windows)]
+   SetUpdateSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// A HaloCord update button.
+   #[cfg(windows)]
+   HaloCordUpdate(general::HaloCordStep),
+   /// Upstream's update buttons; on Windows HaloCord's own updater replaces them.
+   #[cfg_attr(windows, allow(dead_code))]
    CheckUpdates,
+   #[cfg_attr(windows, allow(dead_code))]
    ApplyUpdates,
    RestartSunbird,
    RestartWithoutPlugins,
@@ -644,7 +649,6 @@ enum Action {
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
    TogglePlugin(String),
-   ShowMorePlugins,
    EditPluginCode(String),
    OpenInstallUrl,
    InstallFromFile,
@@ -751,6 +755,15 @@ unsafe fn switch_callback(
             crate::settings::refresh();
          },
          #[cfg(windows)]
+         Action::SetUpdateSetting(set) => {
+            crate::config::update(|config| set(config, on));
+            std::thread::spawn(|| {
+               crate::config::save_or_report();
+               crate::halocord_update::settings_changed();
+            });
+            crate::settings::refresh();
+         },
+         #[cfg(windows)]
          Action::SetWindowSwitch(set) => {
             crate::window::update(|config| set(config, on));
             crate::settings::refresh();
@@ -828,7 +841,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter = filter;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleFilterMenu => {
@@ -842,7 +854,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetSourceFilter(source) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.source_filter = source;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleSourceMenu => {
@@ -856,7 +867,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetDeveloperFilter(developer) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.developer_filter = developer;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleDeveloperMenu => {
@@ -876,24 +886,29 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.catalog_filter_open = !ui.catalog_filter_open;
          },
-         Action::ShowMorePlugins => {
-            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.plugins_shown = ui.plugins_shown.saturating_add(PLUGINS_PAGE);
-         },
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
          Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
-               log::warn!("sunbird: open invite: {err}");
+               log::warn!("halocord: open invite: {err}");
             }
          },
+         #[cfg(windows)]
+         Action::HaloCordUpdate(step) => general::run_halocord_step(step),
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => update::check_now(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
+         Action::ResetNativeAutoAllow => {
+            crate::config::update(|config| {
+               config.native_auto_allow = crate::config::LauncherConfig::default().native_auto_allow;
+            });
+            std::thread::spawn(crate::config::save_or_report);
+            crate::settings::refresh();
+         },
          // Restarting exits the process, so it runs off Discord's UI thread.
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);
@@ -1172,6 +1187,15 @@ impl Style {
    /// A one-byte enum field.
    pub fn set(&self, field: usize, value: u8) {
       self.put(field, value);
+   }
+
+   /// A one-byte enum field as it stands, None past the refinement.
+   pub fn byte(&self, field: usize) -> Option<u8> {
+      if field >= self.at.bytes {
+         return None;
+      }
+      // SAFETY: as in `put`, and the read is inside the refinement.
+      Some(unsafe { self.ptr.add(field).read() })
    }
 
    /// An `Option<Length>` or similar 8-byte field, [`gpui_px`] or [`W_FULL`].
@@ -2559,19 +2583,29 @@ pub fn native_select(
 /// # Safety
 /// `ss` points to a live `SharedString`.
 pub unsafe fn shared_str(ss: *const SharedString) -> Option<String> {
+   // SAFETY: the caller's.
+   let bytes = unsafe { shared_bytes(ss) }?;
+   str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+/// The bytes of a `SharedString` Discord lends a callback, uncopied, for
+/// hooks that run on every element.
+///
+/// # Safety
+/// `ss` points to a live `SharedString` that outlives `'a`.
+pub unsafe fn shared_bytes<'a>(ss: *const SharedString) -> Option<&'a [u8]> {
    // SAFETY: the caller's `SharedString`, whose tag says where its bytes are.
-   let bytes = unsafe {
+   unsafe {
       let ss = &*ss;
-      match ss.tag {
+      Some(match ss.tag {
          SharedString::STATIC => slice::from_raw_parts(ss.ptr, ss.len),
          SharedString::ARC => slice::from_raw_parts(ss.ptr.add(16), ss.len),
          len @ 0..SharedString::STATIC => {
             slice::from_raw_parts(ptr::from_ref(ss).cast::<u8>().add(1), len.into())
          },
          _ => return None,
-      }
-   };
-   str::from_utf8(bytes).ok().map(str::to_owned)
+      })
+   }
 }
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].
@@ -3223,8 +3257,16 @@ pub fn render_sunbird_page(
       .unwrap_or_else(PoisonError::into_inner)
       .clone();
    ui.tab = ui.tab.or_general();
+   let started = std::time::Instant::now();
    let plugins = phoenix_runtime::plugins();
    page::render(&b, &ui, &plugins, sret, window, app);
+   if ui.tab == Tab::Plugins {
+      virtual_list::record(
+         started.elapsed(),
+         plugins::BUILT.load(std::sync::atomic::Ordering::Relaxed),
+         plugins.len(),
+      );
+   }
    true
 }
 
@@ -3293,7 +3335,7 @@ fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
 }
 
 /// Where `plugin` was ported from, from its catalog meta when it has one.
-/// A bundled plugin comes from Sunbird itself, and every `hc-` plugin
+/// A bundled plugin is labelled "Built in", and every `hc-` plugin
 /// arrived through the `HaloCord` catalog.
 fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
    plugin
@@ -3303,7 +3345,7 @@ fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
       .filter(|source| !source.trim().is_empty())
       .or_else(|| {
          if !plugin.installed {
-            Some("Sunbird")
+            Some("Built in")
          } else if plugin.name.starts_with("hc-") {
             Some("HaloCord")
          } else {
@@ -3484,6 +3526,6 @@ mod tests {
       assert_eq!(developer_of(&plugin), Some("zt"));
       plugin.installed = false;
       plugin.header.source = None;
-      assert_eq!(source_of(&plugin), Some("Sunbird"));
+      assert_eq!(source_of(&plugin), Some("Built in"));
    }
 }

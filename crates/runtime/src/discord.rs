@@ -103,7 +103,55 @@ pub fn command_deadline() -> Option<Instant> {
 /// libdiscord's named command `name` with `args` (a JSON object), through
 /// the client's own command runner. Returns the command's `ok` value as JSON.
 pub fn command(name: &str, args: &str) -> Result<String, DiscordError> {
+   if name == MEDIA_STATS && no_arguments(args) {
+      return MEDIA_STATS_REPLY.get_or(Instant::now(), || run_command(None, name, args));
+   }
    run_command(None, name, args)
+}
+
+/// The voice engine's stats, about 100 KB of JSON. It refreshes them about
+/// once a second, so the level sampler and every plugin asking within
+/// [`MEDIA_STATS_FRESH`] share one reply instead of each building and
+/// copying its own.
+const MEDIA_STATS: &str = "voice_media_stats";
+const MEDIA_STATS_FRESH: Duration = Duration::from_millis(1000);
+static MEDIA_STATS_REPLY: Fresh = Fresh::new(MEDIA_STATS_FRESH);
+
+fn no_arguments(args: &str) -> bool {
+   serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(args)
+      .is_ok_and(|args| args.is_empty())
+}
+
+/// One reply kept for `fresh`. Failures are never kept, and the lock is not
+/// held while the command runs, so two callers missing at once both ask.
+struct Fresh {
+   fresh: Duration,
+   kept:  Mutex<Option<(Instant, String)>>,
+}
+
+impl Fresh {
+   const fn new(fresh: Duration) -> Self {
+      Self {
+         fresh,
+         kept: Mutex::new(None),
+      }
+   }
+
+   fn get_or(
+      &self,
+      now: Instant,
+      ask: impl FnOnce() -> Result<String, DiscordError>,
+   ) -> Result<String, DiscordError> {
+      let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner).clone();
+      if let Some((at, reply)) = kept
+         && now.saturating_duration_since(at) < self.fresh
+      {
+         return Ok(reply);
+      }
+      let reply = ask()?;
+      *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = Some((now, reply.clone()));
+      Ok(reply)
+   }
 }
 
 /// [`command`] on the client of the signed-in account `account` (a user id),
@@ -892,6 +940,44 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn a_fresh_reply_is_shared_and_a_stale_one_asked_again() {
+      let fresh = Fresh::new(Duration::from_millis(1000));
+      let start = Instant::now();
+      let asks = std::cell::Cell::new(0);
+      let ask = |text: &str| {
+         asks.set(asks.get() + 1);
+         Ok::<_, DiscordError>(text.to_owned())
+      };
+      assert_eq!(fresh.get_or(start, || ask("a")).ok().as_deref(), Some("a"));
+      let soon = start + Duration::from_millis(999);
+      assert_eq!(fresh.get_or(soon, || ask("b")).ok().as_deref(), Some("a"));
+      assert_eq!(asks.get(), 1);
+      let later = start + Duration::from_millis(1000);
+      assert_eq!(fresh.get_or(later, || ask("c")).ok().as_deref(), Some("c"));
+      assert_eq!(asks.get(), 2);
+   }
+
+   #[test]
+   fn a_failed_reply_is_never_kept() {
+      let fresh = Fresh::new(Duration::from_secs(60));
+      let start = Instant::now();
+      assert!(fresh.get_or(start, || Err(DiscordError::NotStarted)).is_err());
+      assert_eq!(
+         fresh.get_or(start, || Ok("ok".to_owned())).ok().as_deref(),
+         Some("ok")
+      );
+   }
+
+   #[test]
+   fn only_an_empty_argument_object_shares_the_stats() {
+      assert!(no_arguments("{}"));
+      assert!(no_arguments(" { } "));
+      assert!(!no_arguments(r#"{"connection":"stream"}"#));
+      assert!(!no_arguments(""));
+      assert!(!no_arguments("[]"));
+   }
 
    #[test]
    fn a_held_request_waits_for_its_verdict() {

@@ -50,6 +50,7 @@ use crate::{
       sunbird_palette,
    },
    modal,
+   panel_tune::Tune,
 };
 
 /// A plugin's button, as drawn: its icon when it has one Sunbird can draw,
@@ -112,8 +113,12 @@ const ALIGN_CENTER: u8 = 4;
 const JUSTIFY_CENTER: u8 = 4;
 /// `CursorStyle::PointingHand`.
 const CURSOR_POINTING_HAND: u8 = 5;
-/// A server's icon is this wide, and so are the buttons.
+/// A server's icon is this wide, and so are the buttons, unless
+/// `panel-tune.conf` says otherwise.
+#[cfg(test)]
 const BUTTON_PX: f32 = 48.0;
+/// The height of a count badge in a button's corner.
+const BADGE_PX: f32 = 16.0;
 const FONT_PX: f32 = 11.0;
 const ICON_PX: f32 = 20.0;
 /// Beside a label the icon shrinks to what Vencord's ServerListIndicators
@@ -127,14 +132,13 @@ const LINE_PX: f32 = FONT_PX + 3.0;
 /// One line of label sits in a box as tall as an icon alone, so a row of
 /// pills lines up.
 const LABEL_MIN_PX: f32 = ICON_PX;
-/// The widest a pill grows for its label: the 72 px rail less a little air.
-const WIDEST_PX: f32 = 64.0;
 const SEMIBOLD: f32 = 600.0;
 
-/// How a pill makes room for its label, so nothing is cut off.
+/// How a pill makes room for its label inside the rail's blob width, so
+/// every pill in the column has the same width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Layout {
-   /// The pill's own width.
+   /// The pill's own width, always the blob's.
    width:   f32,
    /// The icon stands over the label instead of beside it.
    stacked: bool,
@@ -161,25 +165,26 @@ fn text_px(text: &str) -> f32 {
       * FONT_PX
 }
 
-fn layout(parts: &Parts<'_>) -> Layout {
+fn layout(parts: &Parts<'_>, blob: f32) -> Layout {
    let Some(text) = parts.text else {
       return Layout {
-         width:   BUTTON_PX,
+         width:   blob,
          stacked: false,
          wrap:    None,
       };
    };
    let text = text_px(text);
-   if parts.icon && LABELLED_ICON_PX + ICON_GAP_PX + text <= PAD_X_PX.mul_add(-2.0, BUTTON_PX) {
+   let room = PAD_X_PX.mul_add(-2.0, blob);
+   if parts.icon && LABELLED_ICON_PX + ICON_GAP_PX + text <= room {
       return Layout {
-         width:   BUTTON_PX,
+         width:   blob,
          stacked: false,
          wrap:    None,
       };
    }
-   let room = PAD_X_PX.mul_add(-2.0, WIDEST_PX);
+   // A long label wraps inside the blob rather than widening it.
    Layout {
-      width:   PAD_X_PX.mul_add(2.0, text).clamp(BUTTON_PX, WIDEST_PX),
+      width:   blob,
       stacked: parts.icon,
       wrap:    (text > room).then_some(room),
    }
@@ -333,14 +338,35 @@ extern "C" fn item(
 /// Everything is built before Home moves, so nothing that can fail runs
 /// while `sret` is empty.
 fn decorate(sret: *mut RawAnyElement) {
+   let tune = crate::panel_tune::get();
    let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
    buttons.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-   let pills = buttons
-      .iter()
-      .filter_map(|button| pill(button).map(|cell| (button.id, button.label.clone(), cell)))
-      .collect::<Vec<_>>();
+   let mut cells = Vec::new();
+   let mut at = 0;
+   while at < buttons.len() {
+      let first = &buttons[at];
+      let run = if tune.rail_stack && is_count(first, &tune) {
+         buttons[at..]
+            .iter()
+            .take_while(|button| button.name == first.name && is_count(button, &tune))
+            .count()
+      } else {
+         1
+      };
+      let group = &buttons[at..at + run];
+      let cell = if run > 1 { stack(group, &tune) } else { pill(first, &tune) };
+      if let Some(cell) = cell {
+         let label = group
+            .iter()
+            .map(|button| button.label.trim())
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ");
+         cells.push((first.id, label, cell));
+      }
+      at += run;
+   }
    drop(buttons);
-   if pills.is_empty() {
+   if cells.is_empty() {
       return;
    }
    let Some(mut column) = v_stack(GAP_PX) else {
@@ -358,42 +384,40 @@ fn decorate(sret: *mut RawAnyElement) {
       unsafe { ptr::write(sret, home) };
       return;
    }
-   for (id, label, pill) in pills {
+   for (id, label, cell) in cells {
       if crate::composer::buttons::tooltips_ready() {
          if let Some(mut any) =
-            crate::composer::buttons::wrap_tooltip(pill, id, &label, "sunbird-server-list")
+            crate::composer::buttons::wrap_tooltip(cell, id, &label, "sunbird-server-list")
          {
             push_any(&mut column, &mut any);
          }
       } else {
-         column = push_div(column, pill);
+         column = push_div(column, cell);
       }
    }
    write_any(column, sret);
 }
 
-/// A button as wide as a server's icon, its icon and label small and centered
-/// on the surface the server list's own controls use.
-fn pill(button: &Button) -> Option<RawDiv> {
-   let mut parts = parts(&button.label, button.icon.is_some())?;
+/// Whether a button is an icon with a short number or word, which fits a
+/// badge or one row of a stacked button.
+fn is_count(button: &Button, tune: &Tune) -> bool {
+   let text = button.label.trim();
+   button.icon.is_some()
+      && !text.is_empty()
+      && LABELLED_ICON_PX + ICON_GAP_PX + text_px(text) <= PAD_X_PX.mul_add(-2.0, tune.rail_blob)
+}
+
+/// A button shaped like a server folder: `width` wide, at least as tall as
+/// the rail's blobs, on the surface the rail's own controls use.
+fn blob(id: u64, width: f32, stacked: bool, tune: &Tune) -> Option<RawDiv> {
    let palette = sunbird_palette();
-   let color = color_to_hsla(palette.text_muted, None);
-   // A build that cannot draw SVGs shows the label alone, or nothing.
-   let icon_px = if parts.text.is_some() { LABELLED_ICON_PX } else { ICON_PX };
-   let mut icon = button
-      .icon
-      .and_then(|path| svg_any(path, gpui_px(icon_px), color));
-   if icon.is_none() {
-      parts.icon = false;
-      parts.text?;
-   }
-   let layout = layout(&parts);
-   let gap = if parts.icon && parts.text.is_some() { ICON_GAP_PX } else { 0.0 };
-   let mut pill = if layout.stacked { v_stack(0.0)? } else { h_row(gap, false)? };
-   style_div(&mut pill, |s| {
-      s.length(s.at.size[0], gpui_px(layout.width));
-      s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(PAD_Y_PX));
-      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+   let mut blob = if stacked { v_stack(0.0)? } else { h_row(0.0, false)? };
+   style_div(&mut blob, |s| {
+      s.length(s.at.size[0], gpui_px(width));
+      s.length(s.at.min_size[0], gpui_px(width));
+      s.length(s.at.min_size[1], gpui_px(tune.rail_blob));
+      s.lengths(&s.at.corner_radii, gpui_px(tune.rail_radius));
+      s.float(s.at.flex_shrink, 0.0);
       s.set(s.at.justify_content, JUSTIFY_CENTER);
       s.set(s.at.align_items, ALIGN_CENTER);
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
@@ -401,39 +425,124 @@ fn pill(button: &Button) -> Option<RawDiv> {
    });
    #[cfg(all(windows, x86_desktop))]
    gpui::hover_background(
-      &mut pill,
-      &format!("sunbird-server-list-button-{}", button.id),
+      &mut blob,
+      &format!("sunbird-server-list-button-{id}"),
       color_to_hsla(palette.bg_surface.mix(palette.text, 0.10), None),
    );
+   #[cfg(not(all(windows, x86_desktop)))]
+   let _ = id;
+   Some(blob)
+}
+
+/// A line of label at [`FONT_PX`] semibold, wrapped at `wrap` when given.
+fn label(text: &str, color: [f32; 4], wrap: Option<f32>, min_height: f32) -> Option<RawDiv> {
+   let mut label = h_row(0.0, false)?;
+   style_div(&mut label, |s| {
+      if let Some(width) = wrap {
+         s.length(s.at.size[0], gpui_px(width));
+      }
+      s.length(s.at.min_size[1], gpui_px(min_height));
+      s.set(s.at.align_items, ALIGN_CENTER);
+      s.set(s.at.justify_content, JUSTIFY_CENTER);
+      s.length(s.at.font_size, gpui_px(FONT_PX));
+      s.length(s.at.line_height, gpui_px(LINE_PX));
+      s.hsla(s.at.text_color, color);
+      if let Some(field) = s.at.font_weight {
+         // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
+         s.float(field, SEMIBOLD);
+      }
+   });
+   let mut text = str_to_any(text)?;
+   push_any(&mut label, &mut text).then_some(label)
+}
+
+/// A count in the bottom-right corner of a button, like a folder's unread
+/// badge.
+fn badge(text: &str) -> Option<RawDiv> {
+   let palette = sunbird_palette();
+   let mut badge = label(text, color_to_hsla(palette.bg_code, Some(1.0)), None, BADGE_PX)?;
+   style_div(&mut badge, |s| {
+      s.set(s.at.position, gpui::POSITION_ABSOLUTE);
+      let [_, right, bottom, _] = s.at.inset;
+      s.lengths(&[right, bottom], gpui_px(0.0));
+      s.length(s.at.min_size[0], gpui_px(BADGE_PX));
+      s.length(s.at.size[1], gpui_px(BADGE_PX));
+      s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
+      s.lengths(&s.at.corner_radii, gpui_px(BADGE_PX / 2.0));
+      s.solid_background(color_to_hsla(palette.accent, Some(1.0)));
+   });
+   Some(badge)
+}
+
+/// A plugin's counts in one button, each an icon beside its number on its
+/// own row, like Vencord's ServerListIndicators. A press on a row is that
+/// count's press.
+fn stack(group: &[Button], tune: &Tune) -> Option<RawDiv> {
+   let color = color_to_hsla(sunbird_palette().text_muted, None);
+   let mut blob = blob(group.first()?.id, tune.rail_blob, true, tune)?;
+   for button in group {
+      let mut row = h_row(ICON_GAP_PX, false)?;
+      style_div(&mut row, |s| {
+         s.set(s.at.align_items, ALIGN_CENTER);
+         s.set(s.at.justify_content, JUSTIFY_CENTER);
+      });
+      if let Some(mut icon) = button
+         .icon
+         .and_then(|path| svg_any(path, gpui_px(LABELLED_ICON_PX), color))
+      {
+         push_any(&mut row, &mut icon);
+      }
+      row = push_div(row, label(button.label.trim(), color, None, LINE_PX)?);
+      // The id is never 0, so the data pointer is never null.
+      modal::listen_mouse_down(&mut row, button.id as *mut u8, &PRESS_VTBL);
+      blob = push_div(blob, row);
+   }
+   Some(blob)
+}
+
+/// A button shaped like a server folder: its icon in the middle, with a
+/// short label as a badge in the corner. A long label wraps inside the
+/// blob's width.
+fn pill(button: &Button, tune: &Tune) -> Option<RawDiv> {
+   let mut parts = parts(&button.label, button.icon.is_some())?;
+   let color = color_to_hsla(sunbird_palette().text_muted, None);
+   let counted = is_count(button, tune);
+   // A build that cannot draw SVGs shows the label alone, or nothing.
+   let icon_px = if parts.text.is_some() && !counted { LABELLED_ICON_PX } else { tune.rail_icon };
+   let mut icon = button
+      .icon
+      .and_then(|path| svg_any(path, gpui_px(icon_px), color));
+   if icon.is_none() {
+      parts.icon = false;
+      parts.text?;
+   }
+   let badged = parts.icon && counted;
+   let layout = if badged {
+      Layout {
+         width:   tune.rail_blob,
+         stacked: false,
+         wrap:    None,
+      }
+   } else {
+      layout(&parts, tune.rail_blob)
+   };
+   let mut pill = blob(button.id, layout.width, layout.stacked, tune)?;
+   if !layout.stacked && parts.icon && parts.text.is_some() && !badged {
+      style_div(&mut pill, |s| s.length(s.at.gap[0], gpui_px(ICON_GAP_PX)));
+   }
    if let Some(icon) = icon.as_mut()
       && !push_any(&mut pill, icon)
    {
       return None;
    }
    if let Some(text) = parts.text {
-      let mut label = h_row(0.0, false)?;
-      style_div(&mut label, |s| {
-         if let Some(width) = layout.wrap {
-            s.length(s.at.size[0], gpui_px(width));
-         }
-         // A label of more lines makes the pill taller.
+      pill = if badged {
+         push_div(pill, badge(text)?)
+      } else {
+         // A label of more lines makes the button taller.
          let height = if layout.stacked { LINE_PX } else { LABEL_MIN_PX };
-         s.length(s.at.min_size[1], gpui_px(height));
-         s.set(s.at.align_items, ALIGN_CENTER);
-         s.set(s.at.justify_content, JUSTIFY_CENTER);
-         s.length(s.at.font_size, gpui_px(FONT_PX));
-         s.length(s.at.line_height, gpui_px(LINE_PX));
-         s.hsla(s.at.text_color, color);
-         if let Some(field) = s.at.font_weight {
-            // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
-            s.float(field, SEMIBOLD);
-         }
-      });
-      let mut text = str_to_any(text)?;
-      if !push_any(&mut label, &mut text) {
-         return None;
-      }
-      pill = push_div(pill, label);
+         push_div(pill, label(text, color, layout.wrap, height)?)
+      };
    }
    // The id is never 0, so the data pointer is never null.
    modal::listen_mouse_down(&mut pill, button.id as *mut u8, &PRESS_VTBL);
@@ -509,19 +618,41 @@ fn worker() -> Option<&'static mpsc::Sender<u64>> {
 mod tests {
    use super::{
       BUTTON_PX,
+      Button,
+      Tune,
+      is_count,
       ICON_GAP_PX,
       LABELLED_ICON_PX,
       Layout,
       PAD_X_PX,
       Parts,
-      WIDEST_PX,
       layout,
       parts,
       text_px,
    };
 
    fn laid(label: &str, icon: bool) -> Layout {
-      layout(&parts(label, icon).expect("the button shows something"))
+      layout(&parts(label, icon).expect("the button shows something"), BUTTON_PX)
+   }
+
+   fn counted(label: &str, icon: bool) -> bool {
+      let button = Button {
+         id:    1,
+         label: label.to_owned(),
+         icon:  icon.then_some("icon"),
+         name:  "plugin".to_owned(),
+      };
+      is_count(&button, &Tune::default())
+   }
+
+   #[test]
+   fn short_counts_with_an_icon_become_badges() {
+      for count in ["1", "13", "115", "8888"] {
+         assert!(counted(count, true), "{count}");
+      }
+      assert!(!counted("13", false));
+      assert!(!counted("", true));
+      assert!(!counted("27 online", true));
    }
 
    #[test]
@@ -544,23 +675,21 @@ mod tests {
    }
 
    #[test]
-   fn words_widen_the_pill_before_they_wrap() {
-      let online = laid("27 online", false);
-      assert!(online.width > BUTTON_PX && online.width <= WIDEST_PX, "{online:?}");
-      assert_eq!(online.wrap, None);
-      for label in ["115 servers", "999 online now"] {
+   fn words_wrap_inside_the_blob_instead_of_widening_it() {
+      for label in ["27 online", "115 servers", "26 online 115 servers", "999 online now"] {
          let layout = laid(label, false);
-         assert!((layout.width - WIDEST_PX).abs() < f32::EPSILON, "{label}: {layout:?}");
-         assert!(layout.wrap.is_some(), "{label}: {layout:?}");
+         assert!((layout.width - BUTTON_PX).abs() < f32::EPSILON, "{label}: {layout:?}");
+         assert_eq!(layout.wrap, Some(PAD_X_PX.mul_add(-2.0, BUTTON_PX)), "{label}");
       }
    }
 
    #[test]
-   fn every_pill_stays_inside_the_rail() {
-      for label in ["", "1", "999 online", "a very long label from a plugin"] {
+   fn every_pill_has_the_blob_width() {
+      for label in ["", "1", "15", "999 online", "a very long label from a plugin"] {
          for icon in [true, false] {
             if parts(label, icon).is_some() {
-               assert!(laid(label, icon).width <= WIDEST_PX, "{label}");
+               let width = laid(label, icon).width;
+               assert!((width - BUTTON_PX).abs() < f32::EPSILON, "{label}: {width}");
             }
          }
       }

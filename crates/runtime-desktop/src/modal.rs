@@ -1298,6 +1298,10 @@ pub const PHASE_CAPTURE: u8 = 1;
 ///
 /// Rust ABI like [`scrim_press`]: `call(self, window, cx)`.
 unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, _app: *mut c_void) {
+   // The account buttons' menu sits over any modal, so Escape closes it first.
+   if crate::panel_menu::close() {
+      return;
+   }
    // A stale entry lives until the next frame, so this may find none open.
    let _ = std::panic::catch_unwind(close_active);
 }
@@ -1306,7 +1310,7 @@ unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, _app: *mut c_voi
 /// `name`, so Escape closes it before what it is drawn over.
 ///
 /// Runs only from a view's render, where `register` finds the view.
-fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
+pub(crate) fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
    let Some(stack) = DISMISS_STACK.get() else {
       return;
    };
@@ -2836,6 +2840,10 @@ unsafe extern "C" fn overlay_render_detour(
             // SAFETY: Discord's live window and app during the workspace render.
             for notices in unsafe { crate::notices::build(window, app) } {
                push_overlay(sret, notices);
+            }
+            // SAFETY: as above.
+            for div in unsafe { crate::panel_menu::build(window, app) } {
+               push_overlay(sret, div);
             }
          });
       }
