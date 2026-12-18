@@ -55,6 +55,7 @@ mod markup;
 mod page;
 mod plugin_page;
 mod plugins;
+mod theme_store;
 mod themes;
 #[cfg(windows)]
 mod window_card;
@@ -668,6 +669,8 @@ enum Action {
    OpenPluginsFolder,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
+   /// A Theme Marketplace button.
+   Store(theme_store::Step),
 }
 
 /// What the channel switch's prompt buttons do.
@@ -953,6 +956,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ThemeCode(file) => themes::open_theme_code(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
+         Action::Store(step) => theme_store::run(step),
          Action::InstallCatalog(name) => {
             std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
          },

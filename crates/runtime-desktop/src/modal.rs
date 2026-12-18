@@ -1019,6 +1019,7 @@ struct FieldEntities {
    url:    Option<RawEntity>,
    code:   Option<RawEntity>,
    search: Option<RawEntity>,
+   store:  Option<RawEntity>,
 }
 
 impl FieldEntities {
@@ -1027,6 +1028,7 @@ impl FieldEntities {
          FieldSlot::Url => &mut self.url,
          FieldSlot::Code => &mut self.code,
          FieldSlot::Search => &mut self.search,
+         FieldSlot::StoreSearch => &mut self.store,
       }
    }
 }
@@ -1036,6 +1038,7 @@ static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
       url:    None,
       code:   None,
       search: None,
+      store:  None,
    })
 });
 
@@ -1199,6 +1202,7 @@ enum FieldSlot {
    Url,
    Code,
    Search,
+   StoreSearch,
 }
 
 /// A text box drawn on a page, and what it holds.
@@ -1215,6 +1219,22 @@ pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> 
    // SAFETY: called from the settings section's render on the GPUI main
    // thread, with its live `app` and `window`.
    let ent = unsafe { ensure_field_entity(app, window, FieldSlot::Search, PLACEHOLDER) }?;
+   // SAFETY: as above, and the field's entity is not leased while the section
+   // renders.
+   let text = unsafe { read_field_text(app, &ent) }.unwrap_or_default();
+   // SAFETY: `ent` is the live search field's entity.
+   let element = unsafe { field_element(tf, ent, None, PLACEHOLDER) };
+   Some(PageField { element, text })
+}
+
+/// The theme store's search box on the Themes tab, apart from the plugins'
+/// one so each keeps its own text.
+pub fn store_search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> {
+   const PLACEHOLDER: &str = "Search themes by name, author, or tag...";
+   let tf = FIELD_SYM.get()?;
+   // SAFETY: called from the settings section's render on the GPUI main
+   // thread, with its live `app` and `window`.
+   let ent = unsafe { ensure_field_entity(app, window, FieldSlot::StoreSearch, PLACEHOLDER) }?;
    // SAFETY: as above, and the field's entity is not leased while the section
    // renders.
    let text = unsafe { read_field_text(app, &ent) }.unwrap_or_default();

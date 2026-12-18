@@ -137,7 +137,7 @@ pub(super) fn set_filter(filter: ThemeFilter) {
 
 /// Shows `result` on the tab, and a failure as a toast too in case the page
 /// is gone, then redraws the page.
-fn report(result: Result<String, String>) {
+pub(super) fn report(result: Result<String, String>) {
    let notice = match result {
       Ok(done) => {
          log::info!("sunbird themes: {done}");
@@ -1204,8 +1204,13 @@ const fn node(key: u32, kind: PageKind) -> PageNode {
 }
 
 /// The import buttons and the last action's result, then a card per theme
-/// the filter keeps. QuickCSS lives on the HaloCord tab.
-pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
+/// the filter keeps, then the Theme Marketplace. QuickCSS lives on the
+/// HaloCord tab.
+pub(super) fn render_tab(
+   b: &Builder,
+   root: RawDiv,
+   store_search: Option<crate::modal::PageField>,
+) -> RawDiv {
    let supported = mana_theme::is_supported();
    let installed = gpui_theme::list(&looks::themes_dir());
    let active = looks::shown_file();
@@ -1214,6 +1219,8 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       .filter(|theme| active.as_deref() == Some(theme.file.as_str()))
       .count();
    let root = b.push_div(root, toolbar(b, supported, installed.len(), on));
+   let files: std::collections::HashSet<String> =
+      installed.iter().map(|theme| theme.file.clone()).collect();
    let filter = theme_filter();
    let cards: Vec<super::RawDiv> = installed
       .into_iter()
@@ -1221,7 +1228,8 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       .map(|theme| card(b, theme, active.as_deref(), supported))
       .collect();
    let total = cards.len();
-   b.push_div(root, grid(b, "Themes", cards, filter.empty_text(), total))
+   let root = b.push_div(root, grid(b, "Themes", cards, filter.empty_text(), total));
+   super::theme_store::render(b, root, &files, store_search)
 }
 
 /// Quick CSS's status over the theme showing, its editor button, and its
