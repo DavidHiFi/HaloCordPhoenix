@@ -61,6 +61,10 @@ const IDLE_TICK: Duration = Duration::from_secs(1);
 /// How long a `voice_media_stats` read is reused. The voice engine refreshes
 /// it about once a second, and one read is about 100 KB of JSON.
 const STATS_FRESH: Duration = Duration::from_millis(1000);
+/// How long the sampler reuses a `voice_state` read. The meters tick up to
+/// 30 times a second, but who is in which call and muted changes far less
+/// often, and a quarter second is too short to see.
+const STATE_FRESH: Duration = Duration::from_millis(250);
 /// The level that counts as silence.
 const SILENT_DB: f32 = -100.0;
 /// Stream audio has no speaking flag, so a level above this counts as one.
@@ -469,6 +473,9 @@ struct Sampler {
    /// Whether the account deafened itself.
    deafened:      bool,
    me:            Option<u64>,
+   /// The last `voice_state` and when it was read, `None` inside while out
+   /// of a call.
+   state:         Option<(Instant, Option<State>)>,
    stats:         Option<(Instant, Vec<Heard>)>,
 }
 
@@ -482,11 +489,20 @@ impl Sampler {
       now_ms: u64,
       streams: bool,
    ) -> Option<Vec<Level>> {
-      let state = engine
-         .call("voice_state", json!({}))
-         .map(|state| parse_state(&state))
-         .ok()
-         .filter(|state| state.connected);
+      let kept = self
+         .state
+         .filter(|(at, _)| now.saturating_duration_since(*at) < STATE_FRESH);
+      let state = if let Some((_, state)) = kept {
+         state
+      } else {
+         let state = engine
+            .call("voice_state", json!({}))
+            .map(|state| parse_state(&state))
+            .ok()
+            .filter(|state| state.connected);
+         self.state = Some((now, state));
+         state
+      };
       self.muted = state
          .as_ref()
          .is_some_and(|state| state.muted || state.self_mute || state.self_deaf);
@@ -1527,17 +1543,46 @@ mod tests {
       let engine = Fake::default();
       engine.in_call();
       let mut sampler = Sampler::default();
-      let now = Instant::now();
-      assert!(sampler.step(&engine, now, 0, false).is_some());
+      let start = Instant::now();
+      let at = |reads: u32| start + STATE_FRESH * reads;
+      assert!(sampler.step(&engine, at(0), 0, false).is_some());
       engine.reply("voice_state", json!({ "connected": false }));
-      assert_eq!(sampler.step(&engine, now, 0, false), Some(Vec::new()));
-      assert_eq!(sampler.step(&engine, now, 0, false), None);
+      assert_eq!(sampler.step(&engine, at(1), 0, false), Some(Vec::new()));
+      assert_eq!(sampler.step(&engine, at(2), 0, false), None);
       engine.replies.borrow_mut().remove("voice_state");
       assert_eq!(
-         sampler.step(&engine, now, 0, false),
+         sampler.step(&engine, at(3), 0, false),
          None,
          "no engine is no call"
       );
+   }
+
+   #[test]
+   fn sampler_reuses_the_voice_state_for_a_quarter_second() {
+      let engine = Fake::default();
+      engine.in_call();
+      let mut sampler = Sampler::default();
+      let start = Instant::now();
+      for ms in [0, 66, 133, 200, 249] {
+         assert!(
+            sampler
+               .step(&engine, start + Duration::from_millis(ms), 0, false)
+               .is_some()
+         );
+      }
+      assert_eq!(engine.called("voice_state").len(), 1);
+      assert_eq!(
+         engine.called("voice_participants").len(),
+         5,
+         "speaking flags stay fresh every tick"
+      );
+      engine.reply("voice_state", json!({ "connected": false }));
+      assert_eq!(
+         sampler.step(&engine, start + STATE_FRESH, 0, false),
+         Some(Vec::new()),
+         "leaving the call shows within a quarter second"
+      );
+      assert_eq!(engine.called("voice_state").len(), 2);
    }
 
    #[test]
