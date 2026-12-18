@@ -2555,19 +2555,29 @@ pub fn native_select(
 /// # Safety
 /// `ss` points to a live `SharedString`.
 pub unsafe fn shared_str(ss: *const SharedString) -> Option<String> {
+   // SAFETY: the caller's.
+   let bytes = unsafe { shared_bytes(ss) }?;
+   str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+/// The bytes of a `SharedString` Discord lends a callback, uncopied, for
+/// hooks that run on every element.
+///
+/// # Safety
+/// `ss` points to a live `SharedString` that outlives `'a`.
+pub unsafe fn shared_bytes<'a>(ss: *const SharedString) -> Option<&'a [u8]> {
    // SAFETY: the caller's `SharedString`, whose tag says where its bytes are.
-   let bytes = unsafe {
+   unsafe {
       let ss = &*ss;
-      match ss.tag {
+      Some(match ss.tag {
          SharedString::STATIC => slice::from_raw_parts(ss.ptr, ss.len),
          SharedString::ARC => slice::from_raw_parts(ss.ptr.add(16), ss.len),
          len @ 0..SharedString::STATIC => {
             slice::from_raw_parts(ptr::from_ref(ss).cast::<u8>().add(1), len.into())
          },
          _ => return None,
-      }
-   };
-   str::from_utf8(bytes).ok().map(str::to_owned)
+      })
+   }
 }
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].

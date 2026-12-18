@@ -306,20 +306,26 @@ unsafe extern "C" fn element_id_detour(
       .get()
       .expect("the detour only runs once ELEMENT_ID is set");
    let inside = INSIDE.with_borrow(Option::is_some);
-   let account = crate::composer::buttons::chevrons_hidden() && crate::user_panel::inside();
+   let account = crate::panel_fit::account_row();
    // SAFETY: the caller's `ElementId`, read before `Div::id` takes it.
-   let name = ((inside || account) && !id.is_null()).then(|| unsafe { element_name(id) }).flatten();
+   let bytes = (!id.is_null()).then(|| unsafe { element_bytes(id) }).flatten();
+   let fit = bytes.and_then(|bytes| crate::panel_fit::fit_for(bytes, account));
+   let name = bytes
+      .filter(|_| inside || account)
+      .and_then(|bytes| std::str::from_utf8(bytes).ok())
+      .map(str::to_owned);
    // SAFETY: forwards `Div::id`'s own arguments.
    let out = unsafe { orig(out, div, id) };
-   if let Some(name) = name
-      && !out.is_null()
-   {
+   if out.is_null() {
+      return out;
+   }
+   if let Some(fit) = fit {
+      crate::panel_fit::apply(fit, out);
+   }
+   if let Some(name) = name {
       if account && name.ends_with(CHEVRON) {
          // SAFETY: `out` holds the div `Div::id` just returned.
          hide(unsafe { &mut *out });
-      } else if account && PAIRS.contains(&name.as_str()) {
-         // SAFETY: as above.
-         even_box(unsafe { &mut *out });
       }
       note(name.as_bytes(), out);
    }
@@ -329,28 +335,6 @@ unsafe extern "C" fn element_id_detour(
 /// The end of the name Discord gives the device menu arrow beside Mute and
 /// Deafen.
 const CHEVRON: &str = "-chevron";
-
-/// The account row's Mute and Deafen pairs, each a button and its arrow.
-const PAIRS: [&str; 2] = ["account-input-pair", "account-output-pair"];
-
-/// Gives a Mute or Deafen pair, its arrow hidden, a box as wide as the gear's
-/// with the button centred in it, so the three sit evenly apart.
-fn even_box(div: &mut RawDiv) {
-   const CENTER: u8 = 4;
-   static TOLD: std::sync::Once = std::sync::Once::new();
-   let width = crate::panel_tune::get().pair_width;
-   if width <= 0.0 {
-      return;
-   }
-   gpui::style_div(div, |s| {
-      s.length(s.at.size[0], gpui::zoomed(width));
-      s.length(s.at.min_size[0], gpui::zoomed(width));
-      s.set(s.at.justify_content, CENTER);
-      s.set(s.at.align_items, CENTER);
-      s.float(s.at.flex_shrink, 0.0);
-   });
-   TOLD.call_once(|| log::info!("user panel: Mute and Deafen in {width} px boxes"));
-}
 
 /// Takes `div` out of its row. The button around it may set its own display
 /// when it draws, so it also leaves the layout and draws clear.
@@ -370,14 +354,14 @@ fn hide(div: &mut RawDiv) {
    TOLD.call_once(|| log::info!("user panel: device menu arrows hidden"));
 }
 
-/// The name of an `ElementId::Name`.
+/// The name of an `ElementId::Name`, uncopied.
 ///
 /// # Safety
 ///
-/// `id` points to a live `ElementId`.
-unsafe fn element_name(id: *const u8) -> Option<String> {
+/// `id` points to a live `ElementId` that outlives `'a`.
+unsafe fn element_bytes<'a>(id: *const u8) -> Option<&'a [u8]> {
    // SAFETY: the caller's `ElementId`, whose name sits after its tag.
-   unsafe { (id.read() == ELEMENT_NAME).then(|| gpui::shared_str(id.add(8).cast())).flatten() }
+   unsafe { (id.read() == ELEMENT_NAME).then(|| gpui::shared_bytes(id.add(8).cast())).flatten() }
 }
 
 /// Keeps the styles of the div `Div::id` just named `id` when it is a voice

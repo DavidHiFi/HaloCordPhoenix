@@ -104,6 +104,8 @@ mod observers;
 mod onboarding;
 mod os;
 mod panel_footer;
+#[cfg(x86_desktop)]
+mod panel_fit;
 mod panel_tune;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
