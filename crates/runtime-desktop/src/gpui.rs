@@ -622,6 +622,8 @@ enum Action {
    ToggleStaff,
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// "Always allow native code from plugins" back to its default, off.
+   ResetNativeAutoAllow,
    /// A Window card switch.
    #[cfg(windows)]
    SetWindowSwitch(fn(&mut crate::window::WindowConfig, bool)),
@@ -891,6 +893,13 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::CheckUpdates => update::check_now(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
+         Action::ResetNativeAutoAllow => {
+            crate::config::update(|config| {
+               config.native_auto_allow = crate::config::LauncherConfig::default().native_auto_allow;
+            });
+            std::thread::spawn(crate::config::save_or_report);
+            crate::settings::refresh();
+         },
          // Restarting exits the process, so it runs off Discord's UI thread.
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);

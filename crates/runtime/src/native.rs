@@ -335,8 +335,50 @@ fn store(consent: &Consent) {
    }
 }
 
-/// Forgets that the user let `plugin` run native code, for an uninstall or a
-/// new copy installed by hand.
+/// Whether `launcher.conf`'s last `native_auto_allow=` line is `true`: the
+/// "Always allow native code from plugins" switch, which accepts every
+/// plugin's native code without asking. Read on each question, so the switch
+/// takes effect at once.
+#[must_use]
+pub fn auto_allow() -> bool {
+   home()
+      .and_then(|home| std::fs::read_to_string(home.join("launcher.conf")).ok())
+      .is_some_and(|text| auto_allow_in(&text))
+}
+
+fn auto_allow_in(text: &str) -> bool {
+   text
+      .lines()
+      .filter_map(|line| line.split_once('='))
+      .filter(|(key, _)| key.trim() == "native_auto_allow")
+      .last()
+      .is_some_and(|(_, value)| value.trim() == "true")
+}
+
+/// Accepts `plugin`'s native code with no dialog when [`auto_allow`] is on,
+/// saving it as an Allow would. Returns whether it did.
+fn auto_accept(plugin: &str) -> bool {
+   if !auto_allow() {
+      return false;
+   }
+   let mut consent = accepted();
+   if !consent.contains_key(plugin) {
+      consent.insert(plugin.to_owned(), Accepted::default());
+      store(&consent);
+      log::info!("{plugin} runs native code: allowed by \"Always allow native code\"");
+   }
+   DECLINED
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .remove(plugin);
+   PINNING
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .insert(plugin.to_owned());
+   true
+}
+
+/// Forgets that the user let `plugin` run native code, for an uninstall.
 pub fn forget(plugin: &str) {
    let mut consent = accepted();
    if consent.remove(plugin).is_some() {
@@ -365,7 +407,10 @@ pub fn grant(plugin: &str, permissions: Permissions) -> Permissions {
    let Permissions::Declared(mut declared) = permissions else {
       return permissions;
    };
-   if declared.contains(&Permission::Native) && !accepted().contains_key(plugin) {
+   if declared.contains(&Permission::Native)
+      && !accepted().contains_key(plugin)
+      && !auto_accept(plugin)
+   {
       declared.remove(&Permission::Native);
       ask(plugin, None);
    }
@@ -381,6 +426,7 @@ pub fn declined(plugin: &str) -> bool {
       .unwrap_or_else(PoisonError::into_inner)
       .contains(plugin)
       && !accepted().contains_key(plugin)
+      && !auto_allow()
 }
 
 /// Asks again whether `plugin` may run native code, after a "Not Now" this
@@ -396,7 +442,7 @@ pub fn ask_again(plugin: &str) {
 /// Whether the user accepted `plugin`'s native code. Wasm plugins import the
 /// grant, so they ask through this when they first load a library.
 pub(crate) fn allowed(plugin: &str) -> bool {
-   let allowed = accepted().contains_key(plugin);
+   let allowed = accepted().contains_key(plugin) || auto_accept(plugin);
    if !allowed {
       ask(plugin, None);
    }
@@ -425,6 +471,13 @@ fn library_allowed(owner: &str, sha256: &str) -> bool {
 /// plugin is accepted already. Asks on its own thread, since the dialog blocks
 /// and the engine is held.
 fn ask(plugin: &str, library: Option<&str>) {
+   if auto_accept(plugin) {
+      if let Some(sha256) = library {
+         library_allowed(plugin, sha256);
+      }
+      crate::reload(plugin);
+      return;
+   }
    let key = library.map_or_else(|| plugin.to_owned(), |sha256| format!("{plugin}/{sha256}"));
    if !ASKED
       .lock()
@@ -1509,7 +1562,23 @@ pub fn add_api<'js>(ctx: &Ctx<'js>, plugin: &str, native: &Object<'js>) -> rquic
 
 #[cfg(test)]
 mod tests {
-   use super::read_consent;
+   use super::{
+      auto_allow_in,
+      read_consent,
+   };
+
+   #[test]
+   fn auto_allow_reads_the_last_line() {
+      assert!(!auto_allow_in(""));
+      assert!(!auto_allow_in("native_auto_allow=false\n"));
+      assert!(auto_allow_in(
+         "onboarded=true\r\nnative_auto_allow = true\r\n"
+      ));
+      assert!(!auto_allow_in(
+         "native_auto_allow=true\nnative_auto_allow=false\n"
+      ));
+      assert!(!auto_allow_in("native_auto_allow=1\n"));
+   }
 
    #[test]
    fn reads_consent_from_before_per_library_consent() {

@@ -43,6 +43,8 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
+   root = heading(b, root, "Plugins");
+   root = b.push_div(root, native_card(b));
    #[cfg(windows)]
    {
       root = heading(b, root, "Window");
@@ -145,6 +147,38 @@ fn developer_card(b: &Builder) -> RawDiv {
       ),
    );
    dev_card
+}
+
+/// Whether plugins' native code loads without asking, with its warning and
+/// reset.
+fn native_card(b: &Builder) -> RawDiv {
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "sunbird-native-auto-allow",
+         "Always allow native code from plugins",
+         Some(
+            "Plugins that ask to run native code load without asking. Warning: native code can do \
+             anything Discord can, so only install plugins you trust.",
+         ),
+         crate::config::load().native_auto_allow,
+         Action::SetStartupSetting(|config, on| config.native_auto_allow = on),
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   b.push_div(
+      card,
+      b.action_row(
+         "sunbird-native-auto-allow-reset",
+         "Reset",
+         "Puts this back to its default: off, so Sunbird asks first.",
+         "Reset",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ResetNativeAutoAllow,
+      ),
+   )
 }
 
 /// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.

@@ -19,43 +19,47 @@ use phoenix_ui_desktop::Autostart;
 #[expect(clippy::struct_excessive_bools, reason = "the config's keys are flags")]
 pub struct LauncherConfig {
    /// The first-launch modal was answered or dismissed.
-   pub onboarded:          bool,
+   pub onboarded:           bool,
    /// The OS starts Sunbird's launcher at login.
-   pub auto_start:         bool,
+   pub auto_start:          bool,
    /// Windows opens Discord in the tray at login.
-   pub start_minimized:    bool,
+   pub start_minimized:     bool,
    /// The launcher downloads a newer loader before each start.
-   pub auto_update:        bool,
+   pub auto_update:         bool,
    /// The loader rewrites `build_expiry`'s state so the build never reads
    /// as expired. On by default; an alpha install outlives its build stamp.
-   pub patch_build_expiry: bool,
+   pub patch_build_expiry:  bool,
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
-   pub developer_mode:     bool,
+   pub developer_mode:      bool,
    /// Keeps Discord on the build `web/discord.json` pins: the Developer Mode
    /// manifest picker won't install a newer build, which Sunbird's hooks
    /// aren't checked against yet. On by default.
    pub hold_discord_at_pin: bool,
    /// Starts the debug shell at launch, for holders of the token file only,
    /// so tools reach it without dev tools or `SUNBIRD_DEVTOOLS`.
-   pub debug_shell:        bool,
+   pub debug_shell:         bool,
+   /// Loads every plugin's native code without asking first (the runtime
+   /// reads `native_auto_allow` itself). Off by default.
+   pub native_auto_allow:   bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
-   pub channel:            Channel,
+   pub channel:             Channel,
 }
 
 impl Default for LauncherConfig {
    fn default() -> Self {
       Self {
-         onboarded:          false,
-         auto_start:         true,
-         start_minimized:    false,
-         auto_update:        true,
-         patch_build_expiry: true,
-         developer_mode:     false,
+         onboarded:           false,
+         auto_start:          true,
+         start_minimized:     false,
+         auto_update:         true,
+         patch_build_expiry:  true,
+         developer_mode:      false,
          hold_discord_at_pin: true,
-         debug_shell:        false,
-         channel:            Channel::Stable,
+         debug_shell:         false,
+         native_auto_allow:   false,
+         channel:             Channel::Stable,
       }
    }
 }
@@ -87,6 +91,7 @@ impl LauncherConfig {
             "developer_mode" => config.developer_mode = value,
             "hold_discord_at_pin" => config.hold_discord_at_pin = value,
             "debug_shell" => config.debug_shell = value,
+            "native_auto_allow" => config.native_auto_allow = value,
             _ => {},
          }
       }
@@ -95,17 +100,23 @@ impl LauncherConfig {
 
    #[must_use]
    pub fn render(self) -> String {
-      let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\nhold_discord_at_pin={}\ndebug_shell={}\n",
-         self.onboarded,
-         self.auto_start,
-         self.start_minimized,
-         self.auto_update,
-         self.patch_build_expiry,
-         self.developer_mode,
-         self.hold_discord_at_pin,
-         self.debug_shell
-      );
+      let mut text = String::new();
+      for (key, value) in [
+         ("onboarded", self.onboarded),
+         ("auto_start", self.auto_start),
+         ("start_minimized", self.start_minimized),
+         ("auto_update", self.auto_update),
+         ("patch_build_expiry", self.patch_build_expiry),
+         ("developer_mode", self.developer_mode),
+         ("hold_discord_at_pin", self.hold_discord_at_pin),
+         ("debug_shell", self.debug_shell),
+         ("native_auto_allow", self.native_auto_allow),
+      ] {
+         text.push_str(key);
+         text.push('=');
+         text.push_str(if value { "true" } else { "false" });
+         text.push('\n');
+      }
       text.push_str("channel=");
       text.push_str(self.channel.name());
       text.push('\n');
@@ -132,9 +143,7 @@ fn path() -> Option<PathBuf> {
 pub fn read(home: &std::path::Path) -> Option<LauncherConfig> {
    match std::fs::read_to_string(home.join("launcher.conf")) {
       Ok(text) => Some(LauncherConfig::parse(&text)),
-      Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-         Some(LauncherConfig::default())
-      },
+      Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(LauncherConfig::default()),
       Err(_) => None,
    }
 }
@@ -233,6 +242,7 @@ mod tests {
             && !defaults.developer_mode
             && defaults.hold_discord_at_pin
             && !defaults.debug_shell
+            && !defaults.native_auto_allow
             && defaults.channel == Channel::Stable
       );
    }
@@ -240,15 +250,16 @@ mod tests {
    #[test]
    fn round_trips_and_skips_junk() {
       let config = LauncherConfig {
-         onboarded:          true,
-         auto_start:         false,
-         start_minimized:    true,
-         auto_update:        false,
-         patch_build_expiry: false,
-         developer_mode:     true,
+         onboarded:           true,
+         auto_start:          false,
+         start_minimized:     true,
+         auto_update:         false,
+         patch_build_expiry:  false,
+         developer_mode:      true,
          hold_discord_at_pin: false,
-         debug_shell:        true,
-         channel:            Channel::Prerelease,
+         debug_shell:         true,
+         native_auto_allow:   true,
+         channel:             Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(
