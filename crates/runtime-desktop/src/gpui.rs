@@ -3302,7 +3302,7 @@ fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
 }
 
 /// Where `plugin` was ported from, from its catalog meta when it has one.
-/// A bundled plugin comes from Sunbird itself, and every `hc-` plugin
+/// A bundled plugin is labelled "Built in", and every `hc-` plugin
 /// arrived through the `HaloCord` catalog.
 fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
    plugin
@@ -3312,7 +3312,7 @@ fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
       .filter(|source| !source.trim().is_empty())
       .or_else(|| {
          if !plugin.installed {
-            Some("Sunbird")
+            Some("Built in")
          } else if plugin.name.starts_with("hc-") {
             Some("HaloCord")
          } else {
@@ -3493,6 +3493,6 @@ mod tests {
       assert_eq!(developer_of(&plugin), Some("zt"));
       plugin.installed = false;
       plugin.header.source = None;
-      assert_eq!(source_of(&plugin), Some("Sunbird"));
+      assert_eq!(source_of(&plugin), Some("Built in"));
    }
 }

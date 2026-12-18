@@ -49,7 +49,7 @@ const FILTERS: [PluginFilter; 3] = [
    PluginFilter::Disabled,
 ];
 
-const KNOWN_SOURCES: [&str; 5] = ["HaloCord", "TestCord", "Equicord", "Vencord", "Sunbird"];
+const KNOWN_SOURCES: [&str; 5] = ["HaloCord", "TestCord", "Equicord", "Vencord", "Built in"];
 
 /// The filters, the install buttons and the bulk controls, then the plugin
 /// grid.
