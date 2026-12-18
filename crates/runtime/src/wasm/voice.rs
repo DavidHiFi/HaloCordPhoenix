@@ -1185,6 +1185,7 @@ mod tests {
       LevelWatch,
       Participant,
       SILENT_DB,
+      STATE_FRESH,
       Sampler,
       SoloPlan,
       WATCHES,
