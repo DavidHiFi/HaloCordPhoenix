@@ -643,7 +643,10 @@ enum Action {
    /// A HaloCord update button.
    #[cfg(windows)]
    HaloCordUpdate(general::HaloCordStep),
+   /// Upstream's update buttons; on Windows HaloCord's own updater replaces them.
+   #[cfg_attr(windows, allow(dead_code))]
    CheckUpdates,
+   #[cfg_attr(windows, allow(dead_code))]
    ApplyUpdates,
    RestartSunbird,
    RestartWithoutPlugins,
