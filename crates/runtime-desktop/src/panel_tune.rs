@@ -51,6 +51,20 @@ pub struct Tune {
    pub footer_ping:    bool,
    pub footer_memory:  bool,
    pub footer_uptime:  bool,
+   /// The ping, as a dot and `42ms`, on the line under the account name.
+   pub name_ping:      bool,
+   /// Plugin cards that are only a title and a line, like the call timer and
+   /// voice quality, share one short line.
+   pub compact_panels: bool,
+   /// Every plugin card gets an opaque fill, so the channel list never reads
+   /// through it.
+   pub panel_fill:     bool,
+   /// The Quest bar sits in the stack's flow, so opening it pushes the stack
+   /// up instead of drawing over the cards and the channel list.
+   pub quest_flow:     bool,
+   /// The room an open Quest card takes above its bar, when Discord does not
+   /// size it itself.
+   pub quest_open:     f32,
    /// Seconds between ping readings outside a call.
    pub ping_every:     f32,
    /// The side of each button at the top of the server rail, like a folder.
@@ -80,6 +94,11 @@ const DEFAULT: Tune = Tune {
    footer_ping:   true,
    footer_memory: true,
    footer_uptime: true,
+   name_ping:     true,
+   compact_panels: true,
+   panel_fill:    true,
+   quest_flow:    true,
+   quest_open:    260.0,
    ping_every:    30.0,
    rail_blob:     48.0,
    rail_radius:   16.0,
@@ -138,6 +157,11 @@ impl Tune {
             "footer_ping" => set_on(&mut tune.footer_ping),
             "footer_memory" => set_on(&mut tune.footer_memory),
             "footer_uptime" => set_on(&mut tune.footer_uptime),
+            "name_ping" => set_on(&mut tune.name_ping),
+            "compact_panels" => set_on(&mut tune.compact_panels),
+            "panel_fill" => set_on(&mut tune.panel_fill),
+            "quest_flow" => set_on(&mut tune.quest_flow),
+            "quest_open" => set_px(&mut tune.quest_open),
             "ping_every" => set_px(&mut tune.ping_every),
             "rail_blob" => set_px(&mut tune.rail_blob),
             "rail_radius" => set_px(&mut tune.rail_radius),
@@ -244,6 +268,14 @@ mod tests {
       assert_eq!(Tune::parse("tooltip_delay = 600").tooltip_delay, 600);
       assert_eq!(Tune::parse("tooltip_delay=60000").tooltip_delay, 5000);
       assert_eq!(Tune::parse("tooltip_delay=fast").tooltip_delay, 250);
+   }
+
+   #[test]
+   fn the_stack_switches_default_on_and_turn_off_by_line() {
+      let tune = Tune::default();
+      assert!(tune.name_ping && tune.compact_panels && tune.panel_fill && tune.quest_flow);
+      let off = Tune::parse("name_ping=off\ncompact_panels=0\npanel_fill=no\nquest_flow=false");
+      assert!(!off.name_ping && !off.compact_panels && !off.panel_fill && !off.quest_flow);
    }
 
    #[test]

@@ -226,6 +226,9 @@ pub enum Tweak {
    /// The pictures of one message stand under each other instead of in a grid.
    /// Windows only.
    NoMosaic,
+   /// Discord's windows stay out of screenshots, screen recordings and screen
+   /// shares. Windows only.
+   HideFromCapture,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -296,6 +299,7 @@ impl FromStr for Tweak {
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,
          "no-mosaic" => Self::NoMosaic,
+         "hide-from-capture" => Self::HideFromCapture,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
@@ -1192,6 +1196,11 @@ pub trait Platform: Sync {
 
    fn remove_user_panel(&self, _id: u64) {}
 
+   /// Draws `urls` as a row of round pictures in wasm user panel `id`, then a
+   /// chip counting `more` beyond them, or takes the row away when both are
+   /// empty.
+   fn user_panel_faces(&self, _id: u64, _urls: &[String], _more: u32) {}
+
    /// Opens wasm page `id`. What the user does there reaches
    /// [`crate::wasm_page_event`].
    fn open_page(&self, _id: u64, _page: &PageSpec) -> Result<(), UiRefusal> {
@@ -1428,6 +1437,12 @@ pub trait Platform: Sync {
    /// it off Discord's UI threads.
    fn save_file(&self, _name: &str, _bytes: &[u8]) -> Result<bool, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The answer to the host state `name`, or `None` for a name this
+   /// platform doesn't answer.
+   fn host_state(&self, _name: &str) -> Option<String> {
+      None
    }
 
    /// Whether pages can hold `control`, drawn by the client's own component.

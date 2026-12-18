@@ -13,6 +13,8 @@ mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
+#[cfg(windows)]
+mod capture;
 mod channel_gate;
 mod channels;
 #[cfg(windows)]
@@ -81,6 +83,8 @@ mod role_click;
 mod gif_favorites;
 #[cfg(all(windows, x86_desktop))]
 mod gif_quality;
+#[cfg(windows)]
+mod host_state;
 #[cfg(all(windows, x86_desktop))]
 mod image_size;
 #[cfg(all(windows, x86_desktop))]
@@ -550,6 +554,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       selectable::install(&ix);
       edge_scroll::install(&ix);
+      gpui::virtual_list::install(&ix);
       panel_menu::install(&ix);
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
@@ -1190,7 +1195,12 @@ impl Platform for Desktop {
    }
 
    fn remove_user_panel(&self, id: u64) {
+      user_panel::faces(id, &[], 0);
       user_panel::remove(&[id]);
+   }
+
+   fn user_panel_faces(&self, id: u64, urls: &[String], more: u32) {
+      user_panel::faces(id, urls, more);
    }
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
@@ -1276,6 +1286,7 @@ impl Platform for Desktop {
          Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
          Tweak::ViewerWheelZoom if cfg!(all(windows, x86_desktop)) => Hold::ViewerWheelZoom,
          Tweak::NoMosaic if cfg!(all(windows, x86_desktop)) => Hold::NoMosaic,
+         Tweak::HideFromCapture if cfg!(windows) => Hold::HideFromCapture,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1322,7 +1333,8 @@ impl Platform for Desktop {
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
-         | Tweak::NoMosaic => {
+         | Tweak::NoMosaic
+         | Tweak::HideFromCapture => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
@@ -1633,6 +1645,18 @@ impl Platform for Desktop {
 
    fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
       Os::speech_voices()
+   }
+
+   fn host_state(&self, name: &str) -> Option<String> {
+      #[cfg(windows)]
+      {
+         host_state::get(name)
+      }
+      #[cfg(not(windows))]
+      {
+         let _ = name;
+         None
+      }
    }
 
    fn save_file(&self, name: &str, bytes: &[u8]) -> Result<bool, UiRefusal> {
