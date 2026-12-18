@@ -77,6 +77,8 @@ pub struct ComposerText {
    pub text:      usize,
    /// The selection's two byte offsets, consecutive words in either order.
    pub selection: usize,
+}
+
 /// How the runtime inserts text into the editor.
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 pub enum Insert {

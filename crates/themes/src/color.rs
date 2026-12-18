@@ -615,6 +615,8 @@ fn color_mix_operand(part: &str, depth: usize) -> Option<(Color, Option<f32>)> {
       return parse_css_color_inner(head.trim(), depth + 1).map(|color| (color, Some(pct)));
    }
    parse_css_color_inner(part, depth + 1).map(|color| (color, None))
+}
+
 #[cfg(test)]
 mod tests {
    use super::Color;

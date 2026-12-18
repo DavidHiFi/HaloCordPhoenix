@@ -2072,6 +2072,7 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
       key: String,
       on: bool,
    ) -> Result<(), String> {
+      off_thread(&owner(accessor), move || {
          crate::platform()
             .ok_or(crate::discord::DiscordError::NotStarted)
             .and_then(|platform| platform.set_account_switch(&key, on))
@@ -3823,6 +3824,8 @@ impl ui::Host for Guest {
          })
          .collect::<Vec<_>>();
       platform.set_channel_sidebar_rows(&self.plugin.name, &anchors);
+   }
+
    fn set_dm_list(&mut self, layout: ui::DmListLayout) -> Result<Resource<DmList>, ui::UiError> {
       let id = next_id();
       actions::set_dm_list(id, self.session.clone(), layout)?;
