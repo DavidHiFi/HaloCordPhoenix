@@ -827,6 +827,17 @@ impl Platform for Recorder {
       Ok(0)
    }
 
+   fn host_state(&self, name: &str) -> Option<String> {
+      if !self.asked("host_state", format!("host_state {name}")) {
+         return None;
+      }
+      match name {
+         "window-focused" => Some("true".to_owned()),
+         "system-theme" => Some("dark".to_owned()),
+         _ => None,
+      }
+   }
+
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
       if !self.asked("double_taps", format!("double_taps {on:?}")) {
          return Err(UiRefusal::NotOnThisPlatform);
