@@ -81,7 +81,7 @@ const MAX_CLOSURE: usize = 0x40;
 
 /// The Sunbird category's key and label in the sidebar.
 const SECTION_KEY: &CStr = c"SUNBIRD_SETTINGS_SECTION";
-const SECTION_TEXT: &CStr = c"Sunbird Settings";
+const SECTION_TEXT: &CStr = c"HaloCord Settings";
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(

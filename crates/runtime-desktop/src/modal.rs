@@ -2949,7 +2949,10 @@ unsafe extern "C" fn settings_layer_detour(
          let notices = unsafe { crate::notices::build(window, app) };
          (scrim, notices)
       });
-      if scrim.is_none() && notices.is_empty() {
+      // With the main surface see-through, Settings would show the chat's
+      // text through it, so it is laid on the theme's own base made solid.
+      let backing = crate::mana_theme::settings_backing();
+      if scrim.is_none() && notices.is_empty() && backing.is_none() {
          return;
       }
       if scrim.is_some() {
@@ -2962,6 +2965,9 @@ unsafe extern "C" fn settings_layer_detour(
          s.set(s.at.position, POSITION_ABSOLUTE);
          s.lengths(&s.at.inset, gpui_px(0.0));
          s.lengths(&s.at.size, W_FULL);
+         if let Some(argb) = backing {
+            s.solid_background(gpui::argb_to_hsla(argb));
+         }
       });
       // SAFETY: takes the rendered Settings `AnyElement` out of `sret`; a
       // replacement is written back below either way.

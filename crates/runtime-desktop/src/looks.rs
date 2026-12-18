@@ -90,6 +90,18 @@ pub fn active_file() -> Option<String> {
       .map_or_else(mana_theme::active_file, |theme| theme.file.clone())
 }
 
+/// The file the Themes tab shows as on. Like [`active_file`], but while a
+/// colour plugin's own CSS shows (Mocha Look's MochaCord colours), the file
+/// `themes.json` keeps on under it counts, as it is still on at the next start.
+pub fn shown_file() -> Option<String> {
+   let file = THEME
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .and_then(|theme| theme.file.clone());
+   file.or_else(mana_theme::active_file)
+}
+
 pub fn owns_file(owner: &Owner) -> bool {
    THEME
       .lock()

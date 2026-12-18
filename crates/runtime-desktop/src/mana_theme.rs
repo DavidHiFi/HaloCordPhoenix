@@ -100,6 +100,26 @@ static PENDING_APPLY: AtomicBool = AtomicBool::new(false);
 /// from the resolved active mode's palette.
 static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
+/// The solid `0xAARRGGBB` colour Settings is laid on while the window's main
+/// surface draws see-through (glass, or a shader theme), `0` while it is
+/// solid. Settings draws over the chat inside the same window, so no blur can
+/// reach behind it: a see-through main surface would leave the chat's text
+/// readable through every Settings page.
+static SETTINGS_BACKING: AtomicU32 = AtomicU32::new(0);
+
+/// What Settings is laid on, see [`SETTINGS_BACKING`].
+#[must_use]
+pub fn settings_backing() -> Option<u32> {
+   Some(SETTINGS_BACKING.load(Ordering::Acquire)).filter(|&argb| argb != 0)
+}
+
+/// The main surface's colour made solid, or `0` when it already is.
+fn backing_for(main: Option<Color>) -> u32 {
+   main.filter(|color| color.a < u8::MAX).map_or(0, |color| {
+      0xFF00_0000 | (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)
+   })
+}
+
 /// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
 /// `active_colors` changes so GPUI render passes never lock `STATE` or call
 /// `SemanticColors::get_mut`.
@@ -2000,6 +2020,10 @@ fn build_active_colors(
          }
       }
    }
+   let main = lookup_token_mut(hooks.get_mut, &mut table, "background-base-low")
+      // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
+      .map(|ptr| Color::from_rgba_u32(unsafe { ptr.read() }));
+   SETTINGS_BACKING.store(backing_for(main), Ordering::Release);
    (table, mode, hits, radius)
 }
 
@@ -2064,6 +2088,7 @@ mod tests {
    use super::{
       Flush,
       PENDING_APPLY,
+      backing_for,
       STATE,
       WATCH_STATE,
       apply_file,
@@ -2087,6 +2112,16 @@ mod tests {
    };
 
    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+   #[test]
+   fn settings_backing_only_under_a_see_through_main_surface() {
+      use phoenix_themes::Color;
+      let mocha = Color::rgb(0x1e, 0x1e, 0x2e);
+      assert_eq!(backing_for(Some(mocha)), 0);
+      assert_eq!(backing_for(None), 0);
+      assert_eq!(backing_for(Some(mocha.with_alpha(0))), 0xFF1E_1E2E);
+      assert_eq!(backing_for(Some(mocha.with_alpha(128))), 0xFF1E_1E2E);
+   }
 
    #[test]
    fn flip_table_to_dark_mirrors_every_word() {
