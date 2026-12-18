@@ -673,11 +673,18 @@ pub mod buttons {
                .active_fill
                .filter(|_| layout.colorful.contains(&button.owner)),
             hover:       layout.hover,
+            account:     true,
          };
          if let Some(cell) =
             icon_button_with(button, gpui_rems(sizes.icon), gpui_rems(sizes.pad), &look)
          {
-            ours = push_cell(ours, cell, button, "sunbird-account");
+            // With the panel menu's hover tracking found, its own tooltip
+            // shows, solid like Discord's, so Mana's would only double it.
+            ours = if crate::panel_menu::ready() {
+               push_div(ours, cell)
+            } else {
+               push_cell(ours, cell, button, "sunbird-account")
+            };
          }
       }
       drop(buttons);
@@ -721,6 +728,9 @@ pub mod buttons {
       active_fill: Option<u32>,
       /// ARGB of the hover box, else the theme's.
       hover:       Option<u32>,
+      /// An account row button: a right click opens its plugin's menu
+      /// instead of pressing it.
+      account:     bool,
    }
 
    /// A sounding button's background is rounded 0.5rem.
@@ -731,6 +741,7 @@ pub mod buttons {
       fill:        None,
       active_fill: None,
       hover:       None,
+      account:     false,
    };
 
    /// `row` with `cell` added, inside a tooltip of `button`'s label when
@@ -938,7 +949,12 @@ pub mod buttons {
          cell = push_div(cell, label);
       }
       // The id is never 0, so the data pointer is never null.
-      modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      if look.account {
+         modal::listen_mouse_down(&mut cell, button.id as *mut u8, &ACCOUNT_MOUSE_VTBL);
+         crate::panel_menu::track(&mut cell, button.id, &button.owner, &button.label);
+      } else {
+         modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      }
       Some(cell)
    }
 
@@ -955,6 +971,49 @@ pub mod buttons {
    };
 
    const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+
+   /// A press on an account row button, which carries its id like
+   /// [`MOUSE_VTBL`].
+   static ACCOUNT_MOUSE_VTBL: RcFnVtbl = RcFnVtbl::zst(account_press as *const c_void);
+
+   /// Where a `MouseDownEvent` keeps its button, and a right click's.
+   const EVENT_BUTTON: usize = 0x10;
+   const RIGHT_BUTTON: u8 = 3;
+
+   /// A right click opens the button's plugin menu, as TestCord's panel
+   /// buttons do; any other press works as on any plugin button.
+   ///
+   /// Rust ABI like [`mouse_press`].
+   unsafe fn account_press(
+      data: *const u8,
+      event: *mut u8,
+      phase: u8,
+      hitbox: *const c_void,
+      window: *const c_void,
+      app: *mut u8,
+   ) {
+      // SAFETY: GPUI passes the live `MouseDownEvent`.
+      let right = !event.is_null() && unsafe { event.add(EVENT_BUTTON).read() } == RIGHT_BUTTON;
+      if !right {
+         if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
+            crate::panel_menu::hide_tooltip();
+         }
+         // SAFETY: the same arguments, as GPUI passed them.
+         unsafe { mouse_press(data, event, phase, hitbox, window, app) };
+         return;
+      }
+      let _ = panic::catch_unwind(|| {
+         if phase != modal::PHASE_BUBBLE || !modal::hovered(hitbox, window) {
+            return;
+         }
+         // SAFETY: GPUI passes the live hitbox of the hovered button.
+         if let Some(bounds) = unsafe { crate::panel_menu::bounds_of(hitbox) } {
+            crate::panel_menu::open(data as u64, bounds);
+         }
+         // SAFETY: GPUI's live app, during its dispatch.
+         unsafe { modal::stop_propagation(app) };
+      });
+   }
 
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(

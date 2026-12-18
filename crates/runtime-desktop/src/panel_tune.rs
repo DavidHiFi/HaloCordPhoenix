@@ -52,6 +52,9 @@ pub struct Tune {
    pub rail_icon:      f32,
    /// A plugin's counts, like online friends and servers, share one button.
    pub rail_stack:     bool,
+   /// Milliseconds the pointer rests on an account button before its
+   /// tooltip shows, up to 5000.
+   pub tooltip_delay:  u16,
 }
 
 const DEFAULT: Tune = Tune {
@@ -69,6 +72,7 @@ const DEFAULT: Tune = Tune {
    rail_radius:   16.0,
    rail_icon:     22.0,
    rail_stack:    true,
+   tooltip_delay: 250,
 };
 
 impl Default for Tune {
@@ -122,6 +126,11 @@ impl Tune {
             "rail_radius" => set_px(&mut tune.rail_radius),
             "rail_icon" => set_px(&mut tune.rail_icon),
             "rail_stack" => set_on(&mut tune.rail_stack),
+            "tooltip_delay" => {
+               if let Ok(ms) = value.parse::<u16>() {
+                  tune.tooltip_delay = ms.min(5000);
+               }
+            },
             _ => {},
          }
       }
@@ -195,6 +204,15 @@ mod tests {
       assert!(!tune.footer_memory);
       assert!((tune.rail_blob - 48.0).abs() < f32::EPSILON);
       assert!(tune.footer_ping);
+   }
+
+   #[test]
+   fn the_tooltip_delay_reads_whole_milliseconds_up_to_five_seconds() {
+      assert_eq!(Tune::default().tooltip_delay, 250);
+      assert_eq!(Tune::parse("tooltip_delay=0").tooltip_delay, 0);
+      assert_eq!(Tune::parse("tooltip_delay = 600").tooltip_delay, 600);
+      assert_eq!(Tune::parse("tooltip_delay=60000").tooltip_delay, 5000);
+      assert_eq!(Tune::parse("tooltip_delay=fast").tooltip_delay, 250);
    }
 
    #[test]
