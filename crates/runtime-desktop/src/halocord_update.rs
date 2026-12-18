@@ -239,16 +239,31 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// The `phoenix-version:` marker the launcher's `version.txt` records.
 fn phoenix_version(bytes: &[u8]) -> Option<String> {
-   const KEY: &[u8] = b"phoenix-version:";
-   let start = bytes.windows(KEY.len()).position(|window| window == KEY)? + KEY.len();
-   let rest = bytes.get(start..start + 64.min(bytes.len() - start))?;
-   let end = rest.iter().position(|&byte| byte == b';')?;
-   let version = std::str::from_utf8(&rest[..end]).ok()?;
-   (!version.is_empty()
-      && version
-         .bytes()
-         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-'))
-   .then(|| version.to_owned())
+   marker(bytes, b"phoenix-version:")
+}
+
+/// The value after `key` up to its `;`. The key's text also sits in other
+/// strings (format pieces, log lines), so this skips every hit whose value
+/// isn't a plain version-like word.
+fn marker(bytes: &[u8], key: &[u8]) -> Option<String> {
+   let mut from = 0;
+   while let Some(hit) = bytes.get(from..)?.windows(key.len()).position(|window| window == key) {
+      let start = from + hit + key.len();
+      from = start;
+      let rest = &bytes[start..(start + 64).min(bytes.len())];
+      let Some(end) = rest.iter().position(|&byte| byte == b';') else {
+         continue;
+      };
+      let value = &rest[..end];
+      if !value.is_empty()
+         && value
+            .iter()
+            .all(|&byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+      {
+         return std::str::from_utf8(value).ok().map(str::to_owned);
+      }
+   }
+   None
 }
 
 /// The launcher's own loader, the only one an update replaces.
@@ -499,11 +514,7 @@ pub fn roll_back() {
 
 /// The `halocord-build:` marker of a loader.
 fn marker_build(bytes: &[u8]) -> Option<String> {
-   const KEY: &[u8] = b"halocord-build:";
-   let start = bytes.windows(KEY.len()).position(|window| window == KEY)? + KEY.len();
-   let rest = bytes.get(start..start + 64.min(bytes.len() - start))?;
-   let end = rest.iter().position(|&byte| byte == b';')?;
-   std::str::from_utf8(&rest[..end]).ok().map(str::to_owned)
+   marker(bytes, b"halocord-build:")
 }
 
 /// Restarts Discord through the launcher, off the caller's thread.
@@ -735,6 +746,11 @@ mod tests {
          Some("2026.12.14.1351-3317fb429-pre.1")
       );
       assert_eq!(marker_build(good).as_deref(), Some("202612181015-abc"));
+      // A real loader holds the keys in other strings first, as a release build does.
+      let real = b"phoenix-version:\xc0\x01;..halocord-build:{};..phoenix-version:\x00\x00..phoenix-version:2026.12.18.0259-ad66afbd-pre.1;halocord-build:202612180259-ad66afbd;";
+      assert_eq!(phoenix_version(real).as_deref(), Some("2026.12.18.0259-ad66afbd-pre.1"));
+      assert_eq!(marker_build(real).as_deref(), Some("202612180259-ad66afbd"));
+      assert_eq!(phoenix_version(b"phoenix-version:;"), None);
    }
 
    #[test]
