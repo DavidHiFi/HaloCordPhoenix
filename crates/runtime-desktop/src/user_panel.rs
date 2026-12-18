@@ -493,6 +493,14 @@ pub fn off_rail() -> bool {
       && crate::sidebar::sidebar_width().is_some_and(|sidebar| fits(sidebar, inset, gutter))
 }
 
+/// The px Discord leaves between the stack and the sidebar's foot at 100%
+/// zoom, its own spacing until the stack was measured.
+pub fn gutter() -> f32 {
+   const DISCORD: f32 = 8.0;
+   let gutter = f32::from_bits(GUTTER.load(Ordering::Acquire));
+   if gutter.is_nan() { DISCORD } else { gutter }
+}
+
 /// Whether the user panel render is hooked, so panels draw.
 pub fn hooked() -> bool {
    ORIG.get().is_some()

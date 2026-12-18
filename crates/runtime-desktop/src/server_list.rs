@@ -132,14 +132,13 @@ const LINE_PX: f32 = FONT_PX + 3.0;
 /// One line of label sits in a box as tall as an icon alone, so a row of
 /// pills lines up.
 const LABEL_MIN_PX: f32 = ICON_PX;
-/// The widest a pill grows for its label: the 72 px rail less a little air.
-const WIDEST_PX: f32 = 64.0;
 const SEMIBOLD: f32 = 600.0;
 
-/// How a pill makes room for its label, so nothing is cut off.
+/// How a pill makes room for its label inside the rail's blob width, so
+/// every pill in the column has the same width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Layout {
-   /// The pill's own width.
+   /// The pill's own width, always the blob's.
    width:   f32,
    /// The icon stands over the label instead of beside it.
    stacked: bool,
@@ -175,16 +174,17 @@ fn layout(parts: &Parts<'_>, blob: f32) -> Layout {
       };
    };
    let text = text_px(text);
-   if parts.icon && LABELLED_ICON_PX + ICON_GAP_PX + text <= PAD_X_PX.mul_add(-2.0, blob) {
+   let room = PAD_X_PX.mul_add(-2.0, blob);
+   if parts.icon && LABELLED_ICON_PX + ICON_GAP_PX + text <= room {
       return Layout {
          width:   blob,
          stacked: false,
          wrap:    None,
       };
    }
-   let room = PAD_X_PX.mul_add(-2.0, WIDEST_PX);
+   // A long label wraps inside the blob rather than widening it.
    Layout {
-      width:   PAD_X_PX.mul_add(2.0, text).clamp(blob, WIDEST_PX.max(blob)),
+      width:   blob,
       stacked: parts.icon,
       wrap:    (text > room).then_some(room),
    }
@@ -501,8 +501,8 @@ fn stack(group: &[Button], tune: &Tune) -> Option<RawDiv> {
 }
 
 /// A button shaped like a server folder: its icon in the middle, with a
-/// short label as a badge in the corner. A long label widens the button up
-/// to [`WIDEST_PX`] and wraps there.
+/// short label as a badge in the corner. A long label wraps inside the
+/// blob's width.
 fn pill(button: &Button, tune: &Tune) -> Option<RawDiv> {
    let mut parts = parts(&button.label, button.icon.is_some())?;
    let color = color_to_hsla(sunbird_palette().text_muted, None);
@@ -626,7 +626,6 @@ mod tests {
       Layout,
       PAD_X_PX,
       Parts,
-      WIDEST_PX,
       layout,
       parts,
       text_px,
@@ -676,23 +675,21 @@ mod tests {
    }
 
    #[test]
-   fn words_widen_the_pill_before_they_wrap() {
-      let online = laid("27 online", false);
-      assert!(online.width > BUTTON_PX && online.width <= WIDEST_PX, "{online:?}");
-      assert_eq!(online.wrap, None);
-      for label in ["115 servers", "999 online now"] {
+   fn words_wrap_inside_the_blob_instead_of_widening_it() {
+      for label in ["27 online", "115 servers", "26 online 115 servers", "999 online now"] {
          let layout = laid(label, false);
-         assert!((layout.width - WIDEST_PX).abs() < f32::EPSILON, "{label}: {layout:?}");
-         assert!(layout.wrap.is_some(), "{label}: {layout:?}");
+         assert!((layout.width - BUTTON_PX).abs() < f32::EPSILON, "{label}: {layout:?}");
+         assert_eq!(layout.wrap, Some(PAD_X_PX.mul_add(-2.0, BUTTON_PX)), "{label}");
       }
    }
 
    #[test]
-   fn every_pill_stays_inside_the_rail() {
-      for label in ["", "1", "999 online", "a very long label from a plugin"] {
+   fn every_pill_has_the_blob_width() {
+      for label in ["", "1", "15", "999 online", "a very long label from a plugin"] {
          for icon in [true, false] {
             if parts(label, icon).is_some() {
-               assert!(laid(label, icon).width <= WIDEST_PX, "{label}");
+               let width = laid(label, icon).width;
+               assert!((width - BUTTON_PX).abs() < f32::EPSILON, "{label}: {width}");
             }
          }
       }
