@@ -76,6 +76,11 @@ pub fn state(ix: &Index<'_>) -> Found<BuildExpiry> {
 /// return register follows before the return. The tail is written over that
 /// branch, so the entry falls through to it with the register still zero.
 ///
+/// Windows x86-64 2.0.100825 keeps a twin that answers in registers
+/// instead: a head of compares branches past `xor eax, eax`, a move into
+/// `rdx` and `ret`, and that tail goes over the branch ([`register_tail`]).
+/// Unpatched, it still shows "This build expires in N days".
+///
 /// `Ok(None)` when no candidate has such a tail: other builds keep only the
 /// state.
 pub fn twin(ix: &Index<'_>) -> Found<Option<BuildExpiry>> {
@@ -87,7 +92,7 @@ pub fn twin(ix: &Index<'_>) -> Found<Option<BuildExpiry>> {
       .filter_map(|func| {
          let steps = func.steps();
          (holds(&steps, EXPIRY) && holds(&steps, NAG)).then_some(())?;
-         branch_tail(&steps, slot).map(|(site, tail, len)| {
+         branch_tail(&steps, slot).or_else(|| register_tail(&steps)).map(|(site, tail, len)| {
             BuildExpiry {
                state: site,
                tail,
@@ -152,6 +157,50 @@ fn branch_tail(steps: &[Step], slot: u8) -> Option<(usize, usize, usize)> {
       return None;
    }
    Some((site, steps[at].at, len))
+}
+
+/// The in-register twin's tail: only flag-setting compares up to a
+/// conditional branch, then, falling through, zeroing the return register,
+/// at most one move into another register and the return. Returns the
+/// branch's address, the zeroing's and the tail's length.
+fn register_tail(steps: &[Step]) -> Option<(usize, usize, usize)> {
+   let branch = steps.iter().take(OPENING).position(|step| matches!(step.op, Op::Branch(_)))?;
+   let head_clean = branch > 0
+      && steps[..branch].iter().all(|step| {
+         matches!(step.op, Op::CmpMem { .. } | Op::Cmp { .. } | Op::TestMem { .. })
+            && step.writes == 0
+      });
+   if !head_clean {
+      return None;
+   }
+   let after = steps.get(branch + 1..)?;
+   if after.first()?.op != (Op::Imm { reg: 0, value: 0 }) {
+      return None;
+   }
+   let ret = after.iter().position(|step| step.op == Op::Ret)?;
+   let moves = after[1..ret]
+      .iter()
+      .all(|step| matches!(step.op, Op::Move { dst, .. } if dst != 0));
+   if ret > 2 || !moves {
+      return None;
+   }
+   // Straight-line: each step starts where the one before it ends.
+   let contiguous = after[..=ret]
+      .windows(2)
+      .all(|pair| pair[0].at + usize::from(pair[0].len) == pair[1].at);
+   if !contiguous {
+      return None;
+   }
+   let start = after[0].at;
+   let end = after[ret].at + usize::from(after[ret].len);
+   let (site, len) = (steps[branch].at, end - start);
+   let lands_inside = steps.iter().any(|step| {
+      matches!(step.op, Op::Branch(to) | Op::Jump(to) if to > site && to < site + len)
+   });
+   if lands_inside {
+      return None;
+   }
+   Some((site, start, len))
 }
 
 /// What the functions panicking in `build_expiry.rs` call, two calls deep,

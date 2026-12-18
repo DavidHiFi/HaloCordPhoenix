@@ -181,6 +181,20 @@ fn startup_card(b: &Builder) -> RawDiv {
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
    );
+   start_card = b.push_div(start_card, b.divider());
+   start_card = b.push_div(
+      start_card,
+      b.switch_row(
+         "sunbird-hide-build-expiry",
+         "Hide build expiry notice",
+         Some(
+            "Hide Discord's \"This build expires\" bar and keep this build working after that \
+             date. Takes effect next time Discord starts.",
+         ),
+         config.patch_build_expiry,
+         Action::SetStartupSetting(|config, on| config.patch_build_expiry = on),
+      ),
+   );
    let failed = crate::health::snapshot().feature_failures();
    if !failed.is_empty() {
       let names = failed
@@ -227,6 +241,19 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       if !matches!(crate::channel_gate::gate(), crate::channel_gate::Gate::Staging(_)) {
          card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
       }
+      card = b.push_div(
+         b.push_div(card, b.divider()),
+         b.switch_row(
+            "sunbird-auto-update-discord",
+            "Update Discord automatically",
+            Some(
+               "Download new Discord builds once this Sunbird is checked against them. They \
+                install next time Discord starts.",
+            ),
+            crate::config::load().auto_update_discord,
+            Action::SetStartupSetting(|config, on| config.auto_update_discord = on),
+         ),
+      );
       if crate::config::load().developer_mode {
          card = b.push_div(
             b.push_div(card, b.divider()),
