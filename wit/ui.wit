@@ -247,7 +247,8 @@ interface ui {
    record rendered {
       pieces: list<piece>,
       /// Under a message's content, also the color of its author and text. At `message-text`,
-      /// mixed into the body text's own color with its alpha as the share.
+      /// mixed into the body text's own color with its alpha as the share. At `author-name`,
+      /// the author's name color on Desktop, where the message has no tint of its own.
       tint: option<argb>,
    }
 
