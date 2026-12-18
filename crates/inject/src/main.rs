@@ -1,4 +1,4 @@
-//! `sunbird.exe`, the Windows launcher, also `phoenix-inject [phoenix.dll] [--
+//! `HaloCordPhoenix.exe`, the Windows launcher, also `HaloCordPhoenix [phoenix.dll] [--
 //! discord args]`.
 //!
 //! `Discord.exe` resolves its imports from System32 only (`DependentLoadFlags`
@@ -8,11 +8,15 @@
 //! code. Quit Discord first: a second instance hands off to the running one
 //! and exits.
 //!
-//! Without a DLL argument it installs itself to `%LOCALAPPDATA%\Sunbird` with
-//! Start Menu and Desktop shortcuts, and fetches the site's newest
-//! `phoenix.dll` there before each launch, replacing itself first when the
-//! site ships a newer launcher. Discord's own files stay untouched, so its
-//! updates never undo Sunbird. `--uninstall` removes both.
+//! Without a DLL argument it runs from `%LOCALAPPDATA%\HaloCordPhoenix`, where
+//! `HaloCordPhoenix-Setup.exe` puts it and `phoenix.dll`, and starts Discord
+//! with that loader. Sunbird's site is only asked for a newer loader or
+//! launcher when `HALOCORD_UPSTREAM_UPDATES=1` (`halocord_paths`). The first
+//! start copies Sunbird's `%LOCALAPPDATA%\Sunbird` and its plugin folder
+//! across, keeping the old ones as a backup. Discord's own files stay
+//! untouched, so its updates never undo HaloCord Phoenix. `--shortcuts` makes
+//! the Start Menu and Desktop shortcuts, and `--uninstall [--quiet]` removes
+//! them and the install folder.
 //!
 //! `--channel <stable|prerelease>`, or `SUNBIRD_CHANNEL`, saves the update
 //! channel in `launcher.conf` before the download, so an install whose
@@ -44,7 +48,7 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-   eprintln!("phoenix-inject only runs on Windows");
+   eprintln!("HaloCordPhoenix only runs on Windows");
 }
 
 #[cfg(windows)]
@@ -165,6 +169,23 @@ mod windows {
    #[link(name = "advapi32")]
    unsafe extern "system" {
       fn RegDeleteKeyValueW(key: isize, sub_key: *const u16, value: *const u16) -> i32;
+      fn RegGetValueW(
+         key: isize,
+         sub_key: *const u16,
+         value: *const u16,
+         flags: u32,
+         kind: *mut u32,
+         data: *mut c_void,
+         len: *mut u32,
+      ) -> i32;
+      fn RegSetKeyValueW(
+         key: isize,
+         sub_key: *const u16,
+         value: *const u16,
+         kind: u32,
+         data: *const c_void,
+         len: u32,
+      ) -> i32;
    }
 
    #[link(name = "user32")]
@@ -201,7 +222,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("HaloCord Phoenix").as_ptr(),
             0x10,
          )
       };
@@ -230,7 +251,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("HaloCord Phoenix").as_ptr(),
             0x24,
          ) == 6
       }
@@ -635,8 +656,8 @@ mod windows {
          Choice::NoDialog => {
             let index = apps.iter().position(|app| app == default).unwrap_or(0);
             alert(&format!(
-               "Sunbird found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
-                Sunbird installer with --discord <folder> to start another.",
+               "HaloCord Phoenix found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
+                HaloCord Phoenix installer with --discord <folder> to start another.",
                apps.len(),
                apps[index].display()
             ));
@@ -675,11 +696,11 @@ mod windows {
          .zip(FIRST..)
          .map(|(text, id)| TaskButton { id, text: text.as_ptr() })
          .collect();
-      let title = wide("Sunbird");
-      let instruction = wide("Which Discord should Sunbird start?");
+      let title = wide("HaloCord Phoenix");
+      let instruction = wide("Which Discord should HaloCord Phoenix start?");
       let content = wide(
-         "Sunbird found more than one Discord Phoenix install and starts the one you pick from \
-          now on. Run the Sunbird installer again to switch.",
+         "HaloCord Phoenix found more than one Discord Phoenix install and starts the one you pick from \
+          now on. Run the HaloCord Phoenix installer again to switch.",
       );
       let config = TaskConfig {
          size: size_of::<TaskConfig>().try_into().unwrap_or(u32::MAX),
@@ -751,16 +772,14 @@ mod windows {
 
    fn named_channel(name: &str) -> misstep::Result<Channel> {
       Channel::parse(name).with_context(|| {
-         format!("There is no Sunbird channel named {name:?}. Use stable or prerelease.")
+         format!("There is no HaloCord Phoenix channel named {name:?}. Use stable or prerelease.")
       })
    }
 
    /// `launcher.conf` in Sunbird's home beside `app`'s data, which its
    /// settings write (`crates/runtime-desktop/src/config.rs`).
    fn conf_path(local: &Path, app: &Path) -> PathBuf {
-      crate::discord::data_dir(local, app)
-         .join("sunbird")
-         .join("launcher.conf")
+      halocord_paths::data_dir(&crate::discord::data_dir(local, app)).join("launcher.conf")
    }
 
    /// The channel to update from: the one asked for, saved first so
@@ -772,7 +791,7 @@ mod windows {
          Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
          // Saving would drop the file's other settings unseen.
          Err(err) if asked.is_some() => {
-            misstep::bail!("Sunbird couldn't read {}: {err}", path.display());
+            misstep::bail!("HaloCord Phoenix couldn't read {}: {err}", path.display());
          },
          Err(_) => return Ok(Channel::default()),
       };
@@ -785,7 +804,7 @@ mod windows {
          fs::create_dir_all(path.parent().unwrap_or(local))
             .and_then(|()| fs::write(&fresh, with_channel(&conf, asked)))
             .and_then(|()| fs::rename(&fresh, &path))
-            .with_context(|| format!("Sunbird couldn't save its channel in {}.", path.display()))?;
+            .with_context(|| format!("HaloCord Phoenix couldn't save its channel in {}.", path.display()))?;
       }
       Ok(asked)
    }
@@ -813,7 +832,7 @@ mod windows {
          .filter(|dir| !dir.is_empty())
          .map(PathBuf::from)
          .context("Windows didn't say where your AppData folder is (LOCALAPPDATA is unset).")?;
-      let home = local.join("Sunbird");
+      let home = halocord_paths::home(&local);
       let (self_updated, channel_var) = take_env();
       let mut args = env::args_os().skip(1).peekable();
       if let Some(pid) = wait_pid(&mut args)? {
@@ -821,13 +840,33 @@ mod windows {
       }
       let asked = asked_channel(&mut args, channel_var.as_deref())?;
       let asked_app = discord_arg(&mut args)?;
-      if args.peek().is_some_and(|arg| arg == "--uninstall") {
-         uninstall(&local, &home, asked_app.as_deref());
+      if args.next_if(|arg| arg == "--uninstall").is_some() {
+         let quiet = args.peek().is_some_and(|arg| arg == "--quiet");
+         uninstall(&local, &home, asked_app.as_deref(), quiet);
+         return Ok(());
+      }
+      // Sunbird's home and its registry entries move across once. A move that
+      // half-fails keeps the old folder and is finished on a later start.
+      let _ = halocord_paths::move_home(&local);
+      move_registry(&local);
+      if args.next_if(|arg| arg == "--shortcuts").is_some() {
+         let app = asked_app
+            .as_deref()
+            .and_then(crate::discord::app_in)
+            .or_else(|| saved_app(&home))
+            .unwrap_or_else(|| default_app(&local));
+         let launcher = home.join(halocord_paths::LAUNCHER);
+         // HaloCordPhoenix-Setup.exe runs this windowless and reports a
+         // failure itself, so it gets an exit code rather than a dialog.
+         if crate::shortcuts::sync(&app, &launcher, false).is_err() {
+            std::process::exit(2);
+         }
+         let _ = crate::shortcuts::route(&app, &launcher, &halocord_paths::legacy_launcher(&local));
          return Ok(());
       }
       let args: Vec<OsString> = args.collect();
-      let installing =
-         !dev_run(&args) && !same_file(&env::current_exe()?, &home.join("sunbird.exe"));
+      let installing = !dev_run(&args)
+         && !same_file(&env::current_exe()?, &home.join(halocord_paths::LAUNCHER));
       let mut args = args.into_iter().peekable();
       let Some(app) = discord_app(&local, &home, asked_app, installing) else {
          return Ok(());
@@ -850,7 +889,7 @@ mod windows {
       let launcher = if explicit.is_some() {
          env::current_exe()?
       } else {
-         home.join("sunbird.exe")
+         home.join(halocord_paths::LAUNCHER)
       };
       let dll = if let Some(path) = &explicit {
          PathBuf::from(path)
@@ -861,7 +900,7 @@ mod windows {
       };
       let dll = dll
          .canonicalize()
-         .context("Sunbird couldn't find its phoenix.dll. Open Sunbird again to download it.")?;
+         .context("HaloCord Phoenix couldn't find its phoenix.dll. Run HaloCordPhoenix-Setup.exe again.")?;
       args.next_if(|arg| arg == "--");
       let args: Vec<OsString> = args.collect();
 
@@ -873,13 +912,13 @@ mod windows {
          let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
          let restart = if no_runtime {
             ask(
-               "Discord is already running.\n\nRestart it without the Sunbird plugin runtime? A \
+               "Discord is already running.\n\nRestart it without the HaloCord Phoenix plugin runtime? A \
                 call you are in will end.",
             )
          } else {
             !with_sunbird
                && ask(
-                  "Discord is already running without Sunbird.\n\nRestart it with Sunbird? A call \
+                  "Discord is already running without HaloCord Phoenix.\n\nRestart it with HaloCord Phoenix? A call \
                    you are in will end.",
                )
          };
@@ -906,6 +945,8 @@ mod windows {
          }
       }
 
+      // No Discord runs now, so the plugin data moves across before one starts.
+      let _ = halocord_paths::move_data(&crate::discord::data_dir(&local, &app));
       if let Err(err) = crate::discord::apply(&home, &app) {
          alert(&format!("{err:#}"));
       }
@@ -913,7 +954,7 @@ mod windows {
       let exe = crate::discord::client(&app).unwrap_or(exe);
       set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
       launch(&exe, &app, &dll, &args).context(
-         "Sunbird couldn't start Discord. If an antivirus blocked it, allow Sunbird and open it \
+         "HaloCord Phoenix couldn't start Discord. If an antivirus blocked it, allow HaloCord Phoenix and open it \
           again.",
       )
    }
@@ -925,12 +966,12 @@ mod windows {
       }
       if crate::discord::client(app).is_some() {
          misstep::bail!(
-            "{} holds the Electron Discord app. Sunbird runs on Discord Phoenix only.",
+            "{} holds the Electron Discord app. HaloCord Phoenix runs on Discord Phoenix only.",
             app.display()
          );
       }
       misstep::bail!(
-         "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
+         "Discord Phoenix is not installed in {}. Install it first, then open HaloCord Phoenix again.",
          app.display()
       );
    }
@@ -1072,14 +1113,14 @@ mod windows {
    ) -> misstep::Result<Option<PathBuf>> {
       let channel = channel(local, app, asked)?;
       fs::create_dir_all(home)?;
-      let launcher = home.join("sunbird.exe");
+      let launcher = home.join(halocord_paths::LAUNCHER);
       // What the last self-update moved aside, once that launcher exited.
-      let _ = fs::remove_file(home.join("sunbird.exe.old"));
+      let _ = fs::remove_file(home.join(format!("{}.old", halocord_paths::LAUNCHER)));
       let me = env::current_exe()?;
       let copied = !same_file(&me, &launcher);
       if copied {
          fs::copy(&me, &launcher).with_context(|| {
-            format!("Sunbird couldn't install itself into {}.", home.display())
+            format!("HaloCord Phoenix couldn't install itself into {}.", home.display())
          })?;
          // Missing shortcuts never stop Discord from starting, and a shortcut
          // the user deleted stays deleted until they run the installer again.
@@ -1088,9 +1129,21 @@ mod windows {
       // Discord's own shortcuts start it at the access gate while this fails.
       // Routed shortcuts start the saved install, so only its are routed.
       if saved_app(home).as_deref() == Some(app) {
-         let _ = crate::shortcuts::route(app, &launcher);
+         let _ = crate::shortcuts::route(app, &launcher, &halocord_paths::legacy_launcher(local));
       }
       let dll = home.join("phoenix.dll");
+      // HaloCordPhoenix-Setup.exe installs the loader. Sunbird's site would
+      // replace it with upstream's, so it is only asked when opted in.
+      if !halocord_paths::upstream_updates() {
+         if dll.is_file() {
+            return Ok(Some(dll));
+         }
+         misstep::bail!(
+            "HaloCord Phoenix's loader is missing from {}.\n\nRun HaloCordPhoenix-Setup.exe \
+             again to put it back.",
+            home.display()
+         );
+      }
       let auto = auto_update(local, app);
       let installed = fs::read_to_string(home.join("version.txt")).unwrap_or_default();
       let switching = Channel::of_version(installed.trim()) != channel;
@@ -1145,8 +1198,8 @@ mod windows {
          Ok(false) => Ok(None),
          Err(err) if !dll.is_file() => {
             Err(err.context(
-               "Sunbird couldn't download its files, so Discord wasn't started.\n\nCheck your \
-                internet connection, then open Sunbird again. A Wi-Fi sign-in page or an \
+               "HaloCord Phoenix couldn't download its files, so Discord wasn't started.\n\nCheck your \
+                internet connection, then open HaloCord Phoenix again. A Wi-Fi sign-in page or an \
                 antivirus can also block the download.",
             ))
          },
@@ -1182,7 +1235,11 @@ mod windows {
       if crc32fast::hash(&fs::read(launcher)?) == expected {
          return Ok(false);
       }
-      let fresh = launcher.with_file_name(format!("sunbird.exe.{}.new", std::process::id()));
+      let fresh = launcher.with_file_name(format!(
+         "{}.{}.new",
+         halocord_paths::LAUNCHER,
+         std::process::id()
+      ));
       // A local test site serves its own launcher.
       let url = if site == SITE {
          format!("{RELEASES}/{LAUNCHER_ASSET}")
@@ -1191,7 +1248,7 @@ mod windows {
       };
       let installed = crate::http::download(&url, &fresh, Duration::from_secs(60)).and_then(|()| {
          if !is_launcher(&fs::read(&fresh)?, expected) {
-            misstep::bail!("the downloaded sunbird.exe is not the one version.json lists");
+            misstep::bail!("the downloaded launcher is not the one version.json lists");
          }
          Ok(replace(launcher, &fresh)?)
       });
@@ -1345,32 +1402,140 @@ mod windows {
    /// still holds stay until they exit, and the user is told so. Discord's
    /// shortcuts go back to the install `asked` names, else the saved one,
    /// else the official installer's.
-   fn uninstall(local: &Path, home: &Path, asked: Option<&Path>) {
-      /// `HKEY_CURRENT_USER`, a sign-extended predefined handle.
-      const HKEY_CURRENT_USER: isize = 0x8000_0001_u32.cast_signed() as isize;
+   /// `quiet` is HaloCordPhoenix-Setup.exe's uninstall, which reports itself.
+   fn uninstall(local: &Path, home: &Path, asked: Option<&Path>, quiet: bool) {
       let app = asked
          .and_then(crate::discord::app_in)
          .or_else(|| saved_app(home))
          .unwrap_or_else(|| default_app(local));
-      let _ = crate::shortcuts::sync(&app, &home.join("sunbird.exe"), true);
-      // SAFETY: both strings are NUL-terminated and outlive the call. A
-      // value that isn't there is not an error worth reporting.
-      unsafe {
-         RegDeleteKeyValueW(
-            HKEY_CURRENT_USER,
-            wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
-            wide("Sunbird").as_ptr(),
-         );
+      let _ = crate::shortcuts::sync(&app, &home.join(halocord_paths::LAUNCHER), true);
+      let _ = crate::shortcuts::sync(&app, &halocord_paths::legacy_launcher(local), true);
+      // A value that isn't there is not an error worth reporting.
+      for name in [RUN_VALUE, LEGACY_RUN_VALUE] {
+         // SAFETY: both strings are NUL-terminated and outlive the call.
+         unsafe {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), wide(name).as_ptr());
+         }
+      }
+      // Links go back to Discord, which registers itself again when it starts.
+      for launcher in [home.join(halocord_paths::LAUNCHER), halocord_paths::legacy_launcher(local)] {
+         if read_value(LINK_KEY, "").is_some_and(|command| names(&command, &launcher)) {
+            // SAFETY: both strings are NUL-terminated and outlive the call.
+            unsafe {
+               RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(LINK_KEY).as_ptr(), wide("").as_ptr());
+            }
+         }
       }
       match fs::remove_dir_all(home) {
          Err(err) if err.kind() != io::ErrorKind::NotFound => {
-            alert(&format!(
-               "The shortcuts are removed, but {} could not be deleted ({err}). Quit Discord and \
-                delete it.",
-               home.display()
-            ));
+            if !quiet {
+               alert(&format!(
+                  "The shortcuts are removed, but {} could not be deleted ({err}). Quit Discord \
+                   and delete it.",
+                  home.display()
+               ));
+            }
          },
-         _ => alert("Sunbird is uninstalled. Discord itself was not changed."),
+         _ if quiet => {},
+         _ => alert("HaloCord Phoenix is uninstalled. Discord itself was not changed."),
+      }
+   }
+
+   /// `HKEY_CURRENT_USER`, a sign-extended predefined handle.
+   const HKEY_CURRENT_USER: isize = 0x8000_0001_u32.cast_signed() as isize;
+   const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+   /// The start-at-login value `crates/ui-desktop/src/windows.rs` writes.
+   const RUN_VALUE: &str = "HaloCordPhoenix";
+   const LEGACY_RUN_VALUE: &str = "Sunbird";
+   const LINK_KEY: &str = r"Software\Classes\discord\shell\open\command";
+   const REG_SZ: u32 = 1;
+   const RRF_RT_REG_SZ: u32 = 0x0002;
+
+   /// A `REG_SZ` under `HKEY_CURRENT_USER`, when there is one.
+   fn read_value(key: &str, name: &str) -> Option<String> {
+      let mut data = vec![0u16; 2048];
+      let mut len = u32::try_from(data.len() * 2).ok()?;
+      // SAFETY: `data` holds `len` bytes, and both strings are NUL-terminated.
+      let status = unsafe {
+         RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            data.as_mut_ptr().cast(),
+            &raw mut len,
+         )
+      };
+      if status != 0 {
+         return None;
+      }
+      let units = &data[..(len as usize / 2).min(data.len())];
+      let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+      Some(String::from_utf16_lossy(&units[..end]))
+   }
+
+   fn write_value(key: &str, name: &str, value: &str) -> bool {
+      let data = wide(value);
+      let Ok(len) = u32::try_from(data.len() * 2) else {
+         return false;
+      };
+      // SAFETY: `data` holds `len` bytes, and both strings are NUL-terminated.
+      unsafe {
+         RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
+            REG_SZ,
+            data.as_ptr().cast(),
+            len,
+         ) == 0
+      }
+   }
+
+   /// Whether a registry `command` starts `launcher`.
+   fn names(command: &str, launcher: &Path) -> bool {
+      command
+         .to_lowercase()
+         .contains(&launcher.display().to_string().to_lowercase())
+   }
+
+   /// `command` with `old` swapped for `new`, matched without case.
+   fn swap_launcher(command: &str, old: &Path, new: &Path) -> Option<String> {
+      let old = old.display().to_string();
+      let at = command.to_lowercase().find(&old.to_lowercase())?;
+      Some(format!("{}{}{}", &command[..at], new.display(), &command[at + old.len()..]))
+   }
+
+   /// Points Sunbird's start-at-login entry and `discord://` links at the
+   /// HaloCord Phoenix launcher, once that launcher is installed. Sunbird's
+   /// old launcher stays in its folder as a backup and would otherwise keep
+   /// starting the old loader.
+   fn move_registry(local: &Path) {
+      let new = halocord_paths::launcher(local);
+      if !new.is_file() {
+         return;
+      }
+      let old = halocord_paths::legacy_launcher(local);
+      if let Some(command) = read_value(RUN_KEY, LEGACY_RUN_VALUE)
+         && let Some(moved) = swap_launcher(&command, &old, &new)
+      {
+         let kept = read_value(RUN_KEY, RUN_VALUE).is_some() || write_value(RUN_KEY, RUN_VALUE, &moved);
+         if kept {
+            // SAFETY: both strings are NUL-terminated and outlive the call.
+            unsafe {
+               RegDeleteKeyValueW(
+                  HKEY_CURRENT_USER,
+                  wide(RUN_KEY).as_ptr(),
+                  wide(LEGACY_RUN_VALUE).as_ptr(),
+               );
+            }
+         }
+      }
+      if let Some(command) = read_value(LINK_KEY, "")
+         && let Some(moved) = swap_launcher(&command, &old, &new)
+      {
+         write_value(LINK_KEY, "", &moved);
       }
    }
 
@@ -1422,10 +1587,10 @@ mod windows {
             Err(std::io::Error::other("HTTP 404")).context("fetching version.json")?;
             Ok(())
          }
-         let err = download().context("Sunbird couldn't download its files.").unwrap_err();
+         let err = download().context("HaloCord Phoenix couldn't download its files.").unwrap_err();
          assert_eq!(
             super::describe(&err),
-            "Sunbird couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
+            "HaloCord Phoenix couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
          );
          let bare: misstep::Report = std::io::Error::other("no context").into();
          assert_eq!(super::describe(&bare), "no context");
@@ -1447,13 +1612,13 @@ mod windows {
          let dir = std::env::temp_dir().join(format!("sunbird-replace-{}", std::process::id()));
          let _ = std::fs::remove_dir_all(&dir);
          std::fs::create_dir_all(&dir).unwrap();
-         let dest = dir.join("sunbird.exe");
-         let fresh = dir.join("sunbird.exe.1.new");
+         let dest = dir.join("HaloCordPhoenix.exe");
+         let fresh = dir.join("HaloCordPhoenix.exe.1.new");
          std::fs::write(&dest, "old").unwrap();
          std::fs::write(&fresh, "new").unwrap();
          super::replace(&dest, &fresh).unwrap();
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");
-         assert!(!fresh.exists() && !dir.join("sunbird.exe.old").exists());
+         assert!(!fresh.exists() && !dir.join("HaloCordPhoenix.exe.old").exists());
          // Without a fresh file it fails, and the current one goes back.
          assert!(super::replace(&dest, &fresh).is_err());
          assert_eq!(std::fs::read_to_string(&dest).unwrap(), "new");

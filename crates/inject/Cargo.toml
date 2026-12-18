@@ -5,9 +5,14 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[[bin]]
+name = "HaloCordPhoenix"
+path = "src/main.rs"
+
 [target.'cfg(windows)'.dependencies]
-crc32fast = { workspace = true }
-misstep   = { workspace = true }
+crc32fast      = { workspace = true }
+halocord-paths = { workspace = true }
+misstep        = { workspace = true }
 
 [lints]
 workspace = true

@@ -1451,7 +1451,7 @@ fn load_icons(config: &WindowConfig) {
    icons.key = key;
    let file = icon_file(config);
    if config.icon == Icon::Custom && file.is_none() {
-      phoenix_ui_desktop::toast("Sunbird could not use that icon file, so Discord's icon shows.");
+      phoenix_ui_desktop::toast("HaloCord Phoenix could not use that icon file, so Discord's icon shows.");
    }
    icons.file.clone_from(&file);
    let old_tray = std::mem::take(&mut icons.tray);

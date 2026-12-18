@@ -284,7 +284,7 @@ fn icon_rows(b: &Builder, config: &WindowConfig) -> Vec<RawDiv> {
          "sunbird-window-shortcuts",
          "Shortcuts follow",
          Some(
-            "The Start menu, desktop and pinned taskbar shortcuts for Discord and Sunbird show \
+            "The Start menu, desktop and pinned taskbar shortcuts for Discord and HaloCord Phoenix show \
              the app icon. Each is backed up before its first change.",
          ),
          config.shortcuts,

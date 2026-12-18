@@ -203,7 +203,7 @@ pub enum Error {
    NotUtf8 { url: String },
    #[error(transparent)]
    Fetch(#[from] fetch::FetchError),
-   #[error("update Sunbird to {version} first, the site's plugins need it")]
+   #[error("update HaloCord Phoenix to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {

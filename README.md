@@ -5,57 +5,55 @@
   <img src=".github/assets/sunbird-light.svg" width="88" alt="">
 </picture>
 
-# Sunbird
+# HaloCord Phoenix
 
-A client modification and plugin platform for Discord Phoenix.
+HaloCord's plugins and look for Discord Phoenix, as an app you install.
 
-[sunbird.tools](https://sunbird.tools/) · [Discord](https://discord.gg/HuJbSbZctZ) · [Plugin API](crates/runtime/phoenix.d.ts) · [License](LICENSE)
+[Releases](https://github.com/DavidHiFi/HaloCordPhoenix/releases) · [Plugins](https://github.com/DavidHiFi/HaloCord-Sunbird) · [Plugin API](crates/runtime/phoenix.d.ts) · [Community](https://discord.gg/cfwuEE33aJ) · [License](LICENSE)
 
 </div>
 
-Sunbird is a client modification for Discord Phoenix, Discord's native Rust client. If you know Vencord or BetterDiscord, it is the same idea for Phoenix: plugins, quality-of-life changes, custom UI, and themes, managed from settings inside the client. Underneath is a sandboxed TypeScript runtime with its own typed plugin API.
+HaloCord Phoenix is a client modification for Discord Phoenix, Discord's native Rust client. It loads plugins, quality-of-life changes, custom UI and themes into Phoenix, managed from HaloCord Settings inside the client. Underneath is a sandboxed TypeScript runtime with its own typed plugin API.
 
-Sunbird runs on Android, iOS, Windows, Linux, and macOS. No root or Xposed is needed, and on desktop the mod never patches Discord's files, so a Discord update does not undo it.
+HaloCord Phoenix is built on [Sunbird](https://github.com/sunbird-tools/sunbird) by the Sunbird contributors, under the same [EUPL-1.2](LICENSE) licence. It is its own project rather than a GitHub fork: the HaloCord team maintains it, merges what it needs from Sunbird by hand, and ships its own Windows installer. Credit for the runtime, the hooks and most of what is described below belongs to Sunbird.
 
-Phoenix is still an unreleased alpha, so today's installers also deal with its access gate and fast-changing builds. That is pre-release plumbing around the mod, not the point of Sunbird. Alpha bugs and missing Phoenix features are not Sunbird bugs, and they are not worth reporting to Discord.
+On desktop the mod never patches Discord's files, so a Discord update does not undo it. Phoenix is still an unreleased alpha, so alpha bugs and missing Phoenix features are not HaloCord Phoenix bugs, and they are not worth reporting to Discord.
 
 ## Install
 
-Open [sunbird.tools](https://sunbird.tools/) and pick your platform. The install method differs because Phoenix is packaged differently on each one:
+HaloCord Phoenix is installed on Windows 10 or newer (x86-64).
 
-- **Android (9+, arm64 and armv7):** the site builds a ready-to-install Sunbird APK in your browser, either as `com.discord` or side by side as `com.discord.phoenix`, with your catalog selections and an optional Frida gadget. To sign it with your own key instead, apply the Sunbird patch in [Morphe Manager](https://github.com/sunbird-tools/morphe-patches). On first launch, Sunbird downloads the selected plugins into app storage. Unfinished downloads retry on the next launch, and removed plugins stay removed across updates. Install custom plugins from a file in Sunbird settings.
-- **iOS:** the site patches a decrypted Discord IPA in your browser, either one you select or the one it fetches from a third-party mirror and checks against a known SHA-256. Sideload the result with a tool such as AltStore or Sideloadly, open Discord, switch it to the new native client, and relaunch it.
-- **Windows 10 or newer (x86-64 and arm64):** install Discord Phoenix first from the mirror the site links, and compare its SHA-256 with the one listed there. Then download the Sunbird launcher from the [latest GitHub release](https://github.com/sunbird-tools/sunbird/releases/latest), `sunbird-windows-x86_64.exe` or `sunbird-windows-aarch64.exe` on Arm, and run it once. It installs to `%LOCALAPPDATA%\Sunbird` and adds Sunbird shortcuts to the Start Menu and Desktop, plus a **Sunbird (access gate only)** shortcut that starts Discord without plugins. The launcher starts Discord with the mod loaded, updates itself on every launch, and checks that what it downloads is really a Sunbird launcher or loader, so a captive-portal page or a half-finished download is thrown away instead of installed. Downloads use Windows' own HTTP stack, so the system proxy and certificate store apply. SmartScreen may ask about the launcher, where "More info" then "Run anyway" starts it.
-- **Linux (x86-64 and arm64):** run the command below. It lists Discord Phoenix builds with the one Sunbird supports first, checks the download's SHA-256, installs Discord into `~/.local/opt/discord-phoenix`, and adds **Sunbird** and **Sunbird (access gate only)** to your app menu. For terminal use, the installer prints the launcher path and adds `~/.local/bin/sunbird` if that name is available. Unpacking needs `brotli` or `node`. Run it again to switch builds.
+1. Install Discord Phoenix first.
+2. Download `HaloCordPhoenix-Setup.exe` from the [latest release](https://github.com/DavidHiFi/HaloCordPhoenix/releases) and run it. It needs no admin rights.
+3. Pick **Install**. Setup puts the launcher (`HaloCordPhoenix.exe`) and the loader (`phoenix.dll`) in `%LOCALAPPDATA%\HaloCordPhoenix`, adds **HaloCord Phoenix** and **HaloCord Phoenix (access gate only)** to the Start menu and the desktop, and adds HaloCord Phoenix to **Settings → Apps → Installed apps**.
 
-  ```sh
-  curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh
-  ```
+Open Discord through the **HaloCord Phoenix** shortcut. The access gate only shortcut starts Phoenix without plugins, for when a new Discord build gets ahead of the mod.
 
-- **macOS (Apple silicon and Intel):** quit Discord Phoenix and Sunbird, then run the same command in Terminal with `brotli` or `node` installed. Pick the recommended build and leave "Install Sunbird for it" selected. Discord Phoenix goes in `~/Applications/Discord Phoenix`, and Sunbird is a separate app that starts a re-signed copy of it with the mod loaded, keeps the copy and loader up to date, and leaves Discord's own app untouched. Open Sunbird from the path the installer prints. The copy may ask you to sign in once. If banners or Dock badges are missing, open **System Settings → Notifications**, select **Discord Phoenix** (or **Sunbird** if listed), and turn on **Allow Notifications** and **Badge application icon**.
+To update, run a newer `HaloCordPhoenix-Setup.exe`. It replaces the launcher and loader in place, even while Discord is open, and the new loader takes over on the next start. The launcher does not download Sunbird's own loader over HaloCord Phoenix's. Set `HALOCORD_UPSTREAM_UPDATES=1` to get Sunbird's site updates back.
 
-  ```sh
-  curl -fsSL https://assets.sunbird.tools/plugins/install-discord.sh | sh
-  ```
+To remove it, use **Settings → Apps → Installed apps → HaloCord Phoenix → Uninstall**, or run `HaloCordPhoenix-Setup.exe --uninstall`. That removes the shortcuts, the startup entry, the `discord://` link and `%LOCALAPPDATA%\HaloCordPhoenix`. Discord Phoenix, your login, and your plugins and their settings stay where they are.
 
-After installing, open Discord through Sunbird and go to Settings → Sunbird. There you can toggle plugins, change their settings, install plugins from a URL or a file, edit their code, and open the JavaScript console. On desktop, `Ctrl+Shift+X` opens DevTools (`Cmd+Shift+X` on macOS).
+### Moving from Sunbird
 
-Like other client mods, Sunbird hooks client internals, and Phoenix is moving quickly while it is in alpha. If a new Discord build misbehaves, turn plugins off. On Windows and Linux, **Sunbird (access gate only)** starts Phoenix without the runtime until Sunbird catches up. When a Discord update gets ahead of Sunbird, the next start lists the patches that failed and offers to install a newer Sunbird. If none has shipped yet, use the access gate only shortcut in the meantime.
+If you used Sunbird before, the first start of HaloCord Phoenix copies everything across:
 
-Desktop launchers check for a newer loader before they start Discord, and plugin updates are handled in Settings. To remove Sunbird on Windows, run `%LOCALAPPDATA%\Sunbird\sunbird.exe --uninstall`. On Linux or macOS, end the install command with `sh -s -- --uninstall`. That removes Discord Phoenix's folder and keeps your login, then prints the command that removes Sunbird too:
+- `%LOCALAPPDATA%\Sunbird` (loader, `version.txt`, `discord.txt`, staged Discord builds) to `%LOCALAPPDATA%\HaloCordPhoenix`.
+- `%LOCALAPPDATA%\DiscordPhoenix\sunbird` (plugins, plugin settings and state, themes, `launcher.conf`) to `%LOCALAPPDATA%\DiscordPhoenix\halocord`.
+- The Windows startup entry, the `discord://` link and the Sunbird shortcuts move to the HaloCord Phoenix launcher.
 
-```sh
-curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- --uninstall
-curl -fsSL https://assets.sunbird.tools/plugins/sunbird-macos.sh | sh -s -- --uninstall
-```
+Nothing is moved or deleted: the old folders stay as a backup, and the copy finishes on a later start if it was cut short. Files already in the new folders are never overwritten. When the copy is complete, a `moved-from-sunbird.txt` file is left in each new folder, and the old folders can then be deleted by hand. Your Discord login lives in `%LOCALAPPDATA%\DiscordPhoenix` itself and is never touched.
 
-On mobile, remove the Sunbird app as you would any other app.
+The HaloCord Settings section of Discord's User Settings is where you toggle plugins, change their settings, install plugins from a URL or a file, edit their code, and open the JavaScript console. `Ctrl+Shift+X` opens DevTools.
+
+Like other client mods, HaloCord Phoenix hooks client internals, and Phoenix is moving quickly while it is in alpha. If a new Discord build misbehaves, turn plugins off or start through **HaloCord Phoenix (access gate only)** until a newer HaloCord Phoenix ships.
+
+Sunbird itself also runs on Android, iOS, Linux and macOS. Those installers come from [sunbird.tools](https://sunbird.tools/) and install Sunbird, not HaloCord Phoenix.
 
 ## Plugins
 
-Plugins are how Sunbird changes Discord. Each one is a small TypeScript bundle that Sunbird runs in QuickJS with a typed `phoenix` object. A plugin can watch or change events as Discord handles them, add UI inside Discord, keep its own settings and data, and, only with permission, talk to Discord or the web.
+Plugins are how HaloCord Phoenix changes Discord. Each one is a small TypeScript bundle that HaloCord Phoenix runs in QuickJS with a typed `phoenix` object. A plugin can watch or change events as Discord handles them, add UI inside Discord, keep its own settings and data, and, only with permission, talk to Discord or the web.
 
-Manage plugins in Settings → Sunbird. You can turn a plugin on or off, open its page to change settings and see what it can reach, edit its code, apply updates, or uninstall it. The catalog installs bundled plugins from [assets.sunbird.tools](https://assets.sunbird.tools/). You can also install a plugin from a local `.js` file or an HTTPS link to one, including a GitHub file or a gist. TypeScript sources need to be bundled to JavaScript first.
+Manage plugins in HaloCord Settings. You can turn a plugin on or off, open its page to change settings and see what it can reach, edit its code, apply updates, or uninstall it. The catalog installs bundled plugins from [assets.sunbird.tools](https://assets.sunbird.tools/). You can also install a plugin from a local `.js` file or an HTTPS link to one, including a GitHub file or a gist. TypeScript sources need to be bundled to JavaScript first.
 
 The bundled plugins live in [`plugins/`](plugins/). CI bundles them with esbuild ([`web/tools/bundle-plugins.ts`](web/tools/bundle-plugins.ts)) and publishes them to the same site, so installed copies can update in place.
 
@@ -166,11 +164,11 @@ phoenix.hook(phoenix.gateway.messageCreate, {
 });
 ```
 
-The settings appear on the plugin's page in Sunbird Settings. Read them where you use them, as above, because each property returns the user's current choice. Use `phoenix.on(...)` when a plugin only needs to observe an event after Phoenix handles it; use `phoenix.hook(...)` when it needs to change the payload in `before`, drop it by returning `false`, or run in `after` with the result Phoenix saw.
+The settings appear on the plugin's page in HaloCord Settings. Read them where you use them, as above, because each property returns the user's current choice. Use `phoenix.on(...)` when a plugin only needs to observe an event after Phoenix handles it; use `phoenix.hook(...)` when it needs to change the payload in `before`, drop it by returning `false`, or run in `after` with the result Phoenix saw.
 
 ### Plugin files
 
-An installed plugin is one JavaScript file. Sunbird takes its name from the file name, or from the folder for entry files such as `index.js`. The `// @` lines at the top give its description, version, author, and permissions. The example above has no TypeScript-only syntax, so it can be saved as `word-count.js` and installed from a file as written. Other header lines can start a plugin turned off (`// @enabled false`) or name the oldest Sunbird it needs (`// @min-sunbird ...`).
+An installed plugin is one JavaScript file. HaloCord Phoenix takes its name from the file name, or from the folder for entry files such as `index.js`. The `// @` lines at the top give its description, version, author, and permissions. The example above has no TypeScript-only syntax, so it can be saved as `word-count.js` and installed from a file as written. Other header lines can start a plugin turned off (`// @enabled false`) or name the oldest HaloCord Phoenix it needs (`// @min-sunbird ...`).
 
 An optional `platform` limits which clients can enable a plugin. Use `mobile` (Android and iOS), `desktop` (Windows, Linux and macOS), or an OS name such as `android`, `ios`, `windows`, `linux` or `macos`. An OS can include a CPU family (`linux-x86` or `linux-arm`) or a specific architecture (`linux-x86_64`, `linux-arm64`, `android-armv7` or `android-i686`). `aarch64` is an alias for `arm64`. The architecture is the one the client process runs on.
 
@@ -195,7 +193,7 @@ export default {
 } satisfies Phoenix.Manifest;
 ```
 
-Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to bundle one plugin for testing. On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For ordinary debugging, `phoenix.log` writes to the Console in Sunbird Settings.
+Run `node web/tools/bundle-plugins.ts --out <dir> my-plugin` to bundle one plugin for testing. On Windows, with the local debug shell enabled for the target client, `.\scripts\dev.ps1 -HotReload my-plugin` bundles it and reloads it through that shell. Leave that shell off outside development, because it can run code with your Discord session. For ordinary debugging, `phoenix.log` writes to the Console in HaloCord Settings.
 
 ### The API at a glance
 
@@ -240,16 +238,16 @@ A few notes from the type file are worth knowing before you start:
 
 ## How it works
 
-- **Loader:** [`crates/loader`](crates/loader) builds the native library that starts Sunbird inside Discord: `libplm.so` in the Android APK through a renamed `DT_NEEDED`, a dylib in the iOS app, `phoenix.dll` loaded into the suspended Discord process by the Windows launcher, `libphoenix.so` through `LD_PRELOAD` on Linux, and `libphoenix.dylib` through `DYLD_INSERT_LIBRARIES` in the signed macOS copy.
+- **Loader:** [`crates/loader`](crates/loader) builds the native library that starts HaloCord Phoenix inside Discord: `libplm.so` in the Android APK through a renamed `DT_NEEDED`, a dylib in the iOS app, `phoenix.dll` loaded into the suspended Discord process by the Windows launcher, `libphoenix.so` through `LD_PRELOAD` on Linux, and `libphoenix.dylib` through `DYLD_INSERT_LIBRARIES` in the signed macOS copy.
 - **Runtime:** [`crates/runtime`](crates/runtime) starts QuickJS, gives each plugin its permission-scoped `phoenix` object, and evaluates the bundled and installed plugin files. The mobile and desktop runtime crates provide the platform settings, UI, and transport pieces behind that API.
 - **Hooks:** gateway events are hooked by walking Phoenix's event registry by name and swapping handler pointers. On mobile, Sunbird works through Phoenix's UI-op bridge, with [sunhook](https://github.com/sunbird-tools/sunhook) inline hooks on Android and vtable swaps on iOS. On desktop it hooks GPUI builders, `libdiscord/crates/http` vtables, and native settings directly.
-- **Pre-release builds:** Phoenix is currently gated and changes often. Sunbird finds the gate and its other targets from strings and code shape rather than fixed offsets, patches the gate in current builds, and ships no-plugin desktop fallbacks for builds it has not caught up with yet.
+- **Pre-release builds:** Phoenix is currently gated and changes often. HaloCord Phoenix finds the gate and its other targets from strings and code shape rather than fixed offsets, patches the gate in current builds, and ships no-plugin desktop fallbacks for builds it has not caught up with yet.
 - **Signing:** Android builds are signed with the key in [`crates/patcher/keys/`](crates/patcher/keys/) using APK Signature Scheme v3, so updates install over each other and you stay signed in.
-- **Updates:** CI publishes loaders and plugin bundles to assets.sunbird.tools with their checksums. Desktop launchers fetch the current loader before launch, and Settings applies plugin updates in place.
+- **Updates:** on Windows, `HaloCordPhoenix-Setup.exe` installs and updates the launcher and loader, and Settings applies plugin updates in place. Sunbird's own channel, which publishes loaders and plugin bundles to assets.sunbird.tools, is off unless `HALOCORD_UPSTREAM_UPDATES=1` is set.
 
 ## Building from source
 
-Most people only need the site above. To build Sunbird itself, start with the layout, then the command for your platform.
+Most people only need the site above. To build HaloCord Phoenix itself, start with the layout, then the command for your platform.
 
 <details>
 <summary>Repository layout</summary>
@@ -259,8 +257,10 @@ Most people only need the site above. To build Sunbird itself, start with the la
 | `crates/loader` | The library Discord loads (`libplm.so`, `phoenix.dll`, `libphoenix.so`, `libphoenix.dylib`). |
 | `crates/runtime` | The shared QuickJS plugin runtime and the `phoenix` API. |
 | `crates/runtime-mobile` | Android and iOS: the UI-op bridge, Settings pages, and UI patches. |
-| `crates/runtime-desktop` | Desktop: GPUI hooks, HTTP transport hooks, Sunbird pages in User Settings, and the tray. |
-| `crates/inject` | The Windows launcher (`sunbird-windows-x86_64.exe` and `sunbird-windows-aarch64.exe`). |
+| `crates/runtime-desktop` | Desktop: GPUI hooks, HTTP transport hooks, HaloCord Phoenix pages in User Settings, and the tray. |
+| `crates/inject` | The Windows launcher (`HaloCordPhoenix.exe`). |
+| `crates/setup` | The Windows installer (`HaloCordPhoenix-Setup.exe`): install, update and uninstall for one user. |
+| `crates/paths` | Install and data folder names, and the one-time copy from Sunbird's folders. |
 | `crates/hook`, `crates/sigs`, `crates/sigscan` | Native hooking, build-independent binary locators, and the `sigscan` CLI. |
 | `crates/ui-mobile`, `crates/wire` | Mobile UI-op and bridge frame codecs. |
 | `crates/ui-desktop` | Desktop host primitives: clipboard, URLs, notifications, tray, and GPUI surface hooks. |
@@ -292,7 +292,7 @@ Use `nix run .#patcher` or `nix run .#sigscan` to run either CLI.
   Pass `config.armeabi_v7a.apk` instead of the arm64 split for a 32-bit phone. This builds the loader and the patcher, bundles the plugins, patches the splits, and installs them with `adb`.
 
 - **Android (Windows):** `.\scripts\dev.ps1` (needs `cargo-ndk`, the Android SDK and NDK, and a JDK).
-- **Windows desktop:** `.\scripts\dev.ps1 -Desktop` for the dev loop, or `cargo build --release -p phoenix-loader -p phoenix-inject` for `phoenix.dll` and the launcher. CI lints and tests the desktop crates on `windows-latest` (x86-64, MSVC) on every pull request, and builds both binaries with `-C target-feature=+crt-static`.
+- **Windows desktop:** `.\scripts\dev.ps1 -Desktop` for the dev loop, or `cargo build --release -p phoenix-loader -p phoenix-inject` for `phoenix.dll` and `HaloCordPhoenix.exe`. Then set `HCP_PAYLOAD_DIR` to the folder holding both and run `cargo build --release -p halocord-setup` for `HaloCordPhoenix-Setup.exe`. CI lints and tests the desktop crates on `windows-latest` (x86-64, MSVC) on every pull request, and builds both binaries with `-C target-feature=+crt-static`.
 - **Linux desktop:** `cargo build --release -p phoenix-loader` (`target/release/libphoenix.so`).
 - **macOS desktop:** `cargo build --release -p phoenix-loader` (`target/release/libphoenix.dylib`).
 - **iOS:** built on macOS with Xcode for `aarch64-apple-ios` (see [`nix/darwin-checks.nix`](nix/darwin-checks.nix)).
@@ -304,22 +304,24 @@ The site itself lives in [sunbird-tools/site](https://github.com/sunbird-tools/s
 
 ## Help and contributing
 
-Questions and bug reports are welcome in [Discord](https://discord.gg/HuJbSbZctZ) and [GitHub Issues](https://github.com/sunbird-tools/sunbird/issues). For a bug report, include your platform, the Sunbird version shown in Settings, the plugin involved if there is one, and what you did before it happened. Logs help, but remove tokens, message content, and anything private first.
+Bug reports are welcome in [GitHub Issues](https://github.com/DavidHiFi/HaloCordPhoenix/issues). Include the HaloCord Phoenix version shown in Settings, the plugin involved if there is one, and what you did before it happened. Logs help, but remove tokens, message content and anything private first.
 
-If you are changing code, read [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are reviewed, and [AGENTS.md](AGENTS.md) before touching code. AGENTS.md is the detailed map of the crates, build and debug workflows, signing and privacy rules, and code style. For Phoenix internals, start with the generated schema in [`docs/phoenix-356207.md`](docs/phoenix-356207.md) before decompiling anything again.
+If you are changing code, read [CONTRIBUTING.md](CONTRIBUTING.md) for how changes land, and [AGENTS.md](AGENTS.md) before touching code. AGENTS.md is the detailed map of the crates, build and debug workflows, signing and privacy rules, and code style. For Phoenix internals, start with the generated schema in [`docs/phoenix-356207.md`](docs/phoenix-356207.md) before decompiling anything again.
 
 ## Stereo voice
 
 This fork adds a Stereo voice section to Discord's own Voice & Video settings page, just above Mic Test. It sends your mic in true stereo at a bitrate you pick (up to 510 kbps), with switches for constant bitrate, music mode, full bandwidth, silence skipping, encoder effort, sample depth and a gain boost with a soft limiter. Every control has its own reset and there is a Reset all button. Changes apply to a live call where the encoder allows; the stereo switch applies on the next call.
 
-The encoder settings and the limiter come from [Phoenix Stereo](https://github.com/99f9) by Zak ([99f9](https://github.com/99f9)). The Sunbird port finds the encoder in each Discord build by its code, not by fixed offsets, and turns itself off when it cannot.
+The encoder settings and the limiter come from [Phoenix Stereo](https://github.com/99f9) by Zak ([99f9](https://github.com/99f9)). The port finds the encoder in each Discord build by its code, not by fixed offsets, and turns itself off when it cannot.
 
-To pull the newest Sunbird under this work, run `scripts/halocord-update.ps1`. It merges upstream, rebuilds and installs. It builds for the channel picked in Sunbird's settings and writes that build's version to `version.txt`, so the launcher keeps this build on the prerelease channel too. Leave Sunbird's auto update off (the script turns it off): with it on, or after switching channel in Sunbird's settings, the launcher downloads Sunbird's own loader over this one until the script runs again.
+To pull the newest Sunbird under this work, run `scripts/halocord-update.ps1`. It merges upstream Sunbird, rebuilds and installs into `%LOCALAPPDATA%\HaloCordPhoenix` (or the old `%LOCALAPPDATA%\Sunbird` until the first HaloCord Phoenix start has moved it). It builds for the channel picked in settings and writes that build's version to `version.txt`.
 
 ## Contributors
 
-<a href="https://github.com/sunbird-tools/sunbird/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=sunbird-tools/sunbird" alt="Contributors" />
+<a href="https://github.com/DavidHiFi/HaloCordPhoenix/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=DavidHiFi/HaloCordPhoenix" alt="HaloCord Phoenix contributors" />
 </a>
 
-<sub>Licensed under [EUPL-1.2](LICENSE). Not affiliated with Discord.</sub>
+HaloCord Phoenix builds on the work of the [Sunbird contributors](https://github.com/sunbird-tools/sunbird/graphs/contributors).
+
+<sub>Licensed under [EUPL-1.2](LICENSE), as Sunbird is. Not affiliated with Discord or with the Sunbird project.</sub>

@@ -4,39 +4,15 @@ Read [AGENTS.md](AGENTS.md) before changing code. It maps the crates, the build 
 
 ## Where changes land
 
-Code review happens on Gerrit at [review.sunbird.tools](https://review.sunbird.tools). Gerrit owns `main` and replicates it and every tag to GitHub. GitHub `main` accepts only that replication push, so nothing merges from the GitHub side.
+HaloCord Phoenix takes changes as GitHub pull requests on [DavidHiFi/HaloCordPhoenix](https://github.com/DavidHiFi/HaloCordPhoenix). Branch from `live/all`, the branch the owner's build comes from, open a pull request against it, and wait for `temp-build` to pass. A maintainer merges with a merge commit, so nobody rewrites or force-pushes a shared branch.
 
-There are two ways to send a change.
+Feature work in progress goes on `swarm/<topic>` or `live/<topic>` branches. `temp-build` builds `phoenix.dll`, `HaloCordPhoenix.exe` and `HaloCordPhoenix-Setup.exe` on every push to them and keeps each as a workflow artifact.
 
-- Open a GitHub pull request as usual. A webhook imports it into Gerrit as one change with the topic `GitHub #<number>`, squashing the PR's commits into one. Pushing to the PR branch adds a new patchset. Review comments, votes and the merge all happen on Gerrit, and the PR is closed with a link to the merged commit once the change merges or is abandoned.
-- Upload to Gerrit directly. Each commit becomes its own change, and a stack of commits becomes a chain of related changes. Use this when the commits should land separately.
+## Upstream Sunbird
 
-## Uploading to Gerrit
+HaloCord Phoenix started from [Sunbird](https://github.com/sunbird-tools/sunbird) and still takes its fixes. `main` tracks Sunbird's `main` by fast-forward only: fetch `sunbird-tools/sunbird`, fast-forward `main`, push, then merge `main` into `live/all` through a pull request. `scripts/halocord-update.ps1` does the same merge locally. Changes meant for Sunbird itself go to Sunbird's own review at [review.sunbird.tools](https://review.sunbird.tools), not here.
 
-Sign in at review.sunbird.tools with GitHub. Add an SSH key under Settings (the GitHub sign-in can import yours), or generate an HTTP password there.
-
-```sh
-jj git remote add gerrit ssh://<github user>@review-ssh.sunbird.tools:67/sunbird-tools/sunbird
-jj config set --repo gerrit.default-remote gerrit
-jj config set --repo gerrit.default-remote-branch main
-jj gerrit upload -r <rev>
-```
-
-Over HTTPS the remote is `https://review.sunbird.tools/a/sunbird-tools/sunbird`, with the HTTP password from Settings. Gerrit needs a `Change-Id` trailer on every commit, and `jj gerrit upload` adds one when it is missing. With Git, install the [commit-msg hook](https://review.sunbird.tools/tools/hooks/commit-msg) and push with `git push gerrit HEAD:refs/for/main`.
-
-To update a change, amend the commit and upload again. The `Change-Id` trailer ties the new patchset to the existing change.
-
-## Review and submit
-
-A change submits once it has Code-Review +2, Verified +1 and no unresolved comments. Gerrit rebases it onto `main` at submit, so only a conflict needs a manual rebase. Merge commits are rejected.
-
-A rebase rewrites the commit, so a signed commit that Gerrit rebases lands unsigned (GitHub's "Rebase and merge" does the same). To keep a signature, rebase onto `main` yourself, sign, upload, and submit without pressing Rebase.
-
-## Prerelease
-
-Changes can be tested on the `prerelease` branch before they reach `main`. Maintainers push it straight to GitHub rather than through Gerrit. Each push is built, its site archive is attached to the rolling `prerelease-build` GitHub release, and the site then serves it on the prerelease update channel. Changes reach `main` through Gerrit as usual and ship in the next release.
-
-To try prereleases, turn on Prerelease Channel in Sunbird's Updater tab on desktop and restart Discord, or Update channel in Sunbird's settings on Android and tap Update. If a prerelease won't start, switch back without the app: run the installer again with `--channel stable` (`curl -fsSL https://assets.sunbird.tools/plugins/sunbird-linux.sh | sh -s -- --channel stable`, the same for `sunbird-macos.sh`), or on Windows run `%LOCALAPPDATA%\Sunbird\sunbird.exe --channel stable`.
+Keep Sunbird's credit, its copyright lines and the EUPL-1.2 licence. The plugin ABI keeps the Sunbird names (`sunbird:plugin` WIT package, `sunbird-sdk` crates, `sunbird_native_*` exports, `X-Sunbird-Token`, `SUNBIRD_*` variables), so plugins built for either keep working.
 
 ## CI
 

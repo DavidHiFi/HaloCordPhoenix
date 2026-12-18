@@ -574,7 +574,7 @@ pub fn fetch_manifests() -> ManifestCatalog {
    {
       for entry in &mut entries {
          if !entry.pinned && past_pin(&entry.version, &pin) {
-            entry.label.push_str(" - held, newer than Sunbird supports");
+            entry.label.push_str(" - held, newer than HaloCord Phoenix supports");
          }
       }
    }
@@ -635,7 +635,7 @@ fn fetch_pinned_entry() -> Result<Option<ManifestEntry>, String> {
       return Ok(None);
    };
    Ok(Some(ManifestEntry {
-      label:   format!("Pinned {} (Sunbird supported)", distro.version),
+      label:   format!("Pinned {} (HaloCord Phoenix supported)", distro.version),
       channel: "pinned".to_owned(),
       version: distro.version,
       url:     distro.url,
@@ -724,8 +724,8 @@ pub fn install_manifest(entry: ManifestEntry) {
             && past_pin(&entry.version, &pin.version)
          {
             return Err(format!(
-               "Discord {} is newer than the build Sunbird supports ({}). Turn off \"Keep \
-                Discord on Sunbird's build\" to install it anyway.",
+               "Discord {} is newer than the build HaloCord Phoenix supports ({}). Turn off \"Keep \
+                Discord on HaloCord Phoenix's build\" to install it anyway.",
                entry.version, pin.version
             ));
          }
@@ -866,7 +866,7 @@ fn staging() -> Result<PathBuf, String> {
    }
    std::env::var_os("LOCALAPPDATA")
       .filter(|dir| !dir.is_empty())
-      .map(|dir| PathBuf::from(dir).join("Sunbird").join("discord"))
+      .map(|dir| halocord_paths::home(Path::new(&dir)).join("discord"))
       .ok_or_else(|| "LOCALAPPDATA is unset".to_owned())
 }
 
@@ -875,7 +875,7 @@ fn staging() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 fn staging() -> Result<PathBuf, String> {
    let root = managed_root()
-      .ok_or("Sunbird can only update a Discord installed with install-discord.sh")?;
+      .ok_or("HaloCord Phoenix can only update a Discord installed with install-discord.sh")?;
    let mut dir = root.into_os_string();
    dir.push(".update");
    Ok(PathBuf::from(dir))
@@ -1055,7 +1055,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "Checking for the Discord build Sunbird supports...".to_owned(),
+            "Checking for the Discord build HaloCord Phoenix supports...".to_owned(),
             None,
          )
       },
@@ -1078,7 +1078,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::ChannelInstall => {
          (
             format!(
-               "{summary} Discord's own updater picks this install's builds, so Sunbird can't \
+               "{summary} Discord's own updater picks this install's builds, so HaloCord Phoenix can't \
                 keep it on one it has tested."
             )
                .trim_start()

@@ -130,7 +130,7 @@ struct Canary;
 
 #[sunbird_sdk::plugin(
    grants: [gateway],
-   description: "Reports which plugin surfaces this Discord build still has, for Sunbird's own checks",
+   description: "Reports which plugin surfaces this Discord build still has, for HaloCord Phoenix's own checks",
    version: "0.1.0",
    author: "amaanq",
    enabled: false,
