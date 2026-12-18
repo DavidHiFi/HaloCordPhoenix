@@ -33,10 +33,19 @@ pub struct Tune {
    pub quest_card:     bool,
    /// The card's corner radius.
    pub quest_radius:   f32,
-   /// The width of the mic and headset boxes in the account row, so they
-   /// match the gear's box once their menu arrows are hidden. 0 leaves
-   /// Discord's.
-   pub pair_width:     f32,
+   /// The side of the mic, headset and gear boxes in the account row, as
+   /// TestCord's Panel Layout draws them. `pair_width` is its old name. 0
+   /// leaves Discord's.
+   pub account_box:    f32,
+   /// The room between those boxes.
+   pub account_gap:    f32,
+   /// The room Discord already leaves between them, taken off `account_gap`.
+   pub account_own_gap: f32,
+   /// Moves the three boxes right, closer to the panel's right edge.
+   pub account_shift:  f32,
+   /// Room between the end of the channel list and the top of the panel
+   /// stack, on top of the stack's own gutter.
+   pub list_gap:       f32,
    /// The row under the account row with the ping, memory and uptime.
    pub footer:         bool,
    pub footer_ping:    bool,
@@ -59,7 +68,11 @@ const DEFAULT: Tune = Tune {
    quest_top:     0.0,
    quest_card:    true,
    quest_radius:  8.0,
-   pair_width:    32.0,
+   account_box:   36.0,
+   account_gap:   6.0,
+   account_own_gap: 0.0,
+   account_shift: 0.0,
+   list_gap:      0.0,
    footer:        true,
    footer_ping:   true,
    footer_memory: true,
@@ -112,7 +125,11 @@ impl Tune {
             "quest_top" => set_px(&mut tune.quest_top),
             "quest_card" => set_on(&mut tune.quest_card),
             "quest_radius" => set_px(&mut tune.quest_radius),
-            "pair_width" => set_px(&mut tune.pair_width),
+            "account_box" | "pair_width" => set_px(&mut tune.account_box),
+            "account_gap" => set_px(&mut tune.account_gap),
+            "account_own_gap" => set_px(&mut tune.account_own_gap),
+            "account_shift" => set_px(&mut tune.account_shift),
+            "list_gap" => set_px(&mut tune.list_gap),
             "footer" => set_on(&mut tune.footer),
             "footer_ping" => set_on(&mut tune.footer_ping),
             "footer_memory" => set_on(&mut tune.footer_memory),
@@ -195,6 +212,20 @@ mod tests {
       assert!(!tune.footer_memory);
       assert!((tune.rail_blob - 48.0).abs() < f32::EPSILON);
       assert!(tune.footer_ping);
+   }
+
+   #[test]
+   fn the_old_pair_width_name_still_sizes_the_account_boxes() {
+      assert!((Tune::parse("pair_width=32").account_box - 32.0).abs() < f32::EPSILON);
+      assert!((Tune::parse("account_box=40").account_box - 40.0).abs() < f32::EPSILON);
+   }
+
+   #[test]
+   fn the_account_row_defaults_to_testcords_panel_layout() {
+      let tune = Tune::default();
+      assert!((tune.account_box - 36.0).abs() < f32::EPSILON);
+      assert!((tune.account_gap - 6.0).abs() < f32::EPSILON);
+      assert!(tune.list_gap.abs() < f32::EPSILON);
    }
 
    #[test]
