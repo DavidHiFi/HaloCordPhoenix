@@ -433,7 +433,7 @@ pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
 }
 
 /// Opens the native OS file picker for one or more files matching `pick`.
-/// Linux only for now.
+/// Windows and Linux.
 #[must_use]
 pub fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
    Os::pick_paths(pick)

@@ -226,6 +226,9 @@ pub enum Tweak {
    /// The pictures of one message stand under each other instead of in a grid.
    /// Windows only.
    NoMosaic,
+   /// Discord's windows stay out of screenshots, screen recordings and screen
+   /// shares. Windows only.
+   HideFromCapture,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -296,6 +299,7 @@ impl FromStr for Tweak {
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,
          "no-mosaic" => Self::NoMosaic,
+         "hide-from-capture" => Self::HideFromCapture,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
@@ -1433,6 +1437,12 @@ pub trait Platform: Sync {
    /// it off Discord's UI threads.
    fn save_file(&self, _name: &str, _bytes: &[u8]) -> Result<bool, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The answer to the host state `name`, or `None` for a name this
+   /// platform doesn't answer.
+   fn host_state(&self, _name: &str) -> Option<String> {
+      None
    }
 
    /// Whether pages can hold `control`, drawn by the client's own component.

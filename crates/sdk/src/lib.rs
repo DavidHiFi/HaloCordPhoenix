@@ -219,6 +219,9 @@ names! {
       /// The pictures of one message stand under each other at their own shape instead of
       /// in Discord's grid (Windows).
       NoMosaic = "no-mosaic",
+      /// Discord's windows stay out of screenshots, screen recordings and screen shares, which
+      /// show them black (Windows 10 2004 and later).
+      HideFromCapture = "hide-from-capture",
       /// The menu on a message search result also shows the rows plugins add to the message
       /// menu (Windows and x86-64 Linux).
       SearchMessageActions = "search-message-actions",
