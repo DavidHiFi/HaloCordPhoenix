@@ -231,8 +231,12 @@ fn parse_call_ping(reply: &str) -> Option<i32> {
       return None;
    }
    let ms = state.get("ping_ms")?.as_f64()?;
+   if ms < 0.0 {
+      return None;
+   }
    #[expect(clippy::cast_possible_truncation, reason = "a ping in ms fits an i32")]
-   (ms >= 0.0).then(|| ms.round().min(f64::from(i32::MAX)) as i32)
+   let ms = ms.round().min(f64::from(i32::MAX)) as i32;
+   Some(ms)
 }
 
 /// How long a connection to Discord's gateway takes to open, in ms.

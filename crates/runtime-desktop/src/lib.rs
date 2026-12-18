@@ -102,9 +102,9 @@ mod notices;
 mod notification_text;
 mod observers;
 mod onboarding;
+mod os;
 mod panel_footer;
 mod panel_tune;
-mod os;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod place_watch;
