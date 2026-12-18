@@ -105,6 +105,8 @@ mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
+mod panel_footer;
+mod panel_tune;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod place_watch;
@@ -590,6 +592,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("voice_panel", || voice_panel::install(&image, &ix, home));
    composer::buttons::read_layout(home);
+   panel_tune::set_home(home);
+   panel_footer::note_start();
    if X86_CODE {
       views::install(&ix);
    }

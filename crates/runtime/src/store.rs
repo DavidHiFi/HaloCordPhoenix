@@ -3,7 +3,6 @@
 //! Every Phoenix shares the `(k TEXT PRIMARY KEY NOT NULL, v BLOB NOT NULL)
 //! WITHOUT ROWID` schema, and the platform runs the query.
 
-#[cfg(feature = "sqlite")] use std::time::Duration;
 use std::{
    fs,
    path::{
@@ -13,6 +12,10 @@ use std::{
    sync::{
       Mutex,
       PoisonError,
+   },
+   time::{
+      Duration,
+      Instant,
    },
 };
 
@@ -34,6 +37,48 @@ use serde::{
 
 /// Keeps a careless `select *` from copying a whole message table into JS.
 pub const ROW_LIMIT: usize = 10_000;
+/// How long a read of `device_prefs.json` is reused. Every Discord command,
+/// store query and request asks which account is in front, over a hundred
+/// times a second in a call, and an account switch takes longer than this.
+const PREFS_FRESH: Duration = Duration::from_millis(500);
+/// How long the account database found is reused. Finding it reads the
+/// prefs and, without a main account, lists and stats every account's cache.
+const DATABASE_FRESH: Duration = Duration::from_secs(2);
+
+/// The last answer for one `files` folder, reused while fresh.
+struct Kept<T> {
+   at:    Instant,
+   files: PathBuf,
+   value: T,
+}
+
+/// The value kept in `slot` for `files` if it is younger than `fresh` at
+/// `now`, otherwise `read`'s, which is kept. The lock is not held while
+/// reading, so a slow disk never stalls another thread's fresh answer.
+fn kept<T: Clone>(
+   slot: &Mutex<Option<Kept<T>>>,
+   files: &Path,
+   fresh: Duration,
+   now: Instant,
+   read: impl FnOnce() -> T,
+) -> T {
+   let held = slot
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .as_ref()
+      .filter(|kept| kept.files == files && now.saturating_duration_since(kept.at) < fresh)
+      .map(|kept| kept.value.clone());
+   if let Some(value) = held {
+      return value;
+   }
+   let value = read();
+   *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Kept {
+      at:    now,
+      files: files.to_owned(),
+      value: value.clone(),
+   });
+   value
+}
 
 /// One column of one row.
 #[derive(Serialize)]
@@ -114,8 +159,15 @@ pub enum StoreError {
 /// any of them: it names the one in front in `device_prefs.json`. Otherwise,
 /// the account written to last.
 pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
+   static KEPT: Mutex<Option<Kept<Option<PathBuf>>>> = Mutex::new(None);
+   kept(&KEPT, files, DATABASE_FRESH, Instant::now(), || find_database(files).ok())
+      .ok_or_else(|| StoreError::Missing { dir: files.join("store") })
+}
+
+/// [`database`], looked for on disk.
+fn find_database(files: &Path) -> Result<PathBuf, StoreError> {
    let dir = files.join("store");
-   if let Some(path) = main_account(files)
+   if let Some(path) = read_main_account(files)
       .map(|id| dir.join(id).join("cache.sqlite"))
       .filter(|path| path.is_file())
    {
@@ -135,6 +187,12 @@ pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
 /// Desktop's `desktop.main_account`, the account switched to last.
 #[must_use]
 pub fn main_account(files: &Path) -> Option<String> {
+   static KEPT: Mutex<Option<Kept<Option<String>>>> = Mutex::new(None);
+   kept(&KEPT, files, PREFS_FRESH, Instant::now(), || read_main_account(files))
+}
+
+/// [`main_account`], read from disk.
+fn read_main_account(files: &Path) -> Option<String> {
    #[derive(serde::Deserialize)]
    struct Prefs {
       #[serde(rename = "desktop.main_account")]
@@ -327,7 +385,7 @@ mod tests {
       };
       let front = cache("1", 60);
       let newest = cache("2", 0);
-      assert_eq!(database(&files).unwrap(), newest);
+      assert_eq!(find_database(&files).unwrap(), newest);
       let prefs = |main: &str| {
          fs::write(
             files.join("device_prefs.json"),
@@ -336,11 +394,24 @@ mod tests {
          .unwrap();
       };
       prefs("1");
-      assert_eq!(database(&files).unwrap(), front);
+      assert_eq!(find_database(&files).unwrap(), front);
       for unusable in ["3", "../2", ""] {
          prefs(unusable);
-         assert_eq!(database(&files).unwrap(), newest);
+         assert_eq!(find_database(&files).unwrap(), newest);
       }
       fs::remove_dir_all(&files).unwrap();
+   }
+
+   #[test]
+   fn a_kept_answer_is_reused_only_while_fresh_and_for_its_own_folder() {
+      let slot = Mutex::new(None);
+      let (here, there) = (Path::new("here"), Path::new("there"));
+      let start = Instant::now();
+      let fresh = Duration::from_millis(500);
+      assert_eq!(kept(&slot, here, fresh, start, || 1), 1);
+      assert_eq!(kept(&slot, here, fresh, start + fresh / 2, || 2), 1, "still fresh");
+      assert_eq!(kept(&slot, here, fresh, start + fresh, || 3), 3, "stale is read again");
+      assert_eq!(kept(&slot, there, fresh, start + fresh, || 4), 4, "another folder is never shared");
+      assert_eq!(kept(&slot, here, fresh, start + fresh, || 5), 5);
    }
 }

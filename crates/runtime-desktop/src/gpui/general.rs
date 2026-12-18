@@ -44,6 +44,8 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
+   root = heading(b, root, "Plugins");
+   root = b.push_div(root, native_card(b));
    #[cfg(windows)]
    {
       root = heading(b, root, "Window");
@@ -167,6 +169,38 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card
 }
 
+/// Whether plugins' native code loads without asking, with its warning and
+/// reset.
+fn native_card(b: &Builder) -> RawDiv {
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "sunbird-native-auto-allow",
+         "Always allow native code from plugins",
+         Some(
+            "Plugins that ask to run native code load without asking. Warning: native code can do \
+             anything Discord can, so only install plugins you trust.",
+         ),
+         crate::config::load().native_auto_allow,
+         Action::SetStartupSetting(|config, on| config.native_auto_allow = on),
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   b.push_div(
+      card,
+      b.action_row(
+         "sunbird-native-auto-allow-reset",
+         "Reset",
+         "Puts this back to its default: off, so HaloCord asks first.",
+         "Reset",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ResetNativeAutoAllow,
+      ),
+   )
+}
+
 /// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.
 fn startup_card(b: &Builder) -> RawDiv {
    let config = crate::config::load();
@@ -195,6 +229,20 @@ fn startup_card(b: &Builder) -> RawDiv {
          ),
       );
    }
+   start_card = b.push_div(start_card, b.divider());
+   start_card = b.push_div(
+      start_card,
+      b.switch_row(
+         "sunbird-hide-build-expiry",
+         "Hide build expiry notice",
+         Some(
+            "Hide Discord's \"This build expires\" bar and keep this build working after that \
+             date. Takes effect next time Discord starts.",
+         ),
+         config.patch_build_expiry,
+         Action::SetStartupSetting(|config, on| config.patch_build_expiry = on),
+      ),
+   );
    let failed = crate::health::snapshot().feature_failures();
    if !failed.is_empty() {
       let names = failed
@@ -248,6 +296,19 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       if !matches!(crate::channel_gate::gate(), crate::channel_gate::Gate::Staging(_)) {
          card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
       }
+      card = b.push_div(
+         b.push_div(card, b.divider()),
+         b.switch_row(
+            "sunbird-auto-update-discord",
+            "Update Discord automatically",
+            Some(
+               "Download new Discord builds once HaloCord is checked against them. They \
+                install next time Discord starts.",
+            ),
+            crate::config::load().auto_update_discord,
+            Action::SetStartupSetting(|config, on| config.auto_update_discord = on),
+         ),
+      );
       if crate::config::load().developer_mode {
          card = b.push_div(
             b.push_div(card, b.divider()),
