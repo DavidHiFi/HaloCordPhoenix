@@ -2145,7 +2145,7 @@ mod pick_tests {
 
    #[test]
    fn an_empty_answer_has_no_paths() {
-      assert!(split_picked(&wide("\0\0")).is_empty());
-      assert!(split_picked(&[]).is_empty());
+      assert_eq!(split_picked(&wide("\0\0")), Vec::<PathBuf>::new());
+      assert_eq!(split_picked(&[]), Vec::<PathBuf>::new());
    }
 }

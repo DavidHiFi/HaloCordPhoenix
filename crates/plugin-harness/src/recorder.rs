@@ -550,6 +550,7 @@ impl Platform for Recorder {
          banner.body,
          banner.duration.is_none(),
          banner.picture,
+         None,
       );
       Ok(())
    }
