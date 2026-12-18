@@ -365,7 +365,7 @@ fn auto_accept(plugin: &str) -> bool {
    if !consent.contains_key(plugin) {
       consent.insert(plugin.to_owned(), Accepted::default());
       store(&consent);
-      log::info!("{plugin} runs native code: allowed by \"Always allow native code\"");
+      log::warn!("{plugin} runs native code: allowed by \"Always allow native code\"");
    }
    DECLINED
       .lock()
@@ -473,6 +473,7 @@ fn library_allowed(owner: &str, sha256: &str) -> bool {
 fn ask(plugin: &str, library: Option<&str>) {
    if auto_accept(plugin) {
       if let Some(sha256) = library {
+         log::warn!("{plugin} native library {sha256}: allowed by \"Always allow native code\"");
          library_allowed(plugin, sha256);
       }
       crate::reload(plugin);
