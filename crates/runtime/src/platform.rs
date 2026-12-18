@@ -1192,6 +1192,11 @@ pub trait Platform: Sync {
 
    fn remove_user_panel(&self, _id: u64) {}
 
+   /// Draws `urls` as a row of round pictures in wasm user panel `id`, then a
+   /// chip counting `more` beyond them, or takes the row away when both are
+   /// empty.
+   fn user_panel_faces(&self, _id: u64, _urls: &[String], _more: u32) {}
+
    /// Opens wasm page `id`. What the user does there reaches
    /// [`crate::wasm_page_event`].
    fn open_page(&self, _id: u64, _page: &PageSpec) -> Result<(), UiRefusal> {

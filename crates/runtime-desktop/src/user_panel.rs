@@ -98,6 +98,32 @@ pub struct Panel {
 }
 
 static PANELS: Mutex<Vec<Panel>> = Mutex::new(Vec::new());
+
+/// The round pictures a panel draws under its heading, and how many more
+/// people a chip after them counts.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Faces {
+   urls: Vec<String>,
+   more: u32,
+}
+
+impl Faces {
+   /// The pictures drawn and the count the chip shows: the first
+   /// [`MAX_FACES`], then the rest with `more`.
+   fn shown(&self) -> (&[String], u32) {
+      let cut = self.urls.len().min(MAX_FACES);
+      let rest = u32::try_from(self.urls.len() - cut).unwrap_or(u32::MAX);
+      (&self.urls[..cut], self.more.saturating_add(rest))
+   }
+
+   fn is_empty(&self) -> bool {
+      self.urls.is_empty() && self.more == 0
+   }
+}
+
+/// Each panel's [`Faces`], by panel id. A plugin's panels are few, and a
+/// panel's entry goes when the panel is dropped.
+static FACES: Mutex<Vec<(u64, Faces)>> = Mutex::new(Vec::new());
 /// The first draw with something of ours in it is logged once.
 static TOLD: std::sync::Once = std::sync::Once::new();
 
@@ -158,6 +184,12 @@ const BUTTONS_PX: f32 = 28.0;
 const IMAGE_GAP_PX: f32 = 8.0;
 const IMAGE_RADIUS_PX: f32 = 4.0;
 const PAD_PX: f32 = 8.0;
+/// A face in a panel's picture row, its ring, the gap between faces, and how
+/// many it draws before the `+n` chip, as Discord's own row of viewers.
+const FACE_PX: f32 = 24.0;
+const FACE_RING_PX: f32 = 2.0;
+const FACE_GAP_PX: f32 = 4.0;
+const MAX_FACES: usize = 12;
 /// The account buttons' row wraps: `FlexWrap::Wrap`.
 const FLEX_WRAP: u8 = 1;
 /// The stack's last children, which the account buttons go before: the account
@@ -196,7 +228,38 @@ fn height(panel: &Panel) -> f32 {
    if !panel.buttons.is_empty() {
       px += GAP_PX + BUTTONS_PX;
    }
+   if has_faces(panel.id) {
+      px += GAP_PX + FACE_PX;
+   }
    px
+}
+
+fn has_faces(id: u64) -> bool {
+   FACES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .any(|(known, _)| *known == id)
+}
+
+/// Draws `urls` as a row of round pictures under panel `id`'s heading, then a
+/// `+n` chip for the rest and `more`, or takes the row away when both are
+/// empty. Redraws only on a change.
+pub fn faces(id: u64, urls: &[String], more: u32) {
+   let faces = Faces { urls: urls.to_vec(), more };
+   let mut held = FACES.lock().unwrap_or_else(PoisonError::into_inner);
+   let at = held.iter().position(|(known, _)| *known == id);
+   match (at, faces.is_empty()) {
+      (Some(at), true) => {
+         held.swap_remove(at);
+      },
+      (Some(at), false) if held[at].1 == faces => return,
+      (Some(at), false) => held[at].1 = faces,
+      (None, true) => return,
+      (None, false) => held.push((id, faces)),
+   }
+   drop(held);
+   redraw();
 }
 
 /// Hooks the user panel render from [`crate::prepare`], after the composer
@@ -701,6 +764,17 @@ fn card(panel: &Panel, top: f32, px: f32) -> Option<RawDiv> {
       s.hsla(s.at.border_color, line);
    });
    card = push_div(card, heading(panel)?);
+   let faces = FACES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .find(|(known, _)| *known == panel.id)
+      .map(|(_, faces)| faces.clone());
+   if let Some(faces) = faces
+      && let Some(row) = face_row(&faces, accent, muted)
+   {
+      card = push_div(card, row);
+   }
    if let Some(progress) = &panel.progress {
       card = push_div(card, progress_bar(progress, line, accent, muted)?);
    }
@@ -742,6 +816,59 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
       row = push_div(row, frame);
    }
    Some(push_div(row, text))
+}
+
+/// A row of round pictures ringed in the theme's accent color, then a `+n`
+/// chip in its muted text color for the people past them.
+fn face_row(faces: &Faces, ring: [f32; 4], muted: [f32; 4]) -> Option<RawDiv> {
+   let (urls, more) = faces.shown();
+   let mut row = h_row(FACE_GAP_PX, false)?;
+   style_div(&mut row, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.length(s.at.size[1], zoomed(FACE_PX));
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.align_items, ALIGN_CENTER);
+   });
+   let inner = FACE_PX - 2.0 * FACE_RING_PX;
+   for url in urls {
+      let Some(mut image) = image_any(url, inner, inner, inner / 2.0) else {
+         continue;
+      };
+      let mut face = raw_div()?;
+      style_div(&mut face, |s| {
+         s.length(s.at.size[0], zoomed(FACE_PX));
+         s.length(s.at.size[1], zoomed(FACE_PX));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+         s.lengths(&s.at.corner_radii, zoomed(FACE_PX / 2.0));
+         s.lengths(&s.at.border_widths, gpui_px(FACE_RING_PX));
+         s.hsla(s.at.border_color, ring);
+      });
+      push_any(&mut face, &mut image);
+      row = push_div(row, face);
+   }
+   if more > 0 {
+      let mut chip = h_row(0.0, false)?;
+      style_div(&mut chip, |s| {
+         s.length(s.at.size[1], zoomed(FACE_PX));
+         s.length(s.at.min_size[0], zoomed(FACE_PX));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.align_items, ALIGN_CENTER);
+         s.length(s.at.padding[1], zoomed(6.0));
+         s.length(s.at.padding[3], zoomed(6.0));
+         s.lengths(&s.at.corner_radii, zoomed(FACE_PX / 2.0));
+         s.lengths(&s.at.border_widths, gpui_px(FACE_RING_PX));
+         s.hsla(s.at.border_color, muted);
+         s.length(s.at.font_size, zoomed(12.0));
+         s.length(s.at.line_height, zoomed(16.0));
+         s.hsla(s.at.text_color, muted);
+      });
+      let mut text = str_to_any(&format!("+{more}"))?;
+      push_any(&mut chip, &mut text);
+      row = push_div(row, chip);
+   }
+   Some(row)
 }
 
 /// A bar in the theme's border color filled in its accent color, over a row
@@ -884,6 +1011,20 @@ mod tests {
       assert!(!fits(328.0, 73.0, 8.0));
       // The narrowest the resize handle allows.
       assert!(!fits(264.0, 73.0, 8.0));
+   }
+
+   #[test]
+   fn faces_past_twelve_join_the_chip() {
+      let faces = super::Faces {
+         urls: (0..15).map(|n| format!("https://cdn.discordapp.com/embed/avatars/{}.png", n % 6)).collect(),
+         more: 2,
+      };
+      let (urls, more) = faces.shown();
+      assert_eq!(urls.len(), super::MAX_FACES);
+      assert_eq!(more, 5);
+      let few = super::Faces { urls: vec!["a".into()], more: 0 };
+      assert_eq!(few.shown(), (&["a".to_owned()][..], 0));
+      assert!(super::Faces::default().is_empty());
    }
 
    #[test]
