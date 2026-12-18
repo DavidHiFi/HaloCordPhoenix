@@ -1179,6 +1179,15 @@ impl Style {
       self.put(field, value);
    }
 
+   /// A one-byte enum field as it stands, None past the refinement.
+   pub fn byte(&self, field: usize) -> Option<u8> {
+      if field >= self.at.bytes {
+         return None;
+      }
+      // SAFETY: as in `put`, and the read is inside the refinement.
+      Some(unsafe { self.ptr.add(field).read() })
+   }
+
    /// An `Option<Length>` or similar 8-byte field, [`gpui_px`] or [`W_FULL`].
    pub fn length(&self, field: usize, value: u64) {
       self.put(field, value);

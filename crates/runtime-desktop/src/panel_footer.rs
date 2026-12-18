@@ -58,9 +58,12 @@ const PAD_X_PX: f32 = 12.0;
 const PAD_Y_PX: f32 = 6.0;
 const CELL_GAP_PX: f32 = 4.0;
 const ALIGN_CENTER: u8 = 4;
-/// Pings at or under this are good, and at or under [`SLOW_MS`] fair.
-const GOOD_MS: i32 = 150;
-const SLOW_MS: i32 = 300;
+/// Pings under this are good and under [`SLOW_MS`] fair, as TestCord's
+/// System & Ping Monitor colours them.
+const GOOD_MS: i32 = 160;
+const SLOW_MS: i32 = 260;
+/// The room after the ping under the account name, before Discord's status.
+const NAME_GAP_PX: f32 = 6.0;
 /// Mocha yellow, for a fair ping.
 const FAIR_ARGB: u32 = 0xFFF9_E2AF;
 
@@ -101,17 +104,7 @@ pub fn row() -> Option<RawDiv> {
    });
    let texts = texts(&tune);
    if tune.footer_ping {
-      let ping = PING_MS.load(Ordering::Acquire);
-      let dot = if ping < 0 {
-         muted
-      } else if ping <= GOOD_MS {
-         mana_theme::color_to_hsla(palette.positive, None)
-      } else if ping <= SLOW_MS {
-         crate::gpui::argb_to_hsla(FAIR_ARGB)
-      } else {
-         mana_theme::color_to_hsla(palette.danger, None)
-      };
-      row = push_div(row, cell(DOT_SVG, dot, &texts.ping, muted)?);
+      row = push_div(row, cell(DOT_SVG, dot_color(), &texts.ping, muted)?);
    }
    if tune.footer_memory {
       row = push_div(row, cell(CHIP_SVG, muted, &texts.memory, muted)?);
@@ -121,6 +114,58 @@ pub fn row() -> Option<RawDiv> {
    }
    *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = texts.joined();
    Some(row)
+}
+
+/// The ping as a dot and `42ms`, for the line under the account name, or
+/// none while `name_ping` is off. Starts the reading thread the first time.
+pub fn name_ping() -> Option<RawDiv> {
+   let tune = panel_tune::get();
+   if !tune.name_ping {
+      return None;
+   }
+   start();
+   let palette = mana_theme::sunbird_palette();
+   let muted = mana_theme::color_to_hsla(palette.text_muted, None);
+   let texts = texts(&tune);
+   let mut cell = cell(DOT_SVG, dot_color(), &texts.ping, muted)?;
+   style_div(&mut cell, |s| {
+      s.float(s.at.flex_shrink, 0.0);
+      s.length(s.at.padding[1], zoomed(NAME_GAP_PX));
+   });
+   *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = texts.joined();
+   Some(cell)
+}
+
+/// How good a ping is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Level {
+   None,
+   Good,
+   Fair,
+   Slow,
+}
+
+fn level(ping: i32) -> Level {
+   if ping < 0 {
+      Level::None
+   } else if ping < GOOD_MS {
+      Level::Good
+   } else if ping < SLOW_MS {
+      Level::Fair
+   } else {
+      Level::Slow
+   }
+}
+
+/// The ping dot's colour now.
+fn dot_color() -> [f32; 4] {
+   let palette = mana_theme::sunbird_palette();
+   match level(PING_MS.load(Ordering::Acquire)) {
+      Level::None => mana_theme::color_to_hsla(palette.text_muted, None),
+      Level::Good => mana_theme::color_to_hsla(palette.positive, None),
+      Level::Fair => crate::gpui::argb_to_hsla(FAIR_ARGB),
+      Level::Slow => mana_theme::color_to_hsla(palette.danger, None),
+   }
 }
 
 /// An icon before its text.
@@ -202,7 +247,7 @@ fn run() {
    let mut measured: Option<Instant> = None;
    loop {
       let tune = panel_tune::get();
-      if tune.footer && tune.footer_ping {
+      if (tune.footer && tune.footer_ping) || tune.name_ping {
          if let Some(ms) = call_ping() {
             PING_MS.store(ms, Ordering::Release);
          } else if measured.is_none_or(|at| at.elapsed().as_secs_f32() >= tune.ping_every) {
@@ -212,7 +257,7 @@ fn run() {
       }
       let now = texts(&tune).joined();
       let changed = *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) != now;
-      if changed && tune.footer {
+      if changed && (tune.footer || tune.name_ping) {
          crate::user_panel::redraw();
       }
       std::thread::sleep(TICK);
@@ -252,9 +297,21 @@ fn gateway_ping() -> Option<i32> {
 #[cfg(test)]
 mod tests {
    use super::{
+      Level,
+      level,
       parse_call_ping,
       uptime,
    };
+
+   #[test]
+   fn ping_colours_follow_testcords_monitor() {
+      assert_eq!(level(-1), Level::None);
+      assert_eq!(level(42), Level::Good);
+      assert_eq!(level(159), Level::Good);
+      assert_eq!(level(160), Level::Fair);
+      assert_eq!(level(259), Level::Fair);
+      assert_eq!(level(260), Level::Slow);
+   }
 
    #[test]
    fn uptime_reads_short() {
