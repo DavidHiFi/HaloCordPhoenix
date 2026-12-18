@@ -1,9 +1,9 @@
 //! The account's activity, shown through the client's own local RPC socket
 //! (`discord-ipc-N`) as a game's SDK sets it.
 //!
-//! It needs nothing located in the binary. Discord keeps a connection's activity only while it stays
-//! open, so each plugin and application holds one, shared by every handle to
-//! it, and closing it clears what it showed.
+//! It needs nothing located in the binary. Discord keeps a connection's
+//! activity only while it stays open, so each plugin and application holds one,
+//! shared by every handle to it, and closing it clears what it showed.
 
 use std::{
    collections::HashMap,
@@ -51,22 +51,30 @@ struct Connection {
    stream: Arc<Mutex<Stream>>,
    /// Live handles.
    held:   usize,
+   /// Which connection this is, so a handle to one Discord closed never
+   /// counts against the one that replaced it.
+   id:     u64,
 }
 
 type Key = (String, u64);
 
 static OPEN: LazyLock<Mutex<HashMap<Key, Connection>>> = LazyLock::new(Mutex::default);
 static NONCE: AtomicU64 = AtomicU64::new(1);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Keeps an application's activity up while it lives.
 pub struct Holding {
    key: Key,
+   id:  u64,
 }
 
 impl Drop for Holding {
    fn drop(&mut self) {
       let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-      if let Some(connection) = open.get_mut(&self.key) {
+      if let Some(connection) = open
+         .get_mut(&self.key)
+         .filter(|connection| connection.id == self.id)
+      {
          connection.held -= 1;
          if connection.held == 0 {
             // Closing the socket is what clears the activity.
@@ -86,8 +94,8 @@ pub fn show(plugin: &str, client_id: u64, activity: &str) -> Result<Holding, Str
       return Err("the activity is not an object or null".to_owned());
    }
    let key = (plugin.to_owned(), client_id);
-   let stream = if let Some(stream) = hold(&key) {
-      stream
+   let (stream, id) = if let Some(held) = hold(&key) {
+      held
    } else {
       let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner).len();
       if open >= MAX_CONNECTIONS {
@@ -98,38 +106,66 @@ pub fn show(plugin: &str, client_id: u64, activity: &str) -> Result<Holding, Str
       adopt(&key, stream)
    };
    // Holds a count from here, so a failure lets go of it on the way out.
-   let holding = Holding { key };
-   let mut stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
+   let holding = Holding { key, id };
+   let mut locked = stream.lock().unwrap_or_else(PoisonError::into_inner);
    let nonce = NONCE.fetch_add(1, Ordering::Relaxed).to_string();
-   set_activity(&mut *stream, std::process::id(), &nonce, &activity)?;
-   drop(stream);
-   Ok(holding)
+   let shown = set_activity(&mut *locked, std::process::id(), &nonce, &activity);
+   drop(locked);
+   match shown {
+      Ok(()) => Ok(holding),
+      Err(Failure::Refused(err)) => Err(err),
+      Err(Failure::Lost(err)) => {
+         // Discord closed it (a logout, a restart): every handle to it is dead,
+         // so the next call opens a fresh one instead of writing to it forever.
+         forget(&holding.key, id);
+         Err(err)
+      },
+   }
 }
 
 /// Another count on the connection `key` already has.
-fn hold(key: &Key) -> Option<Arc<Mutex<Stream>>> {
+fn hold(key: &Key) -> Option<(Arc<Mutex<Stream>>, u64)> {
    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
    let connection = open.get_mut(key)?;
    connection.held += 1;
-   let stream = Arc::clone(&connection.stream);
+   let held = (Arc::clone(&connection.stream), connection.id);
    drop(open);
-   Some(stream)
+   Some(held)
 }
 
 /// Keeps `stream` for `key` with one count, or counts the one another call
 /// opened meanwhile and closes `stream`.
-fn adopt(key: &Key, stream: Stream) -> Arc<Mutex<Stream>> {
+fn adopt(key: &Key, stream: Stream) -> (Arc<Mutex<Stream>>, u64) {
    let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
    let connection = open.entry(key.clone()).or_insert_with(|| {
       Connection {
          stream: Arc::new(Mutex::new(stream)),
          held:   0,
+         id:     NEXT_ID.fetch_add(1, Ordering::Relaxed),
       }
    });
    connection.held += 1;
-   let stream = Arc::clone(&connection.stream);
+   let held = (Arc::clone(&connection.stream), connection.id);
    drop(open);
-   stream
+   held
+}
+
+/// Drops the connection `id` for `key`, unless another call replaced it
+/// already.
+fn forget(key: &Key, id: u64) {
+   let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+   if open.get(key).is_some_and(|connection| connection.id == id) {
+      open.remove(key);
+   }
+}
+
+/// Why `SET_ACTIVITY` failed.
+#[derive(Debug, PartialEq, Eq)]
+enum Failure {
+   /// Discord answered and said no; the connection still works.
+   Refused(String),
+   /// The connection is closed or out of step, so it is no use any more.
+   Lost(String),
 }
 
 /// The frame Discord's RPC socket takes: opcode and length, little-endian,
@@ -188,7 +224,7 @@ fn set_activity(
    pid: u32,
    nonce: &str,
    activity: &Value,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
    let command = json!({
       "cmd": "SET_ACTIVITY",
       "args": { "pid": pid, "activity": activity },
@@ -196,25 +232,27 @@ fn set_activity(
    });
    stream
       .write_all(&encode(FRAME, &command.to_string()))
-      .map_err(|err| format!("the RPC socket: {err}"))?;
+      .map_err(|err| Failure::Lost(format!("the RPC socket: {err}")))?;
    for _ in 0..MAX_SKIPPED {
-      match read_frame(stream)? {
+      match read_frame(stream).map_err(Failure::Lost)? {
          (PING, body) => {
             stream
                .write_all(&encode(PONG, &body.to_string()))
-               .map_err(|err| format!("the RPC socket: {err}"))?;
+               .map_err(|err| Failure::Lost(format!("the RPC socket: {err}")))?;
          },
-         (CLOSE, body) => return Err(reason(&body)),
+         (CLOSE, body) => return Err(Failure::Lost(reason(&body))),
          (FRAME, body) if body.get("nonce").and_then(Value::as_str) == Some(nonce) => {
             return match body.get("evt").and_then(Value::as_str) {
-               Some("ERROR") => Err(reason(&body)),
+               Some("ERROR") => Err(Failure::Refused(reason(&body))),
                _ => Ok(()),
             };
          },
          _ => {},
       }
    }
-   Err("Discord never answered SET_ACTIVITY".to_owned())
+   Err(Failure::Lost(
+      "Discord never answered SET_ACTIVITY".to_owned(),
+   ))
 }
 
 /// This client's own RPC socket: several clients can run at once, each
@@ -231,7 +269,11 @@ fn connect() -> Result<Stream, String> {
    let own = std::process::id();
    for n in 0..10 {
       let path = format!(r"\\.\pipe\discord-ipc-{n}");
-      let Ok(pipe) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else {
+      let Ok(pipe) = std::fs::OpenOptions::new()
+         .read(true)
+         .write(true)
+         .open(&path)
+      else {
          continue;
       };
       let mut server = 0;
@@ -331,16 +373,25 @@ mod tests {
    fn the_handshake_sends_the_application_and_waits_for_ready() {
       let mut fake = Fake::replying(&[(FRAME, json!({ "cmd": "DISPATCH", "evt": "READY" }))]);
       handshake(&mut fake, 1_470_554_657_506_984_069).unwrap();
-      assert_eq!(fake.sent(), [(HANDSHAKE, json!({
-         "v": 1,
-         "client_id": "1470554657506984069",
-      }))]);
+      assert_eq!(fake.sent(), [(
+         HANDSHAKE,
+         json!({
+            "v": 1,
+            "client_id": "1470554657506984069",
+         })
+      )]);
    }
 
    #[test]
    fn a_refused_handshake_says_why() {
-      let mut fake = Fake::replying(&[(CLOSE, json!({ "code": 4000, "message": "Invalid Client ID" }))]);
-      assert_eq!(handshake(&mut fake, 1).unwrap_err(), "Discord refused: Invalid Client ID");
+      let mut fake = Fake::replying(&[(
+         CLOSE,
+         json!({ "code": 4000, "message": "Invalid Client ID" }),
+      )]);
+      assert_eq!(
+         handshake(&mut fake, 1).unwrap_err(),
+         "Discord refused: Invalid Client ID"
+      );
    }
 
    #[test]
@@ -348,35 +399,111 @@ mod tests {
       let mut fake = Fake::replying(&[
          (PING, json!({ "n": 1 })),
          (FRAME, json!({ "evt": null, "nonce": "other" })),
-         (FRAME, json!({ "cmd": "SET_ACTIVITY", "evt": null, "nonce": "7" })),
+         (
+            FRAME,
+            json!({ "cmd": "SET_ACTIVITY", "evt": null, "nonce": "7" }),
+         ),
       ]);
       set_activity(&mut fake, 42, "7", &json!({ "details": "x" })).unwrap();
       assert_eq!(fake.sent(), [
-         (FRAME, json!({
-            "cmd": "SET_ACTIVITY",
-            "args": { "pid": 42, "activity": { "details": "x" } },
-            "nonce": "7",
-         })),
+         (
+            FRAME,
+            json!({
+               "cmd": "SET_ACTIVITY",
+               "args": { "pid": 42, "activity": { "details": "x" } },
+               "nonce": "7",
+            })
+         ),
          (PONG, json!({ "n": 1 })),
       ]);
    }
 
    #[test]
    fn an_error_reply_fails_with_discords_message() {
-      let mut fake = Fake::replying(&[(FRAME, json!({
-         "evt": "ERROR",
-         "nonce": "1",
-         "data": { "code": 4000, "message": "child \"activity\" fails" },
-      }))]);
+      let mut fake = Fake::replying(&[(
+         FRAME,
+         json!({
+            "evt": "ERROR",
+            "nonce": "1",
+            "data": { "code": 4000, "message": "child \"activity\" fails" },
+         }),
+      )]);
       let err = set_activity(&mut fake, 1, "1", &Value::Null).unwrap_err();
-      assert_eq!(err, "Discord refused: child \"activity\" fails");
+      assert_eq!(
+         err,
+         Failure::Refused("Discord refused: child \"activity\" fails".to_owned())
+      );
+   }
+
+   #[test]
+   fn a_closed_socket_counts_as_lost() {
+      let mut closed =
+         Fake::replying(&[(CLOSE, json!({ "code": 1000, "message": "User logout" }))]);
+      let err = set_activity(&mut closed, 1, "1", &Value::Null).unwrap_err();
+      assert_eq!(
+         err,
+         Failure::Lost("Discord refused: User logout".to_owned())
+      );
+      let mut silent = Fake::replying(&[]);
+      assert!(matches!(
+         set_activity(&mut silent, 1, "1", &Value::Null),
+         Err(Failure::Lost(_))
+      ));
+   }
+
+   /// Any open handle stands in for a socket, since these tests never write.
+   fn placeholder() -> Stream {
+      #[cfg(windows)]
+      let stream = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+      #[cfg(unix)]
+      let stream = Stream::pair().unwrap().0;
+      stream
+   }
+
+   #[test]
+   fn a_lost_connection_is_replaced_and_old_handles_leave_the_new_one_alone() {
+      let key = ("lost-test".to_owned(), 7);
+      let (_, first) = adopt(&key, placeholder());
+      let old = Holding {
+         key: key.clone(),
+         id:  first,
+      };
+      forget(&key, first);
+      assert!(
+         hold(&key).is_none(),
+         "a lost connection is not handed out again"
+      );
+      let (_, second) = adopt(&key, placeholder());
+      assert_ne!(first, second);
+      drop(old);
+      let open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+      assert_eq!(
+         open
+            .get(&key)
+            .map(|connection| (connection.id, connection.held)),
+         Some((second, 1))
+      );
+      drop(open);
+      drop(Holding {
+         key: key.clone(),
+         id:  second,
+      });
+      assert!(
+         !OPEN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key)
+      );
    }
 
    #[test]
    fn a_socket_that_never_answers_gives_up() {
       let frames = vec![(FRAME, json!({ "nonce": "other" })); MAX_SKIPPED];
       let mut fake = Fake::replying(&frames);
-      assert!(set_activity(&mut fake, 1, "1", &Value::Null).is_err());
+      assert!(matches!(
+         set_activity(&mut fake, 1, "1", &Value::Null),
+         Err(Failure::Lost(_))
+      ));
    }
 
    #[test]
