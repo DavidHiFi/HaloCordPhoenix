@@ -21,6 +21,10 @@ use wasmtime::component::{
 
 use crate::{
    ChoiceSpec,
+   DmListLayoutSpec,
+   DmSectionEvent,
+   DmSectionOrder,
+   DmSectionSpec,
    Gesture,
    IconSpec,
    MenuTarget,
@@ -30,17 +34,18 @@ use crate::{
    WasmGifAction,
    wasm::{
       Guest,
-      bindings::sunbird::plugin::ui,
+      bindings::{
+         exports::sunbird::plugin::voice_join_handler::Verdict as VoiceVerdict,
+         sunbird::plugin::ui,
+      },
       entities::{
          Doc,
          Lease,
       },
       imports::{
-         SAVE_MOST,
          icon_uri,
          next_id,
          refusal,
-         save_name,
       },
       lock,
       session::Session,
@@ -53,7 +58,13 @@ struct Registration {
    tag:     u32,
 }
 
+struct DmListOwner {
+   id:      u64,
+   session: Weak<Session>,
+}
+
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
+static DM_LIST_OWNER: Mutex<Option<DmListOwner>> = Mutex::new(None);
 
 /// A plugin's row, which it takes down when dropped.
 pub struct Action(WasmAction);
@@ -91,30 +102,6 @@ impl Drop for GifAction {
 impl ui::HostGifAction for Guest {
    fn drop(&mut self, action: Resource<GifAction>) -> wasmtime::Result<()> {
       self.table.delete(action)?;
-      Ok(())
-   }
-}
-
-static ROLE_HOOKS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
-
-/// A plugin's calls on each press of a profile role, until dropped.
-pub struct RoleHook(u64);
-
-impl Drop for RoleHook {
-   fn drop(&mut self) {
-      let mut hooks = lock(&ROLE_HOOKS);
-      hooks.retain(|hook| hook.id != self.0);
-      if hooks.is_empty()
-         && let Some(platform) = crate::platform()
-      {
-         let _ = platform.role_presses(false);
-      }
-   }
-}
-
-impl ui::HostRoleHook for Guest {
-   fn drop(&mut self, hook: Resource<RoleHook>) -> wasmtime::Result<()> {
-      self.table.delete(hook)?;
       Ok(())
    }
 }
@@ -176,14 +163,6 @@ impl Guest {
       self.register_action(tag, MenuTarget::Message, action)
    }
 
-   pub(crate) fn add_search_row(
-      &mut self,
-      tag: u32,
-      action: ui::MessageAction,
-   ) -> Result<Resource<Action>, ui::UiError> {
-      self.register_action(tag, MenuTarget::SearchResult, action)
-   }
-
    /// A row in one of the menus about a single thing, which only Desktop
    /// draws. It shares the message row's registry and `Action` resource.
    pub(crate) fn add_menu_row(
@@ -218,30 +197,6 @@ impl Guest {
       self
          .table
          .push(GifAction(action))
-         .map_err(|_| ui::UiError::Failed)
-   }
-
-   /// Holds the list while it turns the platform's role presses on, so a last
-   /// removal racing a first hook can't leave them off.
-   pub(crate) fn add_role_hook(&mut self, tag: u32) -> Result<Resource<RoleHook>, ui::UiError> {
-      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      if !self.role_handler {
-         return Err(ui::UiError::Refused);
-      }
-      let id = next_id();
-      let mut hooks = lock(&ROLE_HOOKS);
-      if hooks.is_empty() {
-         platform.role_presses(true).map_err(refusal)?;
-      }
-      hooks.push(Registration {
-         id,
-         session: self.session.clone(),
-         tag,
-      });
-      drop(hooks);
-      self
-         .table
-         .push(RoleHook(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
@@ -286,31 +241,6 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
          .ok()?;
       rx.await.ok().flatten()
    }
-
-   async fn save_file(
-      accessor: &Accessor<T, Self>,
-      name: String,
-      bytes: Vec<u8>,
-   ) -> Result<bool, ui::UiError> {
-      // As with `choose`, a blocking hook can't wait on the user.
-      if accessor.with(|mut access| access.get().blocking) {
-         return Err(ui::UiError::Failed);
-      }
-      let name = save_name(&name).ok_or(ui::UiError::Invalid)?;
-      if bytes.len() > SAVE_MOST {
-         return Err(ui::UiError::Invalid);
-      }
-      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
-      let (tx, rx) = oneshot::channel();
-      // The dialog waits on the user, so it waits on its own thread.
-      std::thread::Builder::new()
-         .name("sunbird-wasm-save".to_owned())
-         .spawn(move || {
-            let _ = tx.send(platform.save_file(&name, &bytes).map_err(refusal));
-         })
-         .map_err(|_| ui::UiError::Failed)?;
-      rx.await.unwrap_or(Err(ui::UiError::Failed))
-   }
 }
 
 /// The session and `tag` of action `id`.
@@ -333,7 +263,6 @@ struct Tap {
 #[derive(Clone, Copy)]
 pub(crate) enum TapOn {
    Double(Option<ui::TapModifier>),
-   Every,
 }
 
 static TAPS: Mutex<Vec<Tap>> = Mutex::new(Vec::new());
@@ -410,56 +339,126 @@ const fn named(gesture: ui::Gesture) -> Gesture {
    }
 }
 
-#[must_use]
-pub fn watches_clicks() -> bool {
-   lock(&TAPS)
-      .iter()
-      .any(|tap| matches!(tap.on, TapOn::Every))
-}
-
-#[must_use]
-pub fn clicked(message: &str, count: u32, held: TapModifiers) -> Option<Gesture> {
-   let taps = lock(&TAPS).clone();
-   let lease = lease_of(message);
-   let click = ui::Click {
-      count,
-      ctrl: held.ctrl,
-      shift: held.shift,
-      alt: held.alt,
-      backspace: held.backspace,
-      delete: held.delete,
-   };
-   let gesture = taps
-      .into_iter()
-      .filter(|tap| matches!(tap.on, TapOn::Every))
-      .find_map(|tap| {
-         let session = tap.session.upgrade()?;
-         let root = lease.root();
-         session
-            .blocking(async |accessor, exports| {
-               let Some(handler) = exports.click.as_ref() else {
-                  return Ok(None);
-               };
-               let message = accessor.with(|mut access| access.get().table.push(root))?;
-               let borrowed = Resource::new_borrow(message.rep());
-               let gesture = handler
-                  .call_clicked(accessor, tap.tag, borrowed, click)
-                  .await;
-               accessor.with(|mut access| access.get().table.delete(message))?;
-               gesture
-            })
-            .flatten()
-      });
-   lease.end();
-   gesture.map(named)
-}
-
 const fn accepts_modifier(required: Option<ui::TapModifier>, held: Option<TapModifiers>) -> bool {
    match (required, held) {
       (Some(ui::TapModifier::Ctrl), Some(held)) => held.ctrl,
       (Some(ui::TapModifier::Shift), Some(held)) => held.shift,
       _ => true,
    }
+}
+
+#[derive(Clone)]
+struct VoiceJoin {
+   id:      u64,
+   session: Weak<Session>,
+   tag:     u32,
+}
+
+static VOICE_JOINS: Mutex<Vec<VoiceJoin>> = Mutex::new(Vec::new());
+
+/// Holds the list while it turns the platform's voice join hook on, so a last
+/// removal racing a first addition can't leave it off.
+pub(crate) fn add_voice_join(
+   id: u64,
+   session: Weak<Session>,
+   tag: u32,
+) -> Result<(), ui::UiError> {
+   let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+   let mut hooks = lock(&VOICE_JOINS);
+   if hooks.is_empty() {
+      platform.voice_joins(true).map_err(refusal)?;
+   }
+   hooks.push(VoiceJoin { id, session, tag });
+   drop(hooks);
+   Ok(())
+}
+
+pub(crate) fn remove_voice_join(id: u64) {
+   let mut hooks = lock(&VOICE_JOINS);
+   hooks.retain(|hook| hook.id != id);
+   if hooks.is_empty()
+      && let Some(platform) = crate::platform()
+   {
+      let _ = platform.voice_joins(false);
+   }
+}
+
+#[must_use]
+pub fn voice_join(channel: u64) -> bool {
+   let hooks = lock(&VOICE_JOINS).clone();
+   for hook in hooks {
+      let Some(session) = hook.session.upgrade() else {
+         continue;
+      };
+      let allowed = session
+         .blocking(async |accessor, exports| {
+            let Some(handler) = exports.voice.as_ref() else {
+               return Ok(true);
+            };
+            let verdict = handler
+               .call_on_voice_join_request(accessor, hook.tag, channel)
+               .await?;
+            Ok(verdict == VoiceVerdict::Keep)
+         })
+         .unwrap_or(true);
+      if !allowed {
+         return false;
+      }
+   }
+   true
+}
+
+/// Plugins asking about single clicks, as `(mount id, session, tag)`.
+static CLICKS: Mutex<Vec<(u64, Weak<Session>, u32)>> = Mutex::new(Vec::new());
+
+/// Holds the list while it turns the platform's clicks on, like [`add_tap`].
+pub(crate) fn add_click(id: u64, session: Weak<Session>, tag: u32) -> Result<(), ui::UiError> {
+   let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+   let mut clicks = lock(&CLICKS);
+   if clicks.is_empty() {
+      platform.message_clicks(true).map_err(refusal)?;
+   }
+   clicks.push((id, session, tag));
+   drop(clicks);
+   Ok(())
+}
+
+pub(crate) fn remove_click(id: u64) {
+   let mut clicks = lock(&CLICKS);
+   clicks.retain(|(click, ..)| *click != id);
+   if clicks.is_empty()
+      && let Some(platform) = crate::platform()
+   {
+      let _ = platform.message_clicks(false);
+   }
+}
+
+/// Asks every plugin, so one that only watches still hears a click another
+/// takes.
+#[must_use]
+pub fn clicked(message: &str) -> bool {
+   let clicks = lock(&CLICKS).clone();
+   let lease = lease_of(message);
+   let mut taken = false;
+   for (_, session, tag) in clicks {
+      let Some(session) = session.upgrade() else {
+         continue;
+      };
+      let root = lease.root();
+      let took = session.blocking(async |accessor, exports| {
+         let Some(handler) = exports.click.as_ref() else {
+            return Ok(false);
+         };
+         let message = accessor.with(|mut access| access.get().table.push(root))?;
+         let borrowed = Resource::new_borrow(message.rep());
+         let took = handler.call_message_clicked(accessor, tag, borrowed).await;
+         accessor.with(|mut access| access.get().table.delete(message))?;
+         took
+      });
+      taken |= took == Some(true);
+   }
+   lease.end();
+   taken
 }
 
 fn lease_of(message: &str) -> Lease {
@@ -502,7 +501,7 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
       MenuTarget::User => Some(ui::MenuTarget::User),
       MenuTarget::Channel => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
-      MenuTarget::Message | MenuTarget::SearchResult => None,
+      MenuTarget::Message => None,
    }
 }
 
@@ -608,19 +607,115 @@ pub fn gif_press(id: u64, gif: PickedGif) {
    }));
 }
 
-pub fn role_press(role: u64) {
-   let hooked = lock(&ROLE_HOOKS)
-      .iter()
-      .filter_map(|hook| Some((hook.session.upgrade()?, hook.tag)))
-      .collect::<Vec<_>>();
-   for (session, tag) in hooked {
-      session.run(Box::new(move |accessor, instance| {
-         Box::pin(async move {
-            match instance.role.as_ref() {
-               Some(handler) => handler.call_on_role_press(accessor, tag, role).await,
-               None => Ok(()),
+pub(crate) fn dm_list_layout_from_wit(layout: ui::DmListLayout) -> DmListLayoutSpec {
+   DmListLayoutSpec {
+      sections:               layout
+         .sections
+         .into_iter()
+         .map(|section| {
+            DmSectionSpec {
+               id:        section.id,
+               name:      section.name,
+               color:     section.color,
+               channels:  section.channels,
+               collapsed: section.collapsed,
+               order:     match section.order {
+                  ui::DmSectionOrder::Recent => DmSectionOrder::Recent,
+                  ui::DmSectionOrder::Custom => DmSectionOrder::Custom,
+               },
             }
          })
-      }));
+         .collect(),
+      dm_section_collapsible: layout.dm_section_collapsible,
+      dm_section_collapsed:   layout.dm_section_collapsed,
    }
+}
+
+fn dm_section_event_to_wit(event: DmSectionEvent) -> ui::DmSectionEvent {
+   match event {
+      DmSectionEvent::Toggle(id) => ui::DmSectionEvent::Toggle(id),
+      DmSectionEvent::ContextMenu(id) => ui::DmSectionEvent::ContextMenu(id),
+      DmSectionEvent::ToggleDmSection => ui::DmSectionEvent::ToggleDmSection,
+      DmSectionEvent::MoveSection(mv) => {
+         ui::DmSectionEvent::MoveSection(ui::DmSectionMove {
+            section: mv.section,
+            target:  mv.target,
+            after:   mv.after,
+         })
+      },
+      DmSectionEvent::MoveChannel(mv) => {
+         ui::DmSectionEvent::MoveChannel(ui::DmChannelMove {
+            channel: mv.channel,
+            section: mv.section,
+            target:  mv.target,
+            after:   mv.after,
+         })
+      },
+   }
+}
+
+pub(crate) fn set_dm_list(
+   id: u64,
+   session: Weak<Session>,
+   layout: ui::DmListLayout,
+) -> Result<(), ui::UiError> {
+   let spec = dm_list_layout_from_wit(layout);
+   if spec.has_duplicate_section_ids() {
+      return Err(ui::UiError::Invalid);
+   }
+   let mut owner = lock(&DM_LIST_OWNER);
+   if let Some(existing) = owner.as_ref()
+      && existing.session.strong_count() > 0
+   {
+      return Err(ui::UiError::Refused);
+   }
+   let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+   platform.set_dm_list(id, spec).map_err(refusal)?;
+   *owner = Some(DmListOwner { id, session });
+   drop(owner);
+   Ok(())
+}
+
+pub(crate) fn update_dm_list(id: u64, layout: ui::DmListLayout) {
+   let spec = dm_list_layout_from_wit(layout);
+   if spec.has_duplicate_section_ids() {
+      log::warn!("wasm dm_list: rejecting layout update with duplicate section IDs");
+      return;
+   }
+   let owned = lock(&DM_LIST_OWNER)
+      .as_ref()
+      .is_some_and(|owner| owner.id == id);
+   if owned && let Some(platform) = crate::platform() {
+      platform.update_dm_list(id, spec);
+   }
+}
+
+pub(crate) fn remove_dm_list(id: u64) {
+   let mut owner = lock(&DM_LIST_OWNER);
+   if owner.as_ref().is_some_and(|held| held.id == id) {
+      *owner = None;
+      drop(owner);
+      if let Some(platform) = crate::platform() {
+         platform.remove_dm_list(id);
+      }
+   }
+}
+
+pub fn dm_section(expected_owner: Option<u64>, event: DmSectionEvent) {
+   let session = lock(&DM_LIST_OWNER)
+      .as_ref()
+      .filter(|owner| expected_owner.is_none_or(|want| owner.id == want))
+      .and_then(|owner| owner.session.upgrade());
+   let Some(session) = session else {
+      return;
+   };
+   let event = dm_section_event_to_wit(event);
+   session.run(Box::new(move |accessor, instance| {
+      Box::pin(async move {
+         match instance.dm_list.as_ref() {
+            Some(handler) => handler.call_on_dm_section(accessor, event).await,
+            None => Ok(()),
+         }
+      })
+   }));
 }
