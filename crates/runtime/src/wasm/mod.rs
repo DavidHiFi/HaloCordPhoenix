@@ -23,6 +23,7 @@ pub mod endpoint;
 pub mod entities;
 pub mod imports;
 mod pace;
+mod probe;
 pub mod json;
 pub mod notifications;
 pub mod pages;
@@ -341,7 +342,7 @@ pub(crate) struct Plugin {
    header:   Header,
    /// The settings it defined the last time it ran, shown while it is off
    /// and has defined none this time.
-   declared: Vec<Setting>,
+   declared: Mutex<Vec<Setting>>,
    state:    Mutex<Lifecycle>,
 }
 
@@ -675,6 +676,7 @@ impl Host {
       let state = crate::state().ok_or(WasmError::NotStarted)?;
       let manifest = vet(name, &bytes)?;
       let checked = if manifest.platform.supported() && !manifest.starts(choices.enabled) {
+         self.probe_later();
          Checked {
             manifest,
             code: Code::Deferred,
@@ -727,7 +729,7 @@ impl Host {
          }),
          bytes: bytes.into(),
          header,
-         declared: crate::saved_settings(name),
+         declared: Mutex::new(crate::saved_settings(name)),
          state: Mutex::new(if matches!(code, Code::Foreign) {
             Lifecycle::Unsupported { requested }
          } else if requested {
@@ -1230,7 +1232,7 @@ impl Plugin {
          installed: true,
          header: self.header.clone(),
          settings: if specs.is_empty() {
-            crate::with_chosen(&self.declared, &chosen)
+            crate::with_chosen(&lock(&self.declared), &chosen)
          } else {
             specs
                .iter()

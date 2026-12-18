@@ -552,6 +552,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       selectable::install(&ix);
       edge_scroll::install(&ix);
+      gpui::virtual_list::install(&ix);
       panel_menu::install(&ix);
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
