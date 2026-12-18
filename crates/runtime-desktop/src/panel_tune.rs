@@ -1,0 +1,204 @@
+//! Sizes for the user panel and the top of the server rail, from
+//! `panel-tune.conf` in Sunbird's home: one `key=value` a line, px at 100%
+//! zoom unless said otherwise. A missing key keeps its default, and deleting
+//! the file resets them all. The file is read again within a second of it
+//! changing, so a size can be tried without restarting Discord.
+
+use std::{
+   path::{
+      Path,
+      PathBuf,
+   },
+   sync::{
+      Mutex,
+      OnceLock,
+      PoisonError,
+   },
+   time::{
+      Instant,
+      SystemTime,
+   },
+};
+
+const FILE: &str = "panel-tune.conf";
+
+/// What the file sets, each with its default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tune {
+   /// The room the Quest bar takes at the top of the panel stack.
+   pub quest_room:     f32,
+   /// How far down the room the Quest bar starts.
+   pub quest_top:      f32,
+   /// Draws an opaque card behind the Quest bar, so nothing reads through.
+   pub quest_card:     bool,
+   /// The card's corner radius.
+   pub quest_radius:   f32,
+   /// The width of the mic and headset boxes in the account row, so they
+   /// match the gear's box once their menu arrows are hidden. 0 leaves
+   /// Discord's.
+   pub pair_width:     f32,
+   /// The row under the account row with the ping, memory and uptime.
+   pub footer:         bool,
+   pub footer_ping:    bool,
+   pub footer_memory:  bool,
+   pub footer_uptime:  bool,
+   /// Seconds between ping readings outside a call.
+   pub ping_every:     f32,
+   /// The side of each button at the top of the server rail, like a folder.
+   pub rail_blob:      f32,
+   /// Their corner radius at rest.
+   pub rail_radius:    f32,
+   /// The icon in a button that has no count.
+   pub rail_icon:      f32,
+   /// A plugin's counts, like online friends and servers, share one button.
+   pub rail_stack:     bool,
+}
+
+const DEFAULT: Tune = Tune {
+   quest_room:    96.0,
+   quest_top:     0.0,
+   quest_card:    true,
+   quest_radius:  8.0,
+   pair_width:    32.0,
+   footer:        true,
+   footer_ping:   true,
+   footer_memory: true,
+   footer_uptime: true,
+   ping_every:    30.0,
+   rail_blob:     48.0,
+   rail_radius:   16.0,
+   rail_icon:     22.0,
+   rail_stack:    true,
+};
+
+impl Default for Tune {
+   fn default() -> Self {
+      DEFAULT
+   }
+}
+
+impl Tune {
+   /// `text`'s lines over the defaults. Unknown keys and bad values are
+   /// skipped.
+   pub fn parse(text: &str) -> Self {
+      let mut tune = Self::default();
+      for line in text.lines() {
+         let line = line.trim();
+         if line.starts_with('#') {
+            continue;
+         }
+         let Some((key, value)) = line.split_once('=') else {
+            continue;
+         };
+         let value = value.trim();
+         let px = value.parse::<f32>().ok().filter(|px| px.is_finite() && *px >= 0.0);
+         let on = match value {
+            "1" | "on" | "true" | "yes" => Some(true),
+            "0" | "off" | "false" | "no" => Some(false),
+            _ => None,
+         };
+         let set_px = |slot: &mut f32| {
+            if let Some(px) = px {
+               *slot = px.min(1000.0);
+            }
+         };
+         let set_on = |slot: &mut bool| {
+            if let Some(on) = on {
+               *slot = on;
+            }
+         };
+         match key.trim() {
+            "quest_room" => set_px(&mut tune.quest_room),
+            "quest_top" => set_px(&mut tune.quest_top),
+            "quest_card" => set_on(&mut tune.quest_card),
+            "quest_radius" => set_px(&mut tune.quest_radius),
+            "pair_width" => set_px(&mut tune.pair_width),
+            "footer" => set_on(&mut tune.footer),
+            "footer_ping" => set_on(&mut tune.footer_ping),
+            "footer_memory" => set_on(&mut tune.footer_memory),
+            "footer_uptime" => set_on(&mut tune.footer_uptime),
+            "ping_every" => set_px(&mut tune.ping_every),
+            "rail_blob" => set_px(&mut tune.rail_blob),
+            "rail_radius" => set_px(&mut tune.rail_radius),
+            "rail_icon" => set_px(&mut tune.rail_icon),
+            "rail_stack" => set_on(&mut tune.rail_stack),
+            _ => {},
+         }
+      }
+      tune.ping_every = tune.ping_every.max(5.0);
+      tune.rail_blob = tune.rail_blob.max(24.0);
+      tune
+   }
+}
+
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+struct Cached {
+   tune:    Tune,
+   checked: Option<Instant>,
+   stamp:   Option<SystemTime>,
+}
+
+static CACHE: Mutex<Cached> = Mutex::new(Cached {
+   tune:    DEFAULT,
+   checked: None,
+   stamp:   None,
+});
+
+/// Where the file lives, from [`crate::prepare`].
+pub fn set_home(home: &Path) {
+   let _ = HOME.set(home.to_path_buf());
+}
+
+/// The sizes now, read again at most once a second when the file changed.
+pub fn get() -> Tune {
+   let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+   if cache.checked.is_some_and(|at| at.elapsed().as_secs_f32() < 1.0) {
+      return cache.tune;
+   }
+   cache.checked = Some(Instant::now());
+   let Some(home) = HOME.get() else {
+      return cache.tune;
+   };
+   let path = home.join(FILE);
+   let stamp = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+   if stamp != cache.stamp {
+      cache.stamp = stamp;
+      let text = std::fs::read_to_string(&path).unwrap_or_default();
+      let tune = Tune::parse(&text);
+      if tune != cache.tune {
+         log::info!("panel tune: {tune:?}");
+         cache.tune = tune;
+      }
+   }
+   cache.tune
+}
+
+#[cfg(test)]
+mod tests {
+   use super::Tune;
+
+   #[test]
+   fn the_static_cache_starts_at_the_defaults() {
+      assert_eq!(super::CACHE.lock().unwrap().tune, Tune::default());
+   }
+
+   #[test]
+   fn an_empty_file_keeps_every_default() {
+      assert_eq!(Tune::parse(""), Tune::default());
+   }
+
+   #[test]
+   fn lines_override_only_their_key() {
+      let tune = Tune::parse("# sizes\nquest_room = 110\nfooter_memory=off\nrail_blob=x\nnope=3");
+      assert!((tune.quest_room - 110.0).abs() < f32::EPSILON);
+      assert!(!tune.footer_memory);
+      assert!((tune.rail_blob - 48.0).abs() < f32::EPSILON);
+      assert!(tune.footer_ping);
+   }
+
+   #[test]
+   fn ping_never_runs_faster_than_every_five_seconds() {
+      assert!((Tune::parse("ping_every=1").ping_every - 5.0).abs() < f32::EPSILON);
+   }
+}
