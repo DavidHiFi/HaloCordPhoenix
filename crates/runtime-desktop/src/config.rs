@@ -100,19 +100,23 @@ impl LauncherConfig {
 
    #[must_use]
    pub fn render(self) -> String {
-      let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\\
-          ndeveloper_mode={}\nhold_discord_at_pin={}\ndebug_shell={}\nnative_auto_allow={}\n",
-         self.onboarded,
-         self.auto_start,
-         self.start_minimized,
-         self.auto_update,
-         self.patch_build_expiry,
-         self.developer_mode,
-         self.hold_discord_at_pin,
-         self.debug_shell,
-         self.native_auto_allow
-      );
+      let mut text = String::new();
+      for (key, value) in [
+         ("onboarded", self.onboarded),
+         ("auto_start", self.auto_start),
+         ("start_minimized", self.start_minimized),
+         ("auto_update", self.auto_update),
+         ("patch_build_expiry", self.patch_build_expiry),
+         ("developer_mode", self.developer_mode),
+         ("hold_discord_at_pin", self.hold_discord_at_pin),
+         ("debug_shell", self.debug_shell),
+         ("native_auto_allow", self.native_auto_allow),
+      ] {
+         text.push_str(key);
+         text.push('=');
+         text.push_str(if value { "true" } else { "false" });
+         text.push('\n');
+      }
       text.push_str("channel=");
       text.push_str(self.channel.name());
       text.push('\n');
