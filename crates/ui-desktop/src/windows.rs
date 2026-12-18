@@ -304,6 +304,7 @@ const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
 const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 const OFN_EXPLORER: u32 = 0x0008_0000;
+const OFN_ALLOWMULTISELECT: u32 = 0x0000_0200;
 
 fn wide(text: &str) -> Vec<u16> {
    text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -894,6 +895,78 @@ fn pick_path(pick: &Pick) -> Option<PathBuf> {
    Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..nul])))
 }
 
+/// Opens the native Windows file picker for one or more files, listing
+/// `pick`'s extensions first; none when the user cancels.
+fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
+   // Room for a folder and a few hundred names after it.
+   let mut file_buf = vec![0u16; 1 << 16];
+   let patterns = pick.patterns();
+   let filter: Vec<u16> = format!(
+      "{} ({})\0{}\0All Files (*.*)\0*.*\0\0",
+      pick.label,
+      patterns.join(", "),
+      patterns.join(";"),
+   )
+   .encode_utf16()
+   .collect();
+   let title = wide(pick.title);
+   #[expect(
+      clippy::cast_possible_truncation,
+      reason = "OPENFILENAMEW is 152 bytes"
+   )]
+   let mut ofn = OpenFileNameW {
+      l_struct_size:       size_of::<OpenFileNameW>() as u32,
+      hwnd_owner:          ptr::null_mut(),
+      h_instance:          ptr::null_mut(),
+      lpstr_filter:        filter.as_ptr(),
+      lpstr_custom_filter: ptr::null_mut(),
+      n_max_cust_filter:   0,
+      n_filter_index:      1,
+      lpstr_file:          file_buf.as_mut_ptr(),
+      n_max_file:          u32::try_from(file_buf.len()).unwrap_or(32_768),
+      lpstr_file_title:    ptr::null_mut(),
+      n_max_file_title:    0,
+      lpstr_initial_dir:   ptr::null(),
+      lpstr_title:         title.as_ptr(),
+      flags:               OFN_PATHMUSTEXIST
+         | OFN_FILEMUSTEXIST
+         | OFN_NOCHANGEDIR
+         | OFN_EXPLORER
+         | OFN_ALLOWMULTISELECT,
+      n_file_offset:       0,
+      n_file_extension:    0,
+      lpstr_def_ext:       ptr::null(),
+      l_cust_data:         0,
+      lpfn_hook:           ptr::null(),
+      lp_template_name:    ptr::null(),
+      pv_reserved:         ptr::null_mut(),
+      dw_reserved:         0,
+      flags_ex:            0,
+   };
+   // SAFETY: all pointers in `ofn` stay valid for the duration of the modal
+   // `GetOpenFileNameW` call.
+   if unsafe { GetOpenFileNameW(&raw mut ofn) } == 0 {
+      return None;
+   }
+   Some(split_picked(&file_buf)).filter(|paths| !paths.is_empty())
+}
+
+/// The paths in an Open dialog's answer: one full path, or with several
+/// files their folder and then each name, every part ended by a NUL and the
+/// whole by another.
+fn split_picked(answer: &[u16]) -> Vec<PathBuf> {
+   let parts: Vec<PathBuf> = answer
+      .split(|&unit| unit == 0)
+      .take_while(|part| !part.is_empty())
+      .map(|part| PathBuf::from(String::from_utf16_lossy(part)))
+      .collect();
+   match parts.split_first() {
+      Some((only, [])) => vec![only.clone()],
+      Some((folder, names)) => names.iter().map(|name| folder.join(name)).collect(),
+      None => Vec::new(),
+   }
+}
+
 /// `MB_SETFOREGROUND | MB_TOPMOST`, so a box opened from a worker thread
 /// shows over Discord instead of behind it.
 const MB_FRONT: u32 = 0x0001_0000 | 0x0004_0000;
@@ -925,6 +998,9 @@ const ERROR_NO_MORE_ITEMS: i32 = 259;
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "Sunbird";
 const PROTOCOL_KEY: &str = r"Software\Classes\discord";
+const GPU_KEY: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+/// The highest graphics preference Windows takes: the fastest processor.
+pub const GPU_PREFERENCE_MOST: u8 = 2;
 const LINK_KEY: &str = r"Software\Classes\discord\shell\open\command";
 const KEY_NOTIFY: u32 = 0x0010;
 const REG_NOTIFY_CHANGE_LAST_SET: u32 = 0x0004;
@@ -1207,6 +1283,17 @@ fn installed_launcher() -> Result<PathBuf, Error> {
    })
 }
 
+/// Has Windows run this executable on the graphics processor `level` names
+/// from its next start, as the Graphics page of Windows Settings does.
+pub fn set_gpu_preference(level: u8) -> Result<(), Error> {
+   let exe = std::env::current_exe().map_err(|err| {
+      Error::Platform {
+         message: format!("finding Discord's executable: {err}"),
+      }
+   })?;
+   write_value(GPU_KEY, &exe.to_string_lossy(), Some(&format!("GpuPreference={level};")))
+}
+
 /// Sets `name` under `HKEY_CURRENT_USER\{sub_key}` to `value`, or deletes it
 /// for `None`. An empty `name` is the key's default value.
 fn write_value(sub_key: &str, name: &str, value: Option<&str>) -> Result<(), Error> {
@@ -1316,6 +1403,10 @@ impl DesktopHost for Host {
 
    fn pick_path(pick: &Pick) -> Option<PathBuf> {
       pick_path(pick)
+   }
+
+   fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
+      pick_paths(pick)
    }
 
    fn notify(title: &str, body: &str) {
@@ -2026,5 +2117,35 @@ mod toast {
          let broken = "<toast><visual>Broken</visual></toast>";
          assert_eq!(loaded("discord", broken), broken);
       }
+   }
+}
+
+#[cfg(test)]
+mod pick_tests {
+   use std::path::PathBuf;
+
+   use super::split_picked;
+
+   fn wide(text: &str) -> Vec<u16> {
+      text.encode_utf16().collect()
+   }
+
+   #[test]
+   fn one_file_is_its_full_path() {
+      assert_eq!(split_picked(&wide("C:\\a\\b.png\0\0")), vec![PathBuf::from("C:\\a\\b.png")]);
+   }
+
+   #[test]
+   fn several_files_follow_their_folder() {
+      assert_eq!(
+         split_picked(&wide("C:\\a\0b.png\0c d.txt\0\0")),
+         vec![PathBuf::from("C:\\a\\b.png"), PathBuf::from("C:\\a\\c d.txt")],
+      );
+   }
+
+   #[test]
+   fn an_empty_answer_has_no_paths() {
+      assert!(split_picked(&wide("\0\0")).is_empty());
+      assert!(split_picked(&[]).is_empty());
    }
 }

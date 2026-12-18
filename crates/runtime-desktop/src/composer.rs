@@ -158,7 +158,6 @@ pub mod buttons {
    };
 
    use crate::{
-      accessories,
       gpui,
       gpui::{
          BtnSize,
@@ -191,8 +190,11 @@ pub mod buttons {
 
    /// A plugin button as the render draws it: its icon, else its label, in
    /// its `tint` while it has one.
+   #[derive(PartialEq, Eq)]
    pub struct Button {
       pub id:    u64,
+      /// The plugin that drew it, which places it in the account row.
+      pub owner: String,
       pub label: String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
@@ -200,6 +202,44 @@ pub mod buttons {
       pub background: Option<u32>,
       /// The SVG the plugin passed as its icon, registered for drawing.
       pub icon:       Option<&'static str>,
+      /// Whether the plugin says the button is on.
+      pub active:     bool,
+   }
+
+   /// A layout plugin's account row layout, from `ui.set-account-layout`, and
+   /// the id that takes it back.
+   static LAYOUT: Mutex<Option<(u64, phoenix_runtime::AccountLayoutSpec)>> = Mutex::new(None);
+
+   fn layout() -> Option<phoenix_runtime::AccountLayoutSpec> {
+      LAYOUT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .as_ref()
+         .map(|(_, layout)| layout.clone())
+   }
+
+   /// Lays the account row out as `layout` says, as layout `id`.
+   pub fn set_layout(id: u64, layout: phoenix_runtime::AccountLayoutSpec) {
+      let mut held = LAYOUT.lock().unwrap_or_else(PoisonError::into_inner);
+      if held.as_ref().is_some_and(|(_, known)| *known == layout) {
+         *held = Some((id, layout));
+         return;
+      }
+      *held = Some((id, layout));
+      drop(held);
+      log::info!("account buttons: a plugin set the layout");
+      crate::user_panel::redraw();
+   }
+
+   /// Brings the file's layout back if layout `id` is the one showing.
+   pub fn clear_layout(id: u64) {
+      let mut held = LAYOUT.lock().unwrap_or_else(PoisonError::into_inner);
+      if held.as_ref().is_some_and(|(known, _)| *known == id) {
+         *held = None;
+         drop(held);
+         log::info!("account buttons: back to the file's layout");
+         crate::user_panel::redraw();
+      }
    }
 
    /// Where a plugin button goes.
@@ -225,17 +265,27 @@ pub mod buttons {
 
    static ORIG: OnceLock<RenderFn> = OnceLock::new();
 
-   /// Adds or replaces the button with `button.id` in `place` and redraws.
+   /// Adds or replaces the button with `button.id` in `place` and redraws if
+   /// it changed.
    pub fn set(place: Place, button: Button) {
       let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
       match buttons.iter_mut().find(|known| known.id == button.id) {
+         Some(known) if *known == button => return,
          Some(known) => *known = button,
-         None => buttons.push(button),
+         None => {
+            buttons.push(button);
+            if place == Place::Account {
+               let order = ORDER.lock().unwrap_or_else(PoisonError::into_inner);
+               // Stable, so buttons the layout doesn't name keep their mount
+               // order, after the named ones.
+               buttons.sort_by_key(|button| rank(&order, &button.owner));
+            }
+         },
       }
       drop(buttons);
       match place {
          Place::Composer => invalidate_composers(),
-         Place::Account => accessories::invalidate_discord_windows(),
+         Place::Account => crate::user_panel::redraw(),
       }
    }
 
@@ -258,6 +308,31 @@ pub mod buttons {
    /// Whether the account row's device-menu chevrons stay hidden, from a
    /// line `chevrons=hide` in the same file.
    static CHEVRONS_HIDDEN: AtomicBool = AtomicBool::new(false);
+   /// The plugins whose account buttons come first, left to right, from a
+   /// line `order=name,name` in the same file.
+   static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+   /// Where `owner`'s account buttons go: its place in `order`, else last.
+   fn rank(order: &[String], owner: &str) -> usize {
+      order
+         .iter()
+         .position(|name| name == owner)
+         .unwrap_or(order.len())
+   }
+
+   /// The plugin names on the `order=` line of the layout file `text`.
+   fn parse_order(text: &str) -> Vec<String> {
+      text
+         .lines()
+         .find_map(|line| line.trim().strip_prefix("order="))
+         .unwrap_or_default()
+         .split(',')
+         .map(str::trim)
+         .filter(|name| !name.is_empty())
+         .map(str::to_owned)
+         .collect()
+   }
+
    /// What turns [`ABOVE`] on, in Sunbird's home: a line `above=1`.
    const LAYOUT_FILE: &str = "account-buttons.conf";
 
@@ -269,6 +344,7 @@ pub mod buttons {
       let chevrons = text.lines().any(|line| line.trim() == "chevrons=hide");
       ABOVE.store(on, Ordering::Release);
       CHEVRONS_HIDDEN.store(chevrons, Ordering::Release);
+      *ORDER.lock().unwrap_or_else(PoisonError::into_inner) = parse_order(&text);
       log::info!(
          "account buttons: {}{}",
          if on { "in a row above the account row" } else { "in the account row" },
@@ -279,11 +355,26 @@ pub mod buttons {
    /// Whether this frame draws the account buttons in a row above the account
    /// row: the layout says so and a plugin has one.
    pub fn above() -> bool {
-      ABOVE.load(Ordering::Acquire)
-         && !ACCOUNT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+      let layout = layout();
+      let on = layout
+         .as_ref()
+         .and_then(|layout| layout.above)
+         .unwrap_or_else(|| ABOVE.load(Ordering::Acquire));
+      on && ACCOUNT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter()
+         .any(|button| {
+            !layout
+               .as_ref()
+               .is_some_and(|layout| layout.hidden.contains(&button.owner))
+         })
+   }
+
+   /// The colour behind the row of buttons above the account row, when a
+   /// layout plugin set one.
+   pub fn panel_background() -> Option<u32> {
+      layout().and_then(|layout| layout.panel_background)
    }
 
    /// Stops drawing the buttons `ids`, wherever they are.
@@ -295,8 +386,9 @@ pub mod buttons {
          buttons.len() != before
       });
       if account_changed {
-         accessories::invalidate_discord_windows();
-      } else if composer_changed {
+         crate::user_panel::redraw();
+      }
+      if composer_changed {
          invalidate_composers();
       }
    }
@@ -305,7 +397,7 @@ pub mod buttons {
       #[cfg(any(x86_desktop, target_os = "macos"))]
       crate::redraw::invalidate_composers_or_fallback();
       #[cfg(not(any(x86_desktop, target_os = "macos")))]
-      accessories::invalidate_discord_windows();
+      crate::accessories::invalidate_discord_windows();
    }
 
    /// Hooks the chat bar's button row from [`crate::prepare`].
@@ -459,6 +551,8 @@ pub mod buttons {
       }
       #[cfg(x86_desktop)]
       crate::voice_panel::note(id, out);
+      #[cfg(x86_desktop)]
+      crate::panel_fit::named(id, out, crate::panel_fit::account_row());
       let in_bar = IN_BAR.get();
       let in_panel = crate::user_panel::inside();
       #[cfg(any(x86_desktop, arm64_desktop))]
@@ -485,7 +579,9 @@ pub mod buttons {
    /// hooks the `Div::id` that names them.
    #[cfg(x86_desktop)]
    pub fn chevrons_hidden() -> bool {
-      CHEVRONS_HIDDEN.load(Ordering::Acquire)
+      layout()
+         .and_then(|layout| layout.hide_chevrons)
+         .unwrap_or_else(|| CHEVRONS_HIDDEN.load(Ordering::Acquire))
    }
 
    /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws
@@ -520,7 +616,7 @@ pub mod buttons {
          s.length(s.at.padding[3], gpui_rems(LEAD_REMS));
       });
       for button in buttons.iter() {
-         if let Some(cell) = icon_button(button, 0.0) {
+         if let Some(cell) = icon_button(button, gpui_rems(ICON_REMS), gpui_rems(0.0)) {
             ours = push_cell(ours, cell, button, "sunbird-composer");
          }
       }
@@ -555,16 +651,37 @@ pub mod buttons {
    /// The account buttons in a row, apart from each other, in boxes the size
    /// of the account row's own buttons; none without any.
    pub fn account_row() -> Option<RawDiv> {
+      let layout = layout().unwrap_or_default();
       let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
-      if buttons.is_empty() {
+      let mut shown: Vec<&Button> = buttons
+         .iter()
+         .filter(|button| !layout.hidden.contains(&button.owner))
+         .collect();
+      if shown.is_empty() {
          return None;
       }
+      if !layout.order.is_empty() {
+         // Stable, so buttons the layout doesn't name stay after the named
+         // ones in the order they had.
+         shown.sort_by_key(|button| rank(&layout.order, &button.owner));
+      }
+      let sizes = AccountSizes::of(&layout);
       let mut ours = h_row(0.0, false)?;
       style_div(&mut ours, |s| {
-         s.lengths(&s.at.gap, gpui_rems(ACCOUNT_GAP_REMS));
+         s.lengths(&s.at.gap, gpui_rems(sizes.gap));
       });
-      for button in buttons.iter() {
-         if let Some(cell) = icon_button(button, ACCOUNT_PAD_REMS) {
+      for button in shown {
+         let look = Look {
+            radius:      sizes.radius,
+            fill:        layout.fill,
+            active_fill: layout
+               .active_fill
+               .filter(|_| layout.colorful.contains(&button.owner)),
+            hover:       layout.hover,
+         };
+         if let Some(cell) =
+            icon_button_with(button, gpui_rems(sizes.icon), gpui_rems(sizes.pad), &look)
+         {
             ours = push_cell(ours, cell, button, "sunbird-account");
          }
       }
@@ -572,12 +689,61 @@ pub mod buttons {
       Some(ours)
    }
 
+   /// The account row's sizes in rems, which follow Discord's zoom.
+   #[derive(Debug, PartialEq)]
+   struct AccountSizes {
+      icon:   f32,
+      pad:    f32,
+      gap:    f32,
+      radius: f32,
+   }
+
+   impl AccountSizes {
+      /// The layout's px sizes at 100% zoom (16px a rem), else the account
+      /// row's own: 1.25rem icons in 2rem boxes, 0.5rem apart.
+      fn of(layout: &phoenix_runtime::AccountLayoutSpec) -> Self {
+         const PX_PER_REM: f32 = 16.0;
+         let icon = layout.icon_size.map_or(ICON_REMS, |px| px / PX_PER_REM);
+         let pad = layout
+            .button_size
+            .map_or(ACCOUNT_PAD_REMS, |px| ((px / PX_PER_REM - icon) / 2.0).max(0.0));
+         Self {
+            icon,
+            pad,
+            gap: layout.gap.map_or(ACCOUNT_GAP_REMS, |px| px / PX_PER_REM),
+            radius: layout.radius.map_or(BUTTON_RADIUS_REMS, |px| px / PX_PER_REM),
+         }
+      }
+   }
+
+   /// How a plugin button's box looks beyond its icon.
+   struct Look {
+      radius:      f32,
+      /// ARGB behind the button while it is off, unless the button has a
+      /// background of its own.
+      fill:        Option<u32>,
+      /// ARGB behind the button while it is on, with a white icon.
+      active_fill: Option<u32>,
+      /// ARGB of the hover box, else the theme's.
+      hover:       Option<u32>,
+   }
+
+   /// A sounding button's background is rounded 0.5rem.
+   const BUTTON_RADIUS_REMS: f32 = 0.5;
+
+   const PLAIN: Look = Look {
+      radius:      BUTTON_RADIUS_REMS,
+      fill:        None,
+      active_fill: None,
+      hover:       None,
+   };
+
    /// `row` with `cell` added, inside a tooltip of `button`'s label when
    /// tooltips were found. `prefix` names the tooltip's element.
    fn push_cell(mut row: RawDiv, cell: RawDiv, button: &Button, prefix: &str) -> RawDiv {
       match CLICKABLE.get() {
          Some(found) => {
-            push_any(&mut row, &mut tooltipped(cell, button, found, prefix));
+            push_any(&mut row, &mut tooltipped(cell, button, found, prefix, TOOLTIP_ABOVE));
             row
          },
          None => push_div(row, cell),
@@ -588,8 +754,9 @@ pub mod buttons {
    static CLICKABLE: OnceLock<clickable::Clickable> = OnceLock::new();
    /// Bytes a `Clickable` is built in.
    const CLICKABLE_CAP: usize = 0x400;
-   /// `TooltipPlacement::Above`.
+   /// `TooltipPlacement::Above` and `Below`.
    const TOOLTIP_ABOVE: u8 = 0;
+   const TOOLTIP_BELOW: u8 = 1;
 
    fn install_tooltips(ix: &crate::located::LazyIndex<'_>) {
       let found = crate::located::get("clickable::clickable", || clickable::clickable(ix))
@@ -633,12 +800,13 @@ pub mod buttons {
    }
 
    /// `cell` inside a Mana `Clickable` labeled `button.label`, which shows the
-   /// label as its tooltip above the button.
+   /// label as its tooltip on the `placement` side of the button.
    fn tooltipped(
       cell: RawDiv,
       button: &Button,
       found: &clickable::Clickable,
       prefix: &str,
+      placement: u8,
    ) -> RawAnyElement {
       type NewFn =
          unsafe extern "C" fn(*mut u8, *const u8, usize, *mut gpui::SharedString) -> *mut u8;
@@ -664,7 +832,7 @@ pub mod buttons {
          ptr::copy_nonoverlapping(at, div.as_mut_ptr(), found.inner_size);
          push_any(&mut div, &mut inner);
          ptr::copy_nonoverlapping(div.as_mut_ptr(), at, found.inner_size);
-         built.put(found.tooltip, TOOLTIP_ABOVE);
+         built.put(found.tooltip, placement);
          into_any(out.as_mut_ptr(), built.as_mut_ptr());
          out.assume_init()
       }
@@ -672,35 +840,95 @@ pub mod buttons {
    /// `button` drawn like the chat bar's own, with its label as a tooltip
    /// where Mana's `Clickable` was found.
    pub fn element(button: &Button) -> Option<RawAnyElement> {
-      let cell = icon_button(button, 0.0)?;
+      let cell = icon_button(button, gpui_rems(ICON_REMS), gpui_rems(0.0))?;
       match CLICKABLE.get() {
-         Some(found) => Some(tooltipped(cell, button, found, "sunbird-gif")),
+         Some(found) => Some(tooltipped(cell, button, found, "sunbird-gif", TOOLTIP_ABOVE)),
          None => gpui::div_any(cell),
       }
    }
 
+   /// `button` for the title bar row: its icon `icon_px` wide with `pad_px`
+   /// around it, and its tooltip below, as nothing shows above the row.
+   pub fn title_cell(button: &Button, icon_px: f32, pad_px: f32) -> Option<RawAnyElement> {
+      let cell = icon_button(button, gpui_px(icon_px), gpui_px(pad_px))?;
+      match CLICKABLE.get() {
+         Some(found) => Some(tooltipped(cell, button, found, "sunbird-title-bar", TOOLTIP_BELOW)),
+         None => gpui::div_any(cell),
+      }
+   }
+
+   /// Whether button tooltips were found in this build.
+   pub fn tooltips_ready() -> bool {
+      CLICKABLE.get().is_some()
+   }
+
+   /// `cell` in a tooltip labeled `label`, where Mana's `Clickable` was
+   /// found, for buttons other modules draw themselves.
+   pub fn wrap_tooltip(
+      cell: RawDiv,
+      id: u64,
+      label: &str,
+      prefix: &str,
+   ) -> Option<RawAnyElement> {
+      let found = CLICKABLE.get()?;
+      let button = Button {
+         id,
+         owner: String::new(),
+         label: label.to_owned(),
+         tint: None,
+         background: None,
+         icon: None,
+         active: false,
+      };
+      Some(tooltipped(cell, &button, found, prefix, TOOLTIP_ABOVE))
+   }
+
    /// A button drawn like the chat bar's own: its icon in Discord's
    /// interactive icon color, or the plugin's tint while it has one, with
-   /// `pad_rems` around it.
-   fn icon_button(button: &Button, pad_rems: f32) -> Option<RawDiv> {
-      let color = button.tint.map_or_else(
-         || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
-         gpui::argb_to_hsla,
-      );
+   /// `pad` around it.
+   fn icon_button(button: &Button, icon_size: u64, pad: u64) -> Option<RawDiv> {
+      icon_button_with(button, icon_size, pad, &PLAIN)
+   }
+
+   fn icon_button_with(button: &Button, icon_size: u64, pad: u64, look: &Look) -> Option<RawDiv> {
+      const WHITE: u32 = 0xFFFF_FFFF;
+      let active_fill = look.active_fill.filter(|_| button.active);
+      let color = if active_fill.is_some() {
+         gpui::argb_to_hsla(WHITE)
+      } else {
+         button.tint.map_or_else(
+            || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
+            gpui::argb_to_hsla,
+         )
+      };
+      let background = active_fill.or(button.background).or(look.fill);
       let mut cell = h_row(0.0, false)?;
       style_div(&mut cell, |s| {
          s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
-         if pad_rems > 0.0 {
-            s.lengths(&s.at.padding, gpui_rems(pad_rems));
-         }
-         if let Some(background) = button.background {
+         // The hover box is rounded like a sounding button's background.
+         s.lengths(&s.at.corner_radii, gpui_rems(look.radius));
+         s.lengths(&s.at.padding, pad);
+         if let Some(background) = background {
             s.solid_background(gpui::argb_to_hsla(background));
-            s.lengths(&s.at.corner_radii, gpui_rems(0.5));
          }
       });
+      #[cfg(all(windows, x86_desktop))]
+      {
+         let palette = crate::mana_theme::sunbird_palette();
+         crate::gpui::hover_background(
+            &mut cell,
+            &format!("sunbird-icon-button-{}", button.id),
+            look.hover.map_or_else(
+               || {
+                  crate::mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.10), None)
+               },
+               gpui::argb_to_hsla,
+            ),
+         );
+      }
       if let Some(mut icon) = button
          .icon
-         .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))
+         .and_then(|path| svg_any(path, icon_size, color))
       {
          push_any(&mut cell, &mut icon);
       } else {
@@ -905,5 +1133,51 @@ pub mod buttons {
             });
          tx
       })
+   }
+
+   #[cfg(test)]
+   mod tests {
+      use super::{
+         AccountSizes,
+         parse_order,
+         rank,
+      };
+
+      #[test]
+      fn the_layout_orders_account_buttons() {
+         let order = parse_order("above=1\norder=hc-random-voice, hc-solo-audio,\nchevrons=hide\n");
+         assert_eq!(order, ["hc-random-voice", "hc-solo-audio"]);
+         let mut row = ["other", "hc-solo-audio", "another", "hc-random-voice"];
+         row.sort_by_key(|name| rank(&order, name));
+         assert_eq!(row, ["hc-random-voice", "hc-solo-audio", "other", "another"]);
+      }
+
+      #[test]
+      fn panel_layout_sizes_turn_into_rems() {
+         // Halo's old layout: 22px icons in 34px boxes, 10px apart.
+         let layout = phoenix_runtime::AccountLayoutSpec {
+            icon_size: Some(22.0),
+            button_size: Some(34.0),
+            gap: Some(10.0),
+            radius: Some(8.0),
+            ..Default::default()
+         };
+         let sizes = AccountSizes::of(&layout);
+         assert_eq!(sizes, AccountSizes { icon: 1.375, pad: 0.375, gap: 0.625, radius: 0.5 });
+         // A box smaller than its icon gets no padding, never a negative one.
+         let small = phoenix_runtime::AccountLayoutSpec {
+            icon_size: Some(28.0),
+            button_size: Some(24.0),
+            ..Default::default()
+         };
+         assert!(AccountSizes::of(&small).pad.abs() < f32::EPSILON);
+         let plain = AccountSizes::of(&phoenix_runtime::AccountLayoutSpec::default());
+         assert_eq!(plain, AccountSizes { icon: 1.25, pad: 0.375, gap: 0.5, radius: 0.5 });
+      }
+
+      #[test]
+      fn no_order_line_keeps_the_mount_order() {
+         assert!(parse_order("above=1\n").is_empty());
+      }
    }
 }

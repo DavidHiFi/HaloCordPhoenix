@@ -9,6 +9,7 @@ use std::{
       RandomState,
    },
    sync::{
+      Arc,
       LazyLock,
       Mutex,
       Weak,
@@ -17,6 +18,11 @@ use std::{
          AtomicUsize,
          Ordering,
       },
+   },
+   thread,
+   time::{
+      Duration,
+      Instant,
    },
 };
 
@@ -32,7 +38,10 @@ use crate::{
       Guest,
       bindings::sunbird::plugin::ui,
       lock,
-      session::Session,
+      session::{
+         self,
+         Session,
+      },
    },
 };
 
@@ -79,7 +88,7 @@ static PRESSES: LazyLock<Mutex<Presses>> = LazyLock::new(Mutex::default);
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 11] = [const { AtomicUsize::new(0) }; 11];
+static COUNTS: [AtomicUsize; 14] = [const { AtomicUsize::new(0) }; 14];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -94,6 +103,9 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::MessageContentMarkup => 8,
       Decoration::MessageText => 9,
       Decoration::SettingsPage => 10,
+      Decoration::VoiceUser => 11,
+      Decoration::CallTile => 12,
+      Decoration::StreamTile => 13,
    }
 }
 
@@ -112,6 +124,9 @@ pub fn named(name: &str) -> Option<Decoration> {
       "channel-end" => Decoration::ChannelEnd,
       "server-tooltip" => Decoration::ServerTooltip,
       "settings-page" => Decoration::SettingsPage,
+      "voice-user" => Decoration::VoiceUser,
+      "call-tile" => Decoration::CallTile,
+      "stream-tile" => Decoration::StreamTile,
       _ => return None,
    })
 }
@@ -166,7 +181,9 @@ impl Guest {
 
 impl ui::HostDecorator for Guest {
    fn invalidate(&mut self, decorator: Resource<Decorator>, id: Option<u64>) {
+      self.plugin.usage.invalidated.add(1);
       if let Ok(decorator) = self.table.get(&decorator)
+         && !self.plugin.pace.holds(decorator.0.id, Instant::now())
          && let Some(platform) = crate::platform()
       {
          platform.redecorate(&decorator.0, id);
@@ -240,12 +257,17 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
          )
       })?;
    let session = session.upgrade()?;
+   let started = Instant::now();
    let rendered = session.blocking(async |accessor, exports| {
       match exports.ui.as_ref() {
          Some(handler) => handler.call_render(accessor, tag, id).await,
          None => Ok(None),
       }
-   })??;
+   });
+   if let Some(pause) = session.shared.pace.drew(started.elapsed(), Instant::now()) {
+      hold_back(&session, pause);
+   }
+   let rendered = rendered??;
    let mut icons = 0;
    let mut glyph = |glyph: ui::Glyph| {
       let mut glyph = Glyph::from(glyph);
@@ -283,6 +305,30 @@ pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
       pieces,
       tint: rendered.tint,
    })
+}
+
+/// Leaves a plugin that draws too slowly as it is on screen for `pause`, then
+/// redraws what it asked for meanwhile.
+fn hold_back(session: &Arc<Session>, pause: Duration) {
+   log::warn!(
+      "[{}] draws slowly, its redraws wait {pause:?}",
+      session.shared.name
+   );
+   let shared = Arc::clone(&session.shared);
+   session::detach(move || {
+      thread::sleep(pause);
+      let held = shared.pace.resume();
+      let decorators = lock(&REGISTRATIONS)
+         .iter()
+         .filter(|registration| held.contains(&registration.decorator.id))
+         .map(|registration| registration.decorator.clone())
+         .collect::<Vec<_>>();
+      if let Some(platform) = crate::platform() {
+         for decorator in &decorators {
+            platform.redecorate(decorator, None);
+         }
+      }
+   });
 }
 
 /// Runs the plugin that drew the icon behind `key`.
@@ -362,6 +408,13 @@ mod tests {
    }
 
    #[test]
+   fn voice_places_are_named() {
+      assert_eq!(named("voice-user"), Some(Decoration::VoiceUser));
+      assert_eq!(named("call-tile"), Some(Decoration::CallTile));
+      assert_eq!(named("stream-tile"), Some(Decoration::StreamTile));
+   }
+
+   #[test]
    fn every_place_has_its_own_slot() {
       let places = [
          Decoration::MessageContent,
@@ -375,6 +428,9 @@ mod tests {
          Decoration::MessageContentMarkup,
          Decoration::MessageText,
          Decoration::SettingsPage,
+         Decoration::VoiceUser,
+         Decoration::CallTile,
+         Decoration::StreamTile,
       ];
       let mut slots = places.map(slot).to_vec();
       slots.sort_unstable();

@@ -270,6 +270,17 @@ impl Recorder {
       })
    }
 
+   pub fn button_labels(&self, slot: MountSlot) -> Vec<String> {
+      self.with(|state| {
+         state
+            .buttons
+            .iter()
+            .filter(|(known, ..)| *known == slot)
+            .map(|(_, label, _)| label.clone())
+            .collect()
+      })
+   }
+
    /// Runs `run` on the Discord the plugins talk to.
    pub fn discord<R>(&self, run: impl FnOnce(&mut Discord) -> R) -> R {
       self.with(|state| run(&mut state.discord))
@@ -814,6 +825,17 @@ impl Platform for Recorder {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       Ok(0)
+   }
+
+   fn host_state(&self, name: &str) -> Option<String> {
+      if !self.asked("host_state", format!("host_state {name}")) {
+         return None;
+      }
+      match name {
+         "window-focused" => Some("true".to_owned()),
+         "system-theme" => Some("dark".to_owned()),
+         _ => None,
+      }
    }
 
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {

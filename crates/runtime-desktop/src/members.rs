@@ -58,10 +58,29 @@ type NameChildFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -
 
 #[derive(PartialEq, Eq)]
 enum CacheEntry {
-   Pending,
+   /// Queued for the worker, showing what was drawn before meanwhile.
+   Pending(Vec<RenderedAccessory>),
    /// What JS plugins drew, shown while the worker asks wasm decorators.
    Partial(Vec<RenderedAccessory>),
    Ready(Vec<RenderedAccessory>),
+   /// Asked for again along with every other entry, but not drawn since. The
+   /// next draw queues it, so items off screen cost nothing.
+   Stale(Vec<RenderedAccessory>),
+}
+
+impl CacheEntry {
+   fn shown(&self) -> &[RenderedAccessory] {
+      let (Self::Pending(items) | Self::Partial(items) | Self::Ready(items) | Self::Stale(items)) =
+         self;
+      items
+   }
+
+   /// Takes what it shows, to show in the entry replacing it.
+   fn take(&mut self) -> Vec<RenderedAccessory> {
+      let (Self::Pending(items) | Self::Partial(items) | Self::Ready(items) | Self::Stale(items)) =
+         self;
+      std::mem::take(items)
+   }
 }
 
 const MAX_CACHE_ENTRIES: usize = 8192;
@@ -79,6 +98,12 @@ pub enum Place {
    Channels,
    /// At the top of Discord's settings pages, keyed by page number.
    Settings,
+   /// At the end of people's rows in voice channels.
+   Voice,
+   /// Over people's tiles in a call.
+   Tiles,
+   /// Over screen shares' tiles in a call, keyed by streamer.
+   Streams,
 }
 
 impl Place {
@@ -93,6 +118,9 @@ impl Place {
          Self::Headers => crate::accessories::redraw(),
          Self::Channels => crate::channels::redraw_soon(),
          Self::Settings => crate::settings::refresh(),
+         Self::Voice | Self::Tiles | Self::Streams => {
+            crate::accessories::invalidate_discord_windows();
+         },
       }
    }
 
@@ -105,6 +133,9 @@ impl Place {
             &[(Decoration::ChannelStart, Side::Start), (Decoration::ChannelEnd, Side::End)]
          },
          Self::Settings => &[(Decoration::SettingsPage, Side::Start)],
+         Self::Voice => &[(Decoration::VoiceUser, Side::End)],
+         Self::Tiles => &[(Decoration::CallTile, Side::End)],
+         Self::Streams => &[(Decoration::StreamTile, Side::End)],
       }
    }
 
@@ -115,6 +146,9 @@ impl Place {
          Decoration::AuthorName => Some(Self::Headers),
          Decoration::ChannelStart | Decoration::ChannelEnd => Some(Self::Channels),
          Decoration::SettingsPage => Some(Self::Settings),
+         Decoration::VoiceUser => Some(Self::Voice),
+         Decoration::CallTile => Some(Self::Tiles),
+         Decoration::StreamTile => Some(Self::Streams),
          Decoration::MessageContent
          | Decoration::MessageContentMarkup
          | Decoration::MessageHeader
@@ -130,6 +164,9 @@ impl Place {
          Self::Headers => &HEADERS,
          Self::Channels => &CHANNELS,
          Self::Settings => &SETTINGS,
+         Self::Voice => &VOICE,
+         Self::Tiles => &TILES,
+         Self::Streams => &STREAMS,
       }
    }
 }
@@ -149,6 +186,9 @@ pub static MEMBERS: Decorations = Decorations::new(Place::Members);
 pub static HEADERS: Decorations = Decorations::new(Place::Headers);
 pub static CHANNELS: Decorations = Decorations::new(Place::Channels);
 pub static SETTINGS: Decorations = Decorations::new(Place::Settings);
+pub static VOICE: Decorations = Decorations::new(Place::Voice);
+pub static TILES: Decorations = Decorations::new(Place::Tiles);
+pub static STREAMS: Decorations = Decorations::new(Place::Streams);
 
 impl Decorations {
    const fn new(place: Place) -> Self {
@@ -173,19 +213,39 @@ impl Decorations {
          .any(|&(decoration, _)| phoenix_runtime::wasm_decorates(decoration))
    }
 
-   /// Forgets what was drawn for `id`, or for every item, so wasm decorators
-   /// are asked again.
+   /// Asks the decorators again for `id`, or for every item as it is next
+   /// drawn. What they drew stays up until then, and the worker repaints only
+   /// when the answer differs.
    pub fn redecorate(&'static self, id: Option<u64>) {
-      if self.active() {
-         self.ensure_worker();
-      }
-      if let Ok(mut map) = self.cache.write() {
-         match id {
-            Some(id) => map.remove(id),
-            None => map.clear(),
+      if !self.active() {
+         if let Ok(mut map) = self.cache.write() {
+            match id {
+               Some(id) => map.remove(id),
+               None => map.clear(),
+            }
          }
+         self.place.redraw();
+         return;
       }
-      self.place.redraw();
+      let worker = self.ensure_worker();
+      let Some(id) = id else {
+         if let Ok(mut map) = self.cache.write() {
+            map.change_all(|entry| *entry = CacheEntry::Stale(entry.take()));
+         }
+         self.place.redraw();
+         return;
+      };
+      // An item never drawn has nothing to update.
+      let queued = self.cache.write().is_ok_and(|mut map| {
+         let Some(shown) = map.get(id).map(|entry| entry.shown().to_vec()) else {
+            return false;
+         };
+         map.insert(id, CacheEntry::Pending(shown));
+         true
+      });
+      if queued {
+         let _ = worker.send(id);
+      }
    }
 
    pub fn set_active_count(&'static self, count: usize) {
@@ -211,8 +271,8 @@ impl Decorations {
    }
 
    /// Caches what JS plugins drew for `user_id`, as `Partial` for the worker
-   /// to add wasm decorations to while any are active. Tells whether the
-   /// entry changed.
+   /// to add wasm decorations to while any are active. Tells whether what
+   /// shows changed.
    fn store_js(&'static self, user_id: u64, mut items: Vec<RenderedAccessory>) -> bool {
       items.sort_by_key(|a| a.priority);
       let wasm_after = self.wasm_active();
@@ -222,7 +282,9 @@ impl Decorations {
          CacheEntry::Ready(items)
       };
       let changed = self.cache.write().is_ok_and(|mut map| {
-         let same = map.get(user_id) == Some(&entry);
+         let same = map
+            .get(user_id)
+            .is_some_and(|known| known.shown() == entry.shown());
          map.insert(user_id, entry);
          !same
       });
@@ -240,21 +302,24 @@ impl Decorations {
             Place::Headers => "sunbird-headers",
             Place::Channels => "sunbird-channels",
             Place::Settings => "sunbird-settings",
+            Place::Voice => "sunbird-voice-rows",
+            Place::Tiles => "sunbird-call-tiles",
+            Place::Streams => "sunbird-stream-tiles",
          };
          let _ = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
                while let Ok(id) = rx.recv() {
-                  let mut any_drawn = false;
+                  let mut any_changed = false;
                   for uid in batch(id, &rx) {
                      if !self.active() {
                         break;
                      }
                      let Some((revision, partial)) = self.cache.read().ok().and_then(|map| {
                         let partial = match map.get(uid)? {
-                           CacheEntry::Pending => false,
+                           CacheEntry::Pending(_) => false,
                            CacheEntry::Partial(_) => true,
-                           CacheEntry::Ready(_) => return None,
+                           CacheEntry::Ready(_) | CacheEntry::Stale(_) => return None,
                         };
                         Some((map.revision(uid)?, partial))
                      }) else {
@@ -274,8 +339,7 @@ impl Decorations {
                               .map(|rendered| RenderedAccessory::from_wasm(&rendered, side)),
                         );
                      }
-                     let drawn = !items.is_empty();
-                     let published = self.cache.write().is_ok_and(|mut map| {
+                     any_changed |= self.cache.write().is_ok_and(|mut map| {
                         let mut items = match map.get(uid) {
                            Some(CacheEntry::Partial(js)) => {
                               js.iter().cloned().chain(items).collect()
@@ -283,12 +347,13 @@ impl Decorations {
                            _ => items,
                         };
                         items.sort_by_key(|a| a.priority);
+                        let changed = map.get(uid).is_some_and(|known| known.shown() != items);
                         map.replace_at(uid, revision, CacheEntry::Ready(items))
                            .is_some()
+                           && changed
                      });
-                     any_drawn |= published && drawn;
                   }
-                  if any_drawn {
+                  if any_changed {
                      self.place.redraw();
                   }
                }
@@ -299,21 +364,30 @@ impl Decorations {
 
    /// What the decorations drew for `user_id`, queueing them when unknown.
    pub fn lookup(&'static self, user_id: u64) -> Option<Vec<RenderedAccessory>> {
-      if let Ok(map) = self.cache.read()
-         && let Some(entry) = map.get(user_id)
-      {
-         return match entry {
-            CacheEntry::Ready(items) | CacheEntry::Partial(items) if !items.is_empty() => {
-               Some(items.clone())
-            },
-            _ => None,
-         };
+      let known = self.cache.read().ok().and_then(|map| {
+         let entry = map.get(user_id)?;
+         Some((matches!(entry, CacheEntry::Stale(_)), entry.shown().to_vec()))
+      });
+      if let Some((stale, shown)) = known {
+         if stale {
+            let queue = self.cache.write().is_ok_and(|mut map| {
+               let still = matches!(map.get(user_id), Some(CacheEntry::Stale(_)));
+               if still {
+                  map.insert(user_id, CacheEntry::Pending(shown.clone()));
+               }
+               still
+            });
+            if queue {
+               let _ = self.ensure_worker().send(user_id);
+            }
+         }
+         return (!shown.is_empty()).then_some(shown);
       }
       let queue = self.cache.write().is_ok_and(|mut map| {
          if map.contains_key(user_id) {
             return false;
          }
-         map.insert(user_id, CacheEntry::Pending);
+         map.insert(user_id, CacheEntry::Pending(Vec::new()));
          true
       });
       if !queue {
@@ -435,6 +509,7 @@ fn install_member_capture(image: &Image<'static>, func: usize, window: usize) {
    match unsafe { member_hook::observe(image, func, capture_member, window) } {
       Ok(hook) => {
          let _ = HOOK.set(hook);
+         redraw::watch(Target::Members);
       },
       Err(err) => log::warn!("desktop members: member view capture failed: {err}"),
    }
@@ -509,7 +584,13 @@ fn install_dm(
    let island = frame.island(phoenix_hook::x86::Abi::of(image).arg(3));
    // SAFETY: as in `install_name`.
    match unsafe { image.hook_call(site, &island, dm_child_detour as *const () as usize) } {
-      Ok(_) => log::info!("desktop members: hooked the DM name @ {site:#x}"),
+      Ok(_) => {
+         #[cfg(x86_desktop)]
+         if DM_WINDOW.get().is_some() {
+            redraw::watch(Target::Dms);
+         }
+         log::info!("desktop members: hooked the DM name @ {site:#x}");
+      },
       Err(err) => log::warn!("desktop members: DM name hook failed: {err}"),
    }
 }
@@ -770,7 +851,7 @@ fn decorate(row: *mut c_void, user_id: u64, lead: f32) {
       return;
    }
    if let Some(lines) = lines_for(user_id) {
-      let _ = std::panic::catch_unwind(|| gpui::append_pieces(row, &lines, lead));
+      let _ = std::panic::catch_unwind(|| gpui::append_pieces(row, &lines, lead, true));
    }
 }
 

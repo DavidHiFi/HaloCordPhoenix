@@ -16,6 +16,8 @@ pub mod channel;
 #[cfg(desktop_locators)]
 pub mod chat;
 #[cfg(desktop_locators)]
+pub mod clear;
+#[cfg(desktop_locators)]
 pub mod clickable;
 #[cfg(desktop_locators)]
 pub mod commands;
@@ -124,6 +126,8 @@ pub mod video;
 pub mod viewer_wheel;
 #[cfg(desktop_locators)]
 pub mod voice_panel;
+#[cfg(desktop_locators)]
+pub mod voice_row;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
@@ -782,6 +786,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "gif favorites first",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            gif_picker::favorites_first(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "stay after forward",
       families: DESKTOP,
       run:      |ix| forward::stay_after_forward(ix).map(|patch| format!("{patch:x?}")),
@@ -1075,6 +1091,20 @@ pub const LOCATORS: &[Locator] = &[
             Ok(wheel::X86_ONLY.to_owned())
          } else {
             wheel::wheel(ix).map(|found| format!("{found:x?}"))
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "window clear",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe
+            && ix.isa == (crate::index::Isa::X86_64 { win64: true })
+         {
+            clear::see_through(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
          }
       },
    },
@@ -1973,6 +2003,29 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, found.publish)?,
             found.rail
          ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server rail height",
+      families: DESKTOP,
+      run:      |ix| {
+         let publish = channel::channel_sidebar(ix)?.publish;
+         match channel::rail_reserve(ix, publish) {
+            Ok(site) => Ok(format!("user panel check (call {site:#x})")),
+            Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
+            Err(err) => Err(err),
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "channel list reveal",
+      families: DESKTOP,
+      run:      |ix| match channel::channel_reveal(ix) {
+         Ok(found) => Ok(format!("{found:x?}")),
+         Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
+         Err(err) => Err(err),
       },
    },
    #[cfg(desktop_locators)]

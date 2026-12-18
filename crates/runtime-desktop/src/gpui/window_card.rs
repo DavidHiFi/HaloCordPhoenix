@@ -66,7 +66,7 @@ fn glass_rows(b: &Builder, config: &WindowConfig) -> Vec<RawDiv> {
    rows
 }
 
-/// The two titlebar switches.
+/// The titlebar switches.
 fn titlebar_rows(b: &Builder, config: &WindowConfig) -> Vec<RawDiv> {
    let mut rows = vec![b.switch_row(
          "sunbird-window-native-titlebar",
@@ -90,6 +90,19 @@ fn titlebar_rows(b: &Builder, config: &WindowConfig) -> Vec<RawDiv> {
          ),
          config.hide_title_row,
          Action::SetWindowSwitch(|config, on| config.hide_title_row = on),
+      ),
+   );
+   rows.push(
+      b.switch_row(
+         "sunbird-window-title-buttons",
+         "Title bar buttons",
+         Some(
+            "Plugins like Restart Button and Toolbox put their buttons at the right of the row \
+             Discord's hidden title row leaves. Off, or with that row showing, they go in the \
+             channel header.",
+         ),
+         config.title_buttons,
+         Action::SetWindowSwitch(|config, on| config.title_buttons = on),
       ),
    );
    rows
@@ -271,7 +284,7 @@ fn icon_rows(b: &Builder, config: &WindowConfig) -> Vec<RawDiv> {
          "sunbird-window-shortcuts",
          "Shortcuts follow",
          Some(
-            "The Start menu, desktop and pinned taskbar shortcuts for Discord and Sunbird show \
+            "The Start menu, desktop and pinned taskbar shortcuts for Discord and HaloCord show \
              the app icon. Each is backed up before its first change.",
          ),
          config.shortcuts,

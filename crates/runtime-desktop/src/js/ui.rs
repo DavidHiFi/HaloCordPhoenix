@@ -437,6 +437,7 @@ const fn api_name(place: Place) -> &'static str {
       Place::Headers => "addMessageHeaderDecoration",
       Place::Channels => "addChannelDecoration",
       Place::Settings => "addSettingsPageDecoration",
+      Place::Voice | Place::Tiles | Place::Streams => "ui.decorate",
    }
 }
 
@@ -1789,12 +1790,15 @@ fn add_composer_button<'js>(
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
+   let owner = plugin.to_owned();
    buttons::set(place, Button {
       id,
+      owner: owner.clone(),
       label,
       tint,
       background: None,
       icon,
+      active: false,
    });
 
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
@@ -1853,10 +1857,12 @@ fn add_composer_button<'js>(
                }
                Button {
                   id,
+                  owner: owner.clone(),
                   label: state.0.clone(),
                   tint: state.1,
                   background: None,
                   icon: state.2,
+                  active: false,
                }
             });
             Ok(())

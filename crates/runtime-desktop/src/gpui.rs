@@ -292,7 +292,7 @@ pub fn fraction(f: f32) -> u64 {
 /// `CursorStyle::PointingHand`.
 const CURSOR_POINTING_HAND: u8 = 5;
 /// `Position::Absolute`.
-const POSITION_ABSOLUTE: u8 = 1;
+pub const POSITION_ABSOLUTE: u8 = 1;
 
 /// A press on a plain element made clickable by [`Builder::clickable`]. It is
 /// zero-sized, so the action's id plus one rides in its data pointer, which
@@ -481,7 +481,7 @@ impl Tab {
 
    pub(crate) const fn title(self) -> &'static str {
       match self {
-         Self::General => "Sunbird",
+         Self::General => "HaloCord",
          Self::Plugins => "Plugins",
          Self::Themes => "Themes",
          Self::Catalog => "Plugin Catalog",
@@ -622,6 +622,8 @@ enum Action {
    ToggleStaff,
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// "Always allow native code from plugins" back to its default, off.
+   ResetNativeAutoAllow,
    /// A Window card switch.
    #[cfg(windows)]
    SetWindowSwitch(fn(&mut crate::window::WindowConfig, bool)),
@@ -891,6 +893,13 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::CheckUpdates => update::check_now(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
+         Action::ResetNativeAutoAllow => {
+            crate::config::update(|config| {
+               config.native_auto_allow = crate::config::LauncherConfig::default().native_auto_allow;
+            });
+            std::thread::spawn(crate::config::save_or_report);
+            crate::settings::refresh();
+         },
          // Restarting exits the process, so it runs off Discord's UI thread.
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);
@@ -1818,6 +1827,22 @@ pub unsafe fn styled(div: *mut RawDiv) -> Option<Styled> {
    }
 }
 
+/// Styles a `Div` noted by [`styled`] through `base` and leaves its hover style
+/// alone.
+///
+/// # Safety
+///
+/// As for [`restyle`].
+#[cfg(x86_desktop)]
+pub unsafe fn restyle_base(styled: Styled, base: impl FnOnce(&Style)) {
+   if let Some(sym) = SYMBOLS.get() {
+      base(&Style {
+         ptr: styled.base,
+         at:  &sym.layout.style,
+      });
+   }
+}
+
 /// Styles a `Div` noted by [`styled`] through `base`, and its hover style
 /// through `hover`, made when the `Div` has none.
 ///
@@ -2321,7 +2346,7 @@ fn accessory_muted() -> [f32; 4] {
 
 /// One piece of an inline accessory: SVG icons when it has them and the build
 /// can draw them, else its text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,
@@ -2539,19 +2564,29 @@ pub fn native_select(
 /// # Safety
 /// `ss` points to a live `SharedString`.
 pub unsafe fn shared_str(ss: *const SharedString) -> Option<String> {
+   // SAFETY: the caller's.
+   let bytes = unsafe { shared_bytes(ss) }?;
+   str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+/// The bytes of a `SharedString` Discord lends a callback, uncopied, for
+/// hooks that run on every element.
+///
+/// # Safety
+/// `ss` points to a live `SharedString` that outlives `'a`.
+pub unsafe fn shared_bytes<'a>(ss: *const SharedString) -> Option<&'a [u8]> {
    // SAFETY: the caller's `SharedString`, whose tag says where its bytes are.
-   let bytes = unsafe {
+   unsafe {
       let ss = &*ss;
-      match ss.tag {
+      Some(match ss.tag {
          SharedString::STATIC => slice::from_raw_parts(ss.ptr, ss.len),
          SharedString::ARC => slice::from_raw_parts(ss.ptr.add(16), ss.len),
          len @ 0..SharedString::STATIC => {
             slice::from_raw_parts(ptr::from_ref(ss).cast::<u8>().add(1), len.into())
          },
          _ => return None,
-      }
-   };
-   str::from_utf8(bytes).ok().map(str::to_owned)
+      })
+   }
 }
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].
@@ -2853,10 +2888,21 @@ pub fn take_animation_drawn() -> bool {
    DREW_ANIMATED.replace(false)
 }
 
+/// Keeps `row` on one line at its full width, so the name beside it gives way
+/// instead of the pieces breaking into lines its fixed height cuts off.
+fn one_line(b: &Builder, row: &mut RawDiv) {
+   const WHITE_SPACE_NOWRAP: u8 = 1;
+   b.style_div(row, |s| {
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+   });
+}
+
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
 /// member name's row right after the name, `lead` pixels (at 100% zoom) after
-/// the child before them.
-pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
+/// the child before them. `keep_width` holds them on one line in a row of fixed
+/// height.
+pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32, keep_width: bool) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
    };
@@ -2868,6 +2914,9 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    }
    let b = Builder::new(sym);
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
+   if keep_width {
+      one_line(&b, &mut row);
+   }
    if lead > 0.0 {
       b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
    }
@@ -2882,6 +2931,42 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
          .cast::<c_void>();
       push(children, any.as_mut_ptr());
    }
+   true
+}
+
+/// Adds the icons of `pieces` to a tile Discord built by value, as one dark
+/// badge in its bottom right corner, where Discord puts a tile's own status
+/// icons. Text is left out.
+pub fn append_corner_icons(div: *mut c_void, mut pieces: Vec<Piece>) -> bool {
+   const BADGE: u32 = 0xB300_0000;
+   pieces.retain(|piece| !piece.icons.is_empty());
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   if pieces.is_empty() || div.is_null() || SVG.get().is_none() || sym.div_push_any.is_none() {
+      return false;
+   }
+   let b = Builder::new(sym);
+   let mut badge = inline_row(&b, &pieces, NAME_PIECE_PX);
+   b.style_div(&mut badge, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      let [_, right, bottom, _] = s.at.inset;
+      s.lengths(&[right, bottom], zoomed(8.0));
+      s.lengths(&s.at.padding, zoomed(4.0));
+      s.lengths(&s.at.corner_radii, zoomed(8.0));
+      s.solid_background(argb_to_hsla(BADGE));
+   });
+   let Some(mut element) = div_any(badge) else {
+      return false;
+   };
+   // SAFETY: `div` is a live `Div` that its builder call just returned, whose
+   // children sit at the decoded offset.
+   let children = unsafe {
+      div.cast::<u8>()
+         .add(sym.layout.div.children)
+         .cast::<c_void>()
+   };
+   push_child(children, &mut element);
    true
 }
 
@@ -2991,7 +3076,8 @@ pub unsafe fn wrap_with_channel_rows(
          {
             b.push_any(&mut row, &mut image);
          }
-         let name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         let mut name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         one_line(&b, &mut name);
          b.push_div(row, name)
       } else {
          inline_row_sized(&b, &row_render.pieces, if row_render.category { 14.0 } else { 16.0 }, Some(600.0), 20.0)
@@ -3052,7 +3138,9 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
    let gap = zoomed(gap);
    let mut row = b.h_row_gap(gap, false);
    if !start.is_empty() {
-      row = b.push_div(row, inline_row(&b, start, 13.0));
+      let mut lead = inline_row(&b, start, 13.0);
+      one_line(&b, &mut lead);
+      row = b.push_div(row, lead);
    }
    // SAFETY: takes the element out of `slot`, which is written back before
    // returning whatever happens.
@@ -3072,7 +3160,7 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
          s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       });
       let mut tail = inline_row(&b, end, 13.0);
-      b.style_div(&mut tail, |s| s.float(s.at.flex_shrink, 0.0));
+      one_line(&b, &mut tail);
       let mut spread = b.h_row_gap(gap, true);
       b.style_div(&mut spread, |s| s.length(s.at.size[0], W_FULL));
       spread = b.push_div(spread, row);

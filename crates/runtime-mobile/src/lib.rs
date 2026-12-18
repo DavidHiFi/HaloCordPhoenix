@@ -320,14 +320,21 @@ impl Platform for Mobile {
          | Tweak::AppLinks
          | Tweak::VolumeBoost
          | Tweak::AlwaysTrust
+         | Tweak::TrustDomains
+         | Tweak::TrustDownloads
          | Tweak::OriginalImages
+         | Tweak::FullImages
+         | Tweak::GifFavoritesFirst
+         | Tweak::BlockKrisp
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
          | Tweak::NoMosaic
+         | Tweak::HideFromCapture
          | Tweak::SearchMessageActions
-         | Tweak::GifQuality(_)
-         | Tweak::ViewerZoomSpeed(_) => Err(UiRefusal::NotOnThisPlatform),
+         | Tweak::GpuPreference(_)
+         | Tweak::ViewerZoomSpeed(_)
+         | Tweak::GifQuality(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 

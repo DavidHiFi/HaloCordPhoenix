@@ -26,6 +26,10 @@ use std::{
       Mutex,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicU32,
+         Ordering,
+      },
       mpsc,
    },
 };
@@ -33,7 +37,6 @@ use std::{
 use phoenix_hook::image::Image;
 
 use crate::{
-   accessories,
    gpui::{
       RawAnyElement,
       RawDiv,
@@ -64,6 +67,7 @@ use crate::{
 pub const ANCHOR: &[u8] = b"user-panels";
 
 /// A button on a plugin panel: its icon, else its label.
+#[derive(PartialEq, Eq)]
 pub struct Button {
    pub id:     u64,
    pub label:  String,
@@ -74,6 +78,7 @@ pub struct Button {
 }
 
 /// A bar filled to `value` (0 to 1), with `start` and `end` under its ends.
+#[derive(PartialEq)]
 pub struct Progress {
    pub value: f32,
    pub start: String,
@@ -81,6 +86,7 @@ pub struct Progress {
 }
 
 /// A plugin panel as the render draws it.
+#[derive(PartialEq)]
 pub struct Panel {
    pub id:       u64,
    /// A URL drawn square before the title and subtitle, as tall as both.
@@ -157,13 +163,14 @@ const FLEX_WRAP: u8 = 1;
 /// The stack's last children, which the account buttons go before: the account
 /// row, then the element the render adds after it.
 const AFTER_BUTTONS: usize = 2;
-/// The room the Quest bar takes at the top of the stack, from its card on
-/// screen: its padding around the icon and two text lines.
-const QUEST_PX: f32 = 72.0;
 /// The narrowest the stack gets in the channel column, in px at 100% zoom.
 /// Narrower, it stays across the rail as Discord lays it out, so the account
 /// row keeps room for the mic, headset and gear.
 const MIN_STACK_PX: f32 = 240.0;
+
+/// The px Discord leaves between the stack and each side of the sidebar at 100%
+/// zoom, as `f32` bits. NaN until the stack was measured.
+static GUTTER: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
 /// Discord's Quest bar render, `fn(out, closure, window, cx) -> out`.
 type QuestFn =
@@ -173,6 +180,7 @@ static QUEST_ORIG: OnceLock<QuestFn> = OnceLock::new();
 static QUEST_OUTSIDE: std::sync::Once = std::sync::Once::new();
 static FIT_TOLD: std::sync::Once = std::sync::Once::new();
 static ABOVE_TOLD: std::sync::Once = std::sync::Once::new();
+static FOOTER_TOLD: std::sync::Once = std::sync::Once::new();
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -304,6 +312,12 @@ unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usiz
    let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
    let outer = IN_PANEL.replace(true);
    let cards = CARDS.take();
+   // SAFETY: the render's arguments are live, and only one that is the
+   // current view's Window is read as such.
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   unsafe {
+      crate::redraw::capture_if_window(crate::redraw::Target::UserPanel, a3);
+   }
    // The render's last argument is `&mut App`, which `img` takes on newer
    // builds; keep it on this thread while the render and panel cards build.
    // SAFETY: forwards every argument to the render.
@@ -365,6 +379,14 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
                log::info!("user panel: account buttons above the account row: {placed}");
             });
          }
+         // Under the account row, before the element the render adds after it.
+         if !crate::sidebar::collapsed()
+            && let Some(footer) =
+               panic::catch_unwind(AssertUnwindSafe(crate::panel_footer::row)).unwrap_or_default()
+         {
+            let placed = insert_child(&mut div, footer, 1);
+            FOOTER_TOLD.call_once(|| log::info!("user panel: footer under the account row: {placed}"));
+         }
          let quest = quest_holder(pad);
          if quest.is_none() {
             QUEST_SEEN.set(false);
@@ -393,9 +415,11 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
 fn fit_column(div: &mut RawDiv) -> f32 {
    let inset = crate::sidebar::inset();
    if inset <= 0.0 {
+      note_gutter(None);
       return 0.0;
    }
    let mut fit = None;
+   let mut gutter = None;
    style_div(div, |s| {
       let (Some(left), Some(width), Some(sidebar)) = (
          s.px(s.at.inset[3]),
@@ -417,7 +441,9 @@ fn fit_column(div: &mut RawDiv) -> f32 {
              scale {scale:.3}, moved {shift} right"
          );
       });
-      if width - shift < MIN_STACK_PX * scale {
+      let side = left / scale;
+      gutter = Some(side);
+      if !fits(sidebar, inset, side) {
          fit = Some(0.0);
          return;
       }
@@ -425,10 +451,54 @@ fn fit_column(div: &mut RawDiv) -> f32 {
       s.length(s.at.size[0], gpui_px(width - shift));
       fit = Some(0.0);
    });
+   note_gutter(gutter);
    fit.unwrap_or_else(|| {
       style_div(div, |s| s.length(s.at.padding[3], gpui_px(inset)));
       inset
    })
+}
+
+/// Whether the stack, a `gutter` in from each side of the sidebar, still has
+/// room in the channel column past the rail's `inset`. All in px at 100% zoom.
+fn fits(sidebar: f32, inset: f32, gutter: f32) -> bool {
+   2.0f32.mul_add(-gutter, sidebar) - inset >= MIN_STACK_PX
+}
+
+/// Keeps the stack's gutter for [`off_rail`], and lays the workspace out again
+/// when it changed, since the server list was sized before the panel rendered.
+fn note_gutter(gutter: Option<f32>) {
+   let new = gutter.unwrap_or(f32::NAN);
+   let old = f32::from_bits(GUTTER.swap(new.to_bits(), Ordering::AcqRel));
+   let same = (old.is_nan() && new.is_nan()) || (old - new).abs() < 0.01;
+   if !same {
+      crate::accessories::invalidate_discord_windows();
+   }
+}
+
+/// Whether the panel leaves the server rail uncovered: it sits in the channel
+/// column, or is hidden with it. Answers for the sidebar width being laid out
+/// now, so the server list and the panel agree while the sidebar is dragged.
+#[cfg(x86_desktop)]
+pub fn off_rail() -> bool {
+   if !hooked() {
+      return false;
+   }
+   if crate::sidebar::collapsed() {
+      return true;
+   }
+   let inset = crate::sidebar::inset();
+   let gutter = f32::from_bits(GUTTER.load(Ordering::Acquire));
+   inset > 0.0
+      && !gutter.is_nan()
+      && crate::sidebar::sidebar_width().is_some_and(|sidebar| fits(sidebar, inset, gutter))
+}
+
+/// The px Discord leaves between the stack and the sidebar's foot at 100%
+/// zoom, its own spacing until the stack was measured.
+pub fn gutter() -> f32 {
+   const DISCORD: f32 = 8.0;
+   let gutter = f32::from_bits(GUTTER.load(Ordering::Acquire));
+   if gutter.is_nan() { DISCORD } else { gutter }
 }
 
 /// Whether the user panel render is hooked, so panels draw.
@@ -469,30 +539,54 @@ fn take_quest() -> Option<RawAnyElement> {
 }
 
 /// The held Quest bar in a holder laid over the top of the stack, inside the
-/// channel column.
+/// channel column. The holder is as tall as the room [`join`] made, so the
+/// bar lays out at its full height with its date clear of its icon, on an
+/// opaque card so the list under the stack never reads through.
 fn quest_holder(inset: f32) -> Option<RawDiv> {
    let mut element = take_quest()?;
+   let tune = crate::panel_tune::get();
+   let palette = mana_theme::sunbird_palette();
+   let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
+   let line = mana_theme::color_to_hsla(palette.border, None);
    let mut holder = raw_div()?;
    style_div(&mut holder, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], gpui_px(0.0));
+      s.length(s.at.inset[0], zoomed(tune.quest_top));
       s.length(s.at.inset[1], gpui_px(0.0));
       s.length(s.at.inset[3], gpui_px(inset));
+      s.length(s.at.size[1], zoomed((tune.quest_room - tune.quest_top).max(0.0)));
+      if tune.quest_card {
+         s.solid_background(fill);
+         s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+         s.lengths(&s.at.border_widths, gpui_px(1.0));
+         s.hsla(s.at.border_color, line);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      }
    });
    push_any(&mut holder, &mut element).then_some(holder)
 }
 
-/// Adds or replaces the panel with `panel.id` and redraws. Panels stay in id
-/// order (the order they were added), so one hidden and shown again keeps its
+/// Redraws the user panel, which the account row is part of.
+pub fn redraw() {
+   #[cfg(any(x86_desktop, target_os = "macos"))]
+   crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::UserPanel]);
+   #[cfg(not(any(x86_desktop, target_os = "macos")))]
+   crate::accessories::invalidate_discord_windows();
+}
+
+/// Adds or replaces the panel with `panel.id` and redraws if it changed.
+/// Panels stay in id order (the order they were added), so one hidden and shown again keeps its
 /// place.
 pub fn set(panel: Panel) {
    let mut panels = PANELS.lock().unwrap_or_else(PoisonError::into_inner);
    match panels.binary_search_by_key(&panel.id, |known| known.id) {
+      Ok(at) if panels[at] == panel => return,
       Ok(at) => panels[at] = panel,
       Err(at) => panels.insert(at, panel),
    }
    drop(panels);
-   accessories::invalidate_discord_windows();
+   redraw();
 }
 
 pub fn remove(ids: &[u64]) {
@@ -501,7 +595,7 @@ pub fn remove(ids: &[u64]) {
    panels.retain(|panel| !ids.contains(&panel.id));
    if panels.len() != before {
       drop(panels);
-      accessories::invalidate_discord_windows();
+      redraw();
    }
 }
 
@@ -515,11 +609,12 @@ pub fn join(stack: *mut RawDiv) {
       // The Quest bar goes first, above the panels: its room comes before
       // theirs once a pass has drawn one.
       let mut top = 0.0;
+      let quest_room = crate::panel_tune::get().quest_room;
       if QUEST_SEEN.get()
-         && let Some(spacer) = spacer(QUEST_PX)
+         && let Some(spacer) = spacer(quest_room)
       {
          room.push(spacer);
-         top = QUEST_PX;
+         top = quest_room;
       }
       let mut cards = Vec::new();
       for panel in panels.iter() {
@@ -568,12 +663,17 @@ fn account_buttons() -> Option<RawDiv> {
       s.length(s.at.size[0], W_FULL);
       s.set(s.at.flex_wrap, FLEX_WRAP);
    });
+   let background = crate::composer::buttons::panel_background();
    let mut frame = h_row(0.0, false)?;
    style_div(&mut frame, |s| {
       s.length(s.at.size[0], W_FULL);
       s.float(s.at.flex_shrink, 0.0);
       s.set(s.at.align_items, ALIGN_CENTER);
       s.lengths(&s.at.padding, zoomed(PAD_PX));
+      if let Some(background) = background {
+         s.lengths(&s.at.corner_radii, zoomed(PAD_PX));
+         s.solid_background(crate::gpui::argb_to_hsla(background));
+      }
    });
    Some(push_div(frame, row))
 }
@@ -770,4 +870,24 @@ fn press(id: u64) {
       tx
    });
    let _ = worker.send(id);
+}
+
+#[cfg(test)]
+mod tests {
+   use super::fits;
+
+   #[test]
+   fn the_stack_leaves_the_rail_only_with_room_for_the_account_row() {
+      // A 72 px rail with its border, and 8 px beside the stack.
+      assert!(fits(380.0, 73.0, 8.0));
+      assert!(fits(329.0, 73.0, 8.0));
+      assert!(!fits(328.0, 73.0, 8.0));
+      // The narrowest the resize handle allows.
+      assert!(!fits(264.0, 73.0, 8.0));
+   }
+
+   #[test]
+   fn an_unmeasured_gutter_never_fits() {
+      assert!(!fits(432.0, 73.0, f32::NAN));
+   }
 }

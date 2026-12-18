@@ -457,6 +457,9 @@ pub fn run(request: &str) -> Result<String, Error> {
    if let Some(asked) = crate::video_source::parse(request) {
       return asked.and_then(|asked| crate::video_source::set(&asked));
    }
+   if let Some(asked) = crate::announced_stream::parse(request) {
+      return asked.and_then(crate::announced_stream::set);
+   }
    let arc = wait_for_client().ok_or_else(unavailable)?;
    let reply = run_on(arc, request, false)?;
    if let Some(channel) = reply_invalidation(request, &reply) {
@@ -508,6 +511,9 @@ pub fn run_as(user: &str, request: &str) -> Result<String, Error> {
    // point it applies to the next start on any login, like a UI pick.
    if let Some(asked) = crate::video_source::parse(request) {
       return asked.and_then(|asked| crate::video_source::set(&asked));
+   }
+   if let Some(asked) = crate::announced_stream::parse(request) {
+      return asked.and_then(crate::announced_stream::set);
    }
    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
    let arc = signed_in_login(&kept, user).ok_or(Error::NoAccount)?;

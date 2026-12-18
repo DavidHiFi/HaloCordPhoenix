@@ -337,7 +337,7 @@ pub fn offer_on_start() -> bool {
       return true;
    };
    match state {
-      State::Available(distro) if crate::config::load().auto_update => {
+      State::Available(distro) if auto_fetch(&distro.version) => {
          crate::discord_prompt::fetch(distro);
          true
       },
@@ -348,6 +348,15 @@ pub fn offer_on_start() -> bool {
       State::Ready(_) => true,
       _ => false,
    }
+}
+
+/// Whether a start downloads Discord `version` by itself: with loader
+/// updates on, or when this loader was built against it and Discord updates
+/// are on, so the build only ever moves to one the hooks were checked on.
+#[must_use]
+pub fn auto_fetch(version: &str) -> bool {
+   let config = crate::config::load();
+   config.auto_update || (config.auto_update_discord && crate::discord_pins::built_for(version))
 }
 
 /// Checks on this thread, `None` when a check or download is running.

@@ -33,7 +33,12 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
-use phoenix_sigs::locate::titlebar;
+use phoenix_sigs::locate::{
+   CodePatch,
+   apply_all as patch_all,
+   clear,
+   titlebar,
+};
 
 use super::{
    Corners,
@@ -71,6 +76,7 @@ const CLASS: &str = "Zed::Window";
 const MAX_WINDOWS: usize = 16;
 
 const WM_ACTIVATE: u32 = 0x0006;
+const WM_QUIT: u32 = 0x0012;
 const WM_SIZE: u32 = 0x0005;
 const WM_SHOWWINDOW: u32 = 0x0018;
 const WM_SETTINGCHANGE: u32 = 0x001A;
@@ -84,6 +90,10 @@ const WM_NCPAINT: u32 = 0x0085;
 const WM_NCACTIVATE: u32 = 0x0086;
 const WM_NCMOUSEMOVE: u32 = 0x00A0;
 const WM_NCXBUTTONDBLCLK: u32 = 0x00AD;
+const WM_LBUTTONDOWN: u32 = 0x0201;
+const WM_LBUTTONUP: u32 = 0x0202;
+const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 const WM_POWERBROADCAST: u32 = 0x0218;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
 const WM_NCMOUSEHOVER: u32 = 0x02A0;
@@ -112,6 +122,13 @@ const HTHELP: isize = 21;
 
 const SIZE_MAXIMIZED: usize = 2;
 
+/// Takes a message off the queue, looking at posted ones only, so the turns of
+/// a real wheel, which arrive as input, stay where they are.
+const PM_REMOVE_POSTED: u32 = 0x0001 | (0x0098 << 16);
+/// The most one merged wheel message turns: three notches, which is a frame's
+/// worth of the fastest auto-scroll at 60 frames a second.
+const WHEEL_LIMIT: i32 = 360;
+
 /// GPUI's `Display::None`.
 const DISPLAY_NONE: u8 = 3;
 
@@ -122,6 +139,10 @@ const GCLP_HICONSM: i32 = -34;
 const GWLP_WNDPROC: i32 = -4;
 const SM_CXICON: i32 = 11;
 const SM_CXSMICON: i32 = 49;
+const GWL_STYLE: i32 = -16;
+const SM_CYCAPTION: i32 = 4;
+const SM_CYSIZEFRAME: i32 = 33;
+const SM_CXPADDEDBORDER: i32 = 92;
 const SM_CXMINTRACK: i32 = 34;
 const SM_CYMINTRACK: i32 = 35;
 const IMAGE_ICON: u32 = 1;
@@ -214,6 +235,15 @@ struct Margins {
 }
 
 #[repr(C)]
+#[derive(Debug, Default)]
+struct Rect {
+   left:   i32,
+   top:    i32,
+   right:  i32,
+   bottom: i32,
+}
+
+#[repr(C)]
 struct Point {
    x: i32,
    y: i32,
@@ -262,6 +292,8 @@ unsafe extern "system" {
    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
    fn GetAncestor(hwnd: isize, flags: u32) -> isize;
    fn GetForegroundWindow() -> isize;
+   fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+   fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
    fn IsWindow(hwnd: isize) -> i32;
    fn EnumWindows(cb: unsafe extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
    fn SetWindowPos(
@@ -286,6 +318,7 @@ unsafe extern "system" {
    fn PeekMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
    fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
    fn DispatchMessageW(msg: *const Msg) -> isize;
+   fn PostQuitMessage(code: i32);
    fn SetWinEventHook(
       min: u32,
       max: u32,
@@ -296,6 +329,7 @@ unsafe extern "system" {
       flags: u32,
    ) -> isize;
    fn GetDpiForWindow(hwnd: isize) -> u32;
+   fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
    fn GetDpiForSystem() -> u32;
    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
    fn GetSystemMetrics(index: i32) -> i32;
@@ -346,11 +380,15 @@ static NATIVE: AtomicBool = AtomicBool::new(false);
 static NO_MIN: AtomicBool = AtomicBool::new(false);
 /// Discord's title row hides under Windows' caption.
 static HIDE_ROW: AtomicBool = AtomicBool::new(false);
+/// Plugin buttons draw in the strip that row leaves.
+static TITLE_BUTTONS: AtomicBool = AtomicBool::new(false);
 /// A window has Windows' frame now, so the strip hides.
 static FRAMED: AtomicBool = AtomicBool::new(false);
 /// The glass backdrop is confirmed on the windows, not only wanted. While
 /// false the surfaces stay opaque, so GPUI's clear never shows through them.
 static GLASS_LIVE: AtomicBool = AtomicBool::new(false);
+/// The compare that picks opaque white for a window's clear.
+static CLEAR: OnceLock<CodePatch> = OnceLock::new();
 /// Set once when the accent policy first fails to land in a run.
 static ACCENT_WARNED: AtomicBool = AtomicBool::new(false);
 /// Set once when a wanted backdrop first fails to land in a run.
@@ -415,7 +453,43 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    install_strip(image, ix);
    install_row(image, ix);
    install_controls(image, ix);
+   install_clear(ix);
    install_tray();
+}
+
+/// Finds where GPUI picks the colour it clears a window to.
+fn install_clear(ix: &crate::located::LazyIndex<'_>) {
+   match crate::located::get("clear::see_through", || clear::see_through(ix)) {
+      Ok(patch) => {
+         let _ = CLEAR.set(patch);
+      },
+      Err(err) => log::warn!("window: {err}, the glass stays off"),
+   }
+}
+
+/// Makes GPUI clear its windows to nothing rather than to opaque white, so
+/// translucent surfaces show the blur behind the window. It stays in once
+/// written: solid surfaces cover it, and taking it out as the glass goes off
+/// would flash white until Discord redraws. False when this build's choice was
+/// not found or not writable.
+fn clear_through() -> bool {
+   static DONE: AtomicBool = AtomicBool::new(false);
+   if DONE.load(Ordering::Acquire) {
+      return true;
+   }
+   let (Some(patch), Some(state)) = (CLEAR.get(), phoenix_runtime::state()) else {
+      return false;
+   };
+   // SAFETY: the locator patches one byte, the immediate of a compare, so a
+   // thread running it reads the old or the new one whole.
+   let written = unsafe { patch_all(&state.image, std::slice::from_ref(patch), true) }
+      .inspect_err(|err| log::error!("window: see-through clear: {err}"))
+      .is_ok();
+   if written {
+      DONE.store(true, Ordering::Release);
+      log::info!("window: clears see-through @ {:#x}", patch.site);
+   }
+   written
 }
 
 fn install_strip(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -505,9 +579,31 @@ unsafe extern "C" fn row(
       let _ = panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: the render wrote a whole `Div` to `out`.
          crate::gpui::style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
+         if !title_buttons() {
+            crate::title_bar::cleared();
+         } else if let Some(bar) = crate::title_bar::bar() {
+            // The hidden div goes along in the buttons' row, which the shell
+            // places in its stead.
+            // SAFETY: as above; the div moves into the row and `out` gets the
+            // row back.
+            unsafe { ptr::write(out, crate::gpui::push_div(bar, ptr::read(out))) };
+         }
       }));
    }
    ret
+}
+
+/// Whether Discord's title row is hooked.
+pub fn row_ready() -> bool {
+   ROW.get().is_some()
+}
+
+/// Whether plugin buttons draw in the strip Discord's hidden title row leaves.
+pub fn title_buttons() -> bool {
+   row_ready()
+      && hide_under_caption()
+      && HIDE_ROW.load(Ordering::Acquire)
+      && TITLE_BUTTONS.load(Ordering::Acquire)
 }
 
 unsafe extern "C" fn controls(
@@ -561,6 +657,7 @@ fn store(config: &WindowConfig) {
       Ordering::Release,
    );
    HIDE_ROW.store(config.hide_title_row, Ordering::Release);
+   TITLE_BUTTONS.store(config.title_buttons, Ordering::Release);
    NO_MIN.store(config.no_min_size, Ordering::Release);
    SHADE.store(config.shade_alpha(), Ordering::Release);
    TRAY_ON.store(config.tray_icon, Ordering::Release);
@@ -808,6 +905,105 @@ fn release(hwnd: isize) {
    FRAMED.store(!windows().is_empty() && NATIVE.load(Ordering::Acquire), Ordering::Release);
 }
 
+/// Tells [`crate::channel_hold`] where a click or wheel turn landed. Wheel
+/// messages carry screen coordinates, clicks the window's own.
+fn note_touch(hwnd: isize, lparam: isize, screen: bool) {
+   let mut point = Point {
+      x: i32::from(lparam as u16 as i16),
+      y: i32::from((lparam >> 16) as u16 as i16),
+   };
+   // SAFETY: `point` is this thread's own and `hwnd` its own window.
+   if screen && unsafe { ScreenToClient(hwnd, &raw mut point) } == 0 {
+      return;
+   }
+   // SAFETY: as above.
+   let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
+   crate::channel_hold::touched(point.x as f32 / scale, point.y as f32 / scale);
+}
+
+/// Whether `y` is below a caption of `caption` pixels under a frame of `frame`
+/// pixels, in a window whose top edge is at `top`.
+const fn past_caption(y: i32, top: i32, frame: i32, caption: i32) -> bool {
+   y >= top + frame + caption
+}
+
+/// Whether the screen point in `lparam` is below Windows' caption, measured
+/// from the window's edge rather than from the client area Windows worked out.
+fn below_caption(hwnd: isize, lparam: isize) -> bool {
+   let mut rect = Rect::default();
+   // SAFETY: fills the struct passed; the metrics are plain calls.
+   unsafe {
+      if GetWindowRect(hwnd, &raw mut rect) == 0 {
+         return false;
+      }
+      let dpi = GetDpiForWindow(hwnd).max(96);
+      past_caption(
+         i32::from((lparam >> 16) as u16 as i16),
+         rect.top,
+         GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi),
+         GetSystemMetricsForDpi(SM_CYCAPTION, dpi),
+      )
+   }
+}
+
+/// Records once what the window looked like when Windows took its content for
+/// the caption, and has Windows lay the frame out again.
+fn caption_spread(hwnd: isize, lparam: isize) {
+   static SEEN: AtomicBool = AtomicBool::new(false);
+   if SEEN.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   let (mut rect, mut client) = (Rect::default(), Rect::default());
+   // SAFETY: each call fills the struct passed or reads the live window.
+   let (style, front) = unsafe {
+      GetWindowRect(hwnd, &raw mut rect);
+      GetClientRect(hwnd, &raw mut client);
+      (GetWindowLongPtrW(hwnd, GWL_STYLE), GetForegroundWindow() == hwnd)
+   };
+   log::warn!(
+      "window: Windows took the content for the title bar at {:#x}, kept it clickable; window \
+       {rect:?}, content {client:?}, style {style:#x}, in front {front}",
+      lparam as u32
+   );
+   frame(hwnd);
+}
+
+/// How far a wheel message turns, from its `wparam`'s high word.
+fn wheel_delta(wparam: usize) -> i32 {
+   i32::from((wparam >> 16) as u16 as i16)
+}
+
+/// Folds the posted wheel messages waiting behind this one into it. Windows
+/// hands out posted messages before clicks and painting, so while Discord is
+/// busy an auto-scroll tool's turns pile up, hold the window still, then play
+/// out long after the scroll ended. What a stall piled up past the limit goes.
+fn merge_wheel(hwnd: isize, msg: u32, wparam: usize) -> usize {
+   let mut total = wheel_delta(wparam);
+   let mut merged = false;
+   // Bounded, so a tool that posts without end cannot hold the thread here.
+   for _ in 0..1024 {
+      // SAFETY: an all-zero `Msg` is a valid one.
+      let mut next: Msg = unsafe { std::mem::zeroed() };
+      // SAFETY: `next` is this thread's own buffer and `hwnd` its own window.
+      if unsafe { PeekMessageW(&raw mut next, hwnd, msg, msg, PM_REMOVE_POSTED) } == 0 {
+         break;
+      }
+      if next.message == WM_QUIT {
+         // The quit message ignores the range asked for, so it goes back.
+         // SAFETY: posts to this thread's own queue.
+         unsafe { PostQuitMessage(next.wparam as i32) };
+         break;
+      }
+      total += wheel_delta(next.wparam);
+      merged = true;
+   }
+   if !merged {
+      return wparam;
+   }
+   let delta = total.clamp(-WHEEL_LIMIT, WHEEL_LIMIT) as i16 as u16;
+   (wparam & 0xFFFF) | (usize::from(delta) << 16)
+}
+
 unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
    let Some(old) = previous_proc(hwnd) else {
       // SAFETY: the default procedure takes any window message.
@@ -819,6 +1015,16 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
    let default = || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
    let native = NATIVE.load(Ordering::Acquire);
    match msg {
+      WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+         note_touch(hwnd, lparam, true);
+         let wparam = merge_wheel(hwnd, msg, wparam);
+         // SAFETY: as `forward`, with the turns folded together.
+         unsafe { CallWindowProcW(old, hwnd, msg, wparam, lparam) }
+      },
+      WM_LBUTTONDOWN | WM_LBUTTONUP => {
+         note_touch(hwnd, lparam, false);
+         forward()
+      },
       WM_NCDESTROY => {
          // SAFETY: puts GPUI's procedure back before the window goes.
          unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old) };
@@ -842,17 +1048,24 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
       },
       WM_NCHITTEST if native => {
          let hit = default();
+         if hit == HTCAPTION && below_caption(hwnd, lparam) {
+            // Clicks on the content would drag the window instead.
+            caption_spread(hwnd, lparam);
+            return HTCLIENT;
+         }
          if hit != HTCLIENT {
             return hit;
          }
          // GPUI's own edges and buttons sat where Windows' frame is now, and
-         // Discord's drag strip lies over the top of the content once its
-         // title row hides, where a drag would steal clicks.
+         // Discord's drag strip stays over the strip its title row leaves,
+         // where a drag would steal clicks from the plugin buttons in it.
          match forward() {
             HTLEFT..=HTBOTTOMRIGHT | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP => {
                HTCLIENT
             },
-            HTCAPTION if HIDE_ROW.load(Ordering::Acquire) => HTCLIENT,
+            HTCAPTION if HIDE_ROW.load(Ordering::Acquire) => {
+               if title_buttons() && over_empty_strip(hwnd, lparam) { HTCAPTION } else { HTCLIENT }
+            },
             hit => hit,
          }
       },
@@ -890,6 +1103,30 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
       },
       _ => forward(),
    }
+}
+
+/// Whether `lparam`, a hit test's screen point, is over the part of the title
+/// strip in `hwnd` that holds no plugin button.
+fn over_empty_strip(hwnd: isize, lparam: isize) -> bool {
+   // The point is two signed 16-bit halves, negative left of and above the
+   // primary monitor.
+   let [x_low, x_high, y_low, y_high, ..] = lparam.to_le_bytes();
+   let mut point = Point {
+      x: i32::from(i16::from_le_bytes([x_low, x_high])),
+      y: i32::from(i16::from_le_bytes([y_low, y_high])),
+   };
+   let mut client = Rect::default();
+   // SAFETY: `hwnd` is the live window this message came for, and both
+   // pointers are to locals these calls fill.
+   let (known, dpi) = unsafe {
+      (
+         ScreenToClient(hwnd, &raw mut point) != 0 && GetClientRect(hwnd, &raw mut client) != 0,
+         GetDpiForWindow(hwnd).max(96),
+      )
+   };
+   #[expect(clippy::cast_precision_loss, reason = "a DPI is far below 2^23")]
+   let scale = dpi as f32 / 96.0;
+   known && crate::title_bar::drags(point.x, point.y, client.right, scale)
 }
 
 /// Gives `hwnd` Windows' frame or GPUI's, per the setting.
@@ -962,7 +1199,8 @@ fn focused() -> bool {
 fn refresh_glass() {
    enumerate();
    let config = super::load();
-   let wanted = glass_wanted(&config);
+   // Before any surface turns translucent, so none is drawn over white.
+   let wanted = config.glass != Glass::Off && clear_through() && glass_wanted(&config);
    let hwnds = windows();
    // No window yet confirms nothing, so a later window is confirmed by
    // `shown` instead of inheriting a live flag earned by an empty list.
@@ -1465,10 +1703,12 @@ fn set_tray_icon() {
 pub fn status() -> String {
    let windows = windows();
    format!(
-      "strip {}, title row {}, buttons {}, tray {}, windows {}, framed {}, glass {}, icon {:#x}",
+      "strip {}, title row {}, buttons {}, clear {}, tray {}, windows {}, framed {}, glass {}, icon \
+       {:#x}",
       if strip_ready() { "hooked" } else { "not found" },
       if ROW.get().is_some() { "hooked" } else { "not found" },
       if CONTROLS.get().is_some() { "hooked" } else { "not found" },
+      if CLEAR.get().is_some() { "found" } else { "not found" },
       if NOTIFY.get().is_some() { "hooked" } else { "not found" },
       windows.len(),
       FRAMED.load(Ordering::Acquire),
@@ -1479,7 +1719,117 @@ pub fn status() -> String {
 
 #[cfg(test)]
 mod tests {
-   use super::png_to_ico;
+   use super::{
+      Msg,
+      PeekMessageW,
+      WM_MOUSEWHEEL,
+      WM_QUIT,
+      merge_wheel,
+      past_caption,
+      png_to_ico,
+      wheel_delta,
+      wide,
+   };
+
+   #[link(name = "user32")]
+   unsafe extern "system" {
+      fn CreateWindowExW(
+         ex_style: u32,
+         class: *const u16,
+         name: *const u16,
+         style: u32,
+         x: i32,
+         y: i32,
+         cx: i32,
+         cy: i32,
+         parent: isize,
+         menu: isize,
+         instance: isize,
+         param: isize,
+      ) -> isize;
+      fn DestroyWindow(hwnd: isize) -> i32;
+      fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+   }
+
+   const HWND_MESSAGE: isize = -3;
+
+   #[test]
+   fn only_the_top_band_is_the_caption() {
+      // A window on a monitor above the main one, at 100%: 8 + 23 pixels.
+      assert!(!past_caption(-1060, -1060, 8, 23));
+      assert!(!past_caption(-1030, -1060, 8, 23));
+      assert!(past_caption(-1029, -1060, 8, 23));
+      assert!(past_caption(-60, -1060, 8, 23));
+   }
+
+   fn turn(delta: i16) -> usize {
+      usize::from(delta as u16) << 16
+   }
+
+   fn with_window(test: impl FnOnce(isize)) {
+      let class = wide("STATIC");
+      // SAFETY: a message-only window of a system class, gone again below.
+      let hwnd = unsafe {
+         CreateWindowExW(0, class.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, 0, 0, 0)
+      };
+      assert_ne!(hwnd, 0);
+      test(hwnd);
+      // SAFETY: the window made above, on the thread that made it.
+      unsafe { DestroyWindow(hwnd) };
+   }
+
+   fn post_turns(hwnd: isize, delta: i16, count: usize) {
+      for _ in 0..count {
+         // SAFETY: posts to this test's own window.
+         assert_ne!(unsafe { PostMessageW(hwnd, WM_MOUSEWHEEL, turn(delta), 0) }, 0);
+      }
+   }
+
+   fn next_message(hwnd: isize) -> Option<u32> {
+      // SAFETY: an all-zero `Msg` is valid, and the peek fills this one.
+      unsafe {
+         let mut msg: Msg = std::mem::zeroed();
+         (PeekMessageW(&raw mut msg, hwnd, 0, 0, 1) != 0).then_some(msg.message)
+      }
+   }
+
+   #[test]
+   fn a_lone_turn_passes_unchanged() {
+      with_window(|hwnd| {
+         let wparam = turn(1200) | 0x0008;
+         assert_eq!(merge_wheel(hwnd, WM_MOUSEWHEEL, wparam), wparam);
+      });
+   }
+
+   #[test]
+   fn waiting_turns_add_up_and_keep_the_keys() {
+      with_window(|hwnd| {
+         post_turns(hwnd, -40, 3);
+         let merged = merge_wheel(hwnd, WM_MOUSEWHEEL, turn(-40) | 0x0008);
+         assert_eq!(wheel_delta(merged), -160);
+         assert_eq!(merged & 0xFFFF, 0x0008);
+      });
+   }
+
+   #[test]
+   fn a_backlog_is_cut_to_the_limit() {
+      with_window(|hwnd| {
+         post_turns(hwnd, 120, 300);
+         assert_eq!(wheel_delta(merge_wheel(hwnd, WM_MOUSEWHEEL, turn(120))), 360);
+         assert_eq!(next_message(hwnd), None);
+      });
+   }
+
+   #[test]
+   fn merging_keeps_a_waiting_quit() {
+      with_window(|hwnd| {
+         // SAFETY: posts to this test thread's own queue.
+         unsafe { super::PostQuitMessage(0) };
+         let merged = merge_wheel(hwnd, WM_MOUSEWHEEL, turn(120));
+         assert_eq!(wheel_delta(merged), 120);
+         assert_eq!(next_message(0), Some(WM_QUIT));
+      });
+   }
 
    #[test]
    fn wraps_a_png_as_an_ico() {

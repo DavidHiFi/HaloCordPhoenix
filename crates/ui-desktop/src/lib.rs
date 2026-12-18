@@ -14,6 +14,10 @@
 #[cfg(windows)] mod windows;
 #[cfg(windows)] pub use windows::clipboard_text;
 #[cfg(windows)] pub use windows::rewrite_toasts;
+#[cfg(windows)] pub use windows::{
+   GPU_PREFERENCE_MOST,
+   set_gpu_preference,
+};
 
 use std::{
    path::PathBuf,
@@ -429,7 +433,7 @@ pub fn pick_path(pick: &Pick) -> Option<PathBuf> {
 }
 
 /// Opens the native OS file picker for one or more files matching `pick`.
-/// Linux only for now.
+/// Windows and Linux.
 #[must_use]
 pub fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
    Os::pick_paths(pick)

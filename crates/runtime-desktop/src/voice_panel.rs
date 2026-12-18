@@ -306,14 +306,23 @@ unsafe extern "C" fn element_id_detour(
       .get()
       .expect("the detour only runs once ELEMENT_ID is set");
    let inside = INSIDE.with_borrow(Option::is_some);
-   let account = crate::composer::buttons::chevrons_hidden() && crate::user_panel::inside();
+   let account = crate::panel_fit::account_row();
    // SAFETY: the caller's `ElementId`, read before `Div::id` takes it.
-   let name = ((inside || account) && !id.is_null()).then(|| unsafe { element_name(id) }).flatten();
+   let bytes = (!id.is_null()).then(|| unsafe { element_bytes(id) }).flatten();
+   let fit = bytes.and_then(|bytes| crate::panel_fit::fit_for(bytes, account));
+   let name = bytes
+      .filter(|_| inside || account)
+      .and_then(|bytes| std::str::from_utf8(bytes).ok())
+      .map(str::to_owned);
    // SAFETY: forwards `Div::id`'s own arguments.
    let out = unsafe { orig(out, div, id) };
-   if let Some(name) = name
-      && !out.is_null()
-   {
+   if out.is_null() {
+      return out;
+   }
+   if let Some(fit) = fit {
+      crate::panel_fit::apply(fit, out);
+   }
+   if let Some(name) = name {
       if account && name.ends_with(CHEVRON) {
          // SAFETY: `out` holds the div `Div::id` just returned.
          hide(unsafe { &mut *out });
@@ -345,14 +354,14 @@ fn hide(div: &mut RawDiv) {
    TOLD.call_once(|| log::info!("user panel: device menu arrows hidden"));
 }
 
-/// The name of an `ElementId::Name`.
+/// The name of an `ElementId::Name`, uncopied.
 ///
 /// # Safety
 ///
-/// `id` points to a live `ElementId`.
-unsafe fn element_name(id: *const u8) -> Option<String> {
+/// `id` points to a live `ElementId` that outlives `'a`.
+unsafe fn element_bytes<'a>(id: *const u8) -> Option<&'a [u8]> {
    // SAFETY: the caller's `ElementId`, whose name sits after its tag.
-   unsafe { (id.read() == ELEMENT_NAME).then(|| gpui::shared_str(id.add(8).cast())).flatten() }
+   unsafe { (id.read() == ELEMENT_NAME).then(|| gpui::shared_bytes(id.add(8).cast())).flatten() }
 }
 
 /// Keeps the styles of the div `Div::id` just named `id` when it is a voice

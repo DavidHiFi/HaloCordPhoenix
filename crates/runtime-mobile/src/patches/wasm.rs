@@ -155,7 +155,10 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       | Decoration::ChannelEnd
       | Decoration::ServerTooltip
       | Decoration::MessageText
-      | Decoration::SettingsPage => None,
+      | Decoration::SettingsPage
+      | Decoration::VoiceUser
+      | Decoration::CallTile
+      | Decoration::StreamTile => None,
    }
 }
 
@@ -280,7 +283,7 @@ pub fn mount_button(
       MountSlot::ComposerActions => Target::Composer,
       MountSlot::HeaderActions => Target::Header,
       MountSlot::GifPicker => Target::GifPicker,
-      MountSlot::ServerList | MountSlot::AccountActions => {
+      MountSlot::ServerList | MountSlot::AccountActions | MountSlot::TitleBar => {
          return Err(UiRefusal::NotOnThisPlatform);
       },
    };

@@ -61,6 +61,10 @@ const IDLE_TICK: Duration = Duration::from_secs(1);
 /// How long a `voice_media_stats` read is reused. The voice engine refreshes
 /// it about once a second, and one read is about 100 KB of JSON.
 const STATS_FRESH: Duration = Duration::from_millis(1000);
+/// How long the sampler reuses a `voice_state` read. The meters tick up to
+/// 30 times a second, but who is in which call and muted changes far less
+/// often, and a quarter second is too short to see.
+const STATE_FRESH: Duration = Duration::from_millis(250);
 /// The level that counts as silence.
 const SILENT_DB: f32 = -100.0;
 /// Stream audio has no speaking flag, so a level above this counts as one.
@@ -353,15 +357,17 @@ fn parse_input(value: &Json) -> Option<(f32, bool)> {
    Some((db, flag(value, "speaking")))
 }
 
-/// One level for a plugin.
+/// One level for a plugin, or for the meters the host draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Level {
-   user:     u64,
-   db:       f32,
-   speaking: bool,
-   stream:   bool,
-   mine:     bool,
-   age_ms:   u32,
+pub struct Level {
+   pub user:     u64,
+   pub db:       f32,
+   pub speaking: bool,
+   /// Whether it is the person's screen share and not their voice.
+   pub stream:   bool,
+   pub mine:     bool,
+   /// How long ago the voice engine took it.
+   pub age_ms:   u32,
 }
 
 impl From<Level> for voice::Level {
@@ -462,7 +468,14 @@ struct Sampler {
    monitor_ours:  bool,
    monitor_tried: bool,
    connected:     bool,
+   /// Whether the account's own microphone reaches nobody.
+   muted:         bool,
+   /// Whether the account deafened itself.
+   deafened:      bool,
    me:            Option<u64>,
+   /// The last `voice_state` and when it was read, `None` inside while out
+   /// of a call.
+   state:         Option<(Instant, Option<State>)>,
    stats:         Option<(Instant, Vec<Heard>)>,
 }
 
@@ -476,14 +489,25 @@ impl Sampler {
       now_ms: u64,
       streams: bool,
    ) -> Option<Vec<Level>> {
-      let state = engine
-         .call("voice_state", json!({}))
-         .map(|state| parse_state(&state));
-      let Some(channel) = state
-         .ok()
-         .filter(|state| state.connected)
-         .and_then(|s| s.channel)
-      else {
+      let kept = self
+         .state
+         .filter(|(at, _)| now.saturating_duration_since(*at) < STATE_FRESH);
+      let state = if let Some((_, state)) = kept {
+         state
+      } else {
+         let state = engine
+            .call("voice_state", json!({}))
+            .map(|state| parse_state(&state))
+            .ok()
+            .filter(|state| state.connected);
+         self.state = Some((now, state));
+         state
+      };
+      self.muted = state
+         .as_ref()
+         .is_some_and(|state| state.muted || state.self_mute || state.self_deaf);
+      self.deafened = state.as_ref().is_some_and(|state| state.self_deaf);
+      let Some(channel) = state.and_then(|state| state.channel) else {
          self.stats = None;
          return std::mem::take(&mut self.connected).then(Vec::new);
       };
@@ -569,13 +593,72 @@ impl Drop for LevelWatch {
 }
 
 /// The interval for `fps` callbacks a second.
-fn every(fps: u32) -> Duration {
+#[must_use]
+pub fn every(fps: u32) -> Duration {
    Duration::from_millis(1000 / u64::from(fps.clamp(1, FPS_MOST)))
 }
 
 fn add_watch(watch: Watch) -> u64 {
    let id = watch.id;
    lock(&WATCHES).push(watch);
+   wake_sampler();
+   id
+}
+
+/// What the host's own meters do with each reading: everyone's levels, empty
+/// while the account is in no call, and how it hears and is heard. Gives how
+/// long until the next, or `None` to stop.
+pub type HostSink = fn(&[Level], Own) -> Option<Duration>;
+
+/// The account's own switches in the call it is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Own {
+   /// Whether its microphone reaches nobody.
+   pub muted:    bool,
+   /// Whether it deafened itself.
+   pub deafened: bool,
+}
+
+/// The host's own watch, which takes voices and streams alike.
+struct HostWatch {
+   id:    u64,
+   sink:  HostSink,
+   every: Duration,
+   due:   Instant,
+}
+
+static HOST: Mutex<Option<HostWatch>> = Mutex::new(None);
+
+/// Hands `sink` everyone's levels from the sampler thread until it returns
+/// `None`. One watch at a time: a new one takes the old one's place.
+pub fn watch_host(sink: HostSink) {
+   *lock(&HOST) = Some(HostWatch {
+      id: NEXT_WATCH.fetch_add(1, Ordering::Relaxed),
+      sink,
+      every: IDLE_TICK,
+      due: Instant::now(),
+   });
+   wake_sampler();
+}
+
+/// Reads `levels` into the host watch `id`, and times its next reading or
+/// drops it, unless another took its place meanwhile.
+fn deliver_host(id: u64, sink: HostSink, now: Instant, levels: &[Level], own: Own) {
+   let next = sink(levels, own);
+   let mut host = lock(&HOST);
+   if let Some(watch) = host.as_mut().filter(|watch| watch.id == id) {
+      match next {
+         Some(every) => {
+            watch.every = every;
+            watch.due = now + every;
+         },
+         None => *host = None,
+      }
+   }
+}
+
+/// Wakes the sampler thread for a new watch, or starts it.
+fn wake_sampler() {
    let mut sampler = lock(&SAMPLER);
    match sampler.as_ref() {
       Some(thread) => thread.unpark(),
@@ -589,7 +672,6 @@ fn add_watch(watch: Watch) -> u64 {
          }
       },
    }
-   id
 }
 
 /// What one tick hands a watch.
@@ -609,23 +691,31 @@ fn sample() {
    let mut sampler = Sampler::default();
    loop {
       let now = Instant::now();
-      let (due, streams, wait) = {
+      let (due, host_due, streams, wait) = {
          let mut watches = lock(&WATCHES);
          watches.retain(|watch| watch.session.strong_count() > 0);
-         if watches.is_empty() {
-            // Cleared under the watches lock, so `add_watch` either sees no
-            // thread and starts one, or pushed before this check.
+         let host = lock(&HOST);
+         if watches.is_empty() && host.is_none() {
+            // Cleared under both locks, so `add_watch` and `watch_host` either
+            // see no thread and start one, or added theirs before this check.
             *lock(&SAMPLER) = None;
+            drop(host);
             drop(watches);
             sampler.finish(&engine);
             return;
          }
-         let streams = watches.iter().any(|watch| watch.streams);
+         let streams = host.is_some() || watches.iter().any(|watch| watch.streams);
          let wait = watches
             .iter()
             .map(|watch| watch.every)
+            .chain(host.as_ref().map(|host| host.every))
             .min()
             .unwrap_or(IDLE_TICK);
+         let host_due = host
+            .as_ref()
+            .filter(|host| host.due <= now)
+            .map(|host| (host.id, host.sink));
+         drop(host);
          let due: Vec<Due> = watches
             .iter_mut()
             .filter(|watch| watch.due <= now)
@@ -640,13 +730,23 @@ fn sample() {
             })
             .collect();
          drop(watches);
-         (due, streams, wait)
+         (due, host_due, streams, wait)
       };
-      let levels = if due.is_empty() {
+      let levels = if due.is_empty() && host_due.is_none() {
          None
       } else {
          sampler.step(&engine, now, now_ms(), streams)
       };
+      if let Some((id, sink)) = host_due {
+         // `None` while in a call is a tick that read nothing, which the
+         // condition above rules out here.
+         let levels = levels.as_deref().unwrap_or_default();
+         let own = Own {
+            muted:    sampler.muted,
+            deafened: sampler.deafened,
+         };
+         deliver_host(id, sink, now, levels, own);
+      }
       let wait = match &levels {
          Some(levels) => {
             for target in due {
@@ -1085,6 +1185,7 @@ mod tests {
       LevelWatch,
       Participant,
       SILENT_DB,
+      STATE_FRESH,
       Sampler,
       SoloPlan,
       WATCHES,
@@ -1443,17 +1544,46 @@ mod tests {
       let engine = Fake::default();
       engine.in_call();
       let mut sampler = Sampler::default();
-      let now = Instant::now();
-      assert!(sampler.step(&engine, now, 0, false).is_some());
+      let start = Instant::now();
+      let at = |reads: u32| start + STATE_FRESH * reads;
+      assert!(sampler.step(&engine, at(0), 0, false).is_some());
       engine.reply("voice_state", json!({ "connected": false }));
-      assert_eq!(sampler.step(&engine, now, 0, false), Some(Vec::new()));
-      assert_eq!(sampler.step(&engine, now, 0, false), None);
+      assert_eq!(sampler.step(&engine, at(1), 0, false), Some(Vec::new()));
+      assert_eq!(sampler.step(&engine, at(2), 0, false), None);
       engine.replies.borrow_mut().remove("voice_state");
       assert_eq!(
-         sampler.step(&engine, now, 0, false),
+         sampler.step(&engine, at(3), 0, false),
          None,
          "no engine is no call"
       );
+   }
+
+   #[test]
+   fn sampler_reuses_the_voice_state_for_a_quarter_second() {
+      let engine = Fake::default();
+      engine.in_call();
+      let mut sampler = Sampler::default();
+      let start = Instant::now();
+      for ms in [0, 66, 133, 200, 249] {
+         assert!(
+            sampler
+               .step(&engine, start + Duration::from_millis(ms), 0, false)
+               .is_some()
+         );
+      }
+      assert_eq!(engine.called("voice_state").len(), 1);
+      assert_eq!(
+         engine.called("voice_participants").len(),
+         5,
+         "speaking flags stay fresh every tick"
+      );
+      engine.reply("voice_state", json!({ "connected": false }));
+      assert_eq!(
+         sampler.step(&engine, start + STATE_FRESH, 0, false),
+         Some(Vec::new()),
+         "leaving the call shows within a quarter second"
+      );
+      assert_eq!(engine.called("voice_state").len(), 2);
    }
 
    #[test]

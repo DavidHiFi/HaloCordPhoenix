@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+mod announced_stream;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
@@ -12,9 +13,13 @@ mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
+#[cfg(windows)]
+mod capture;
 mod channel_gate;
 mod channels;
 #[cfg(windows)]
+#[cfg(windows)]
+mod channel_hold;
 mod channel_sidebar_rows;
 mod client_commands;
 mod video_source;
@@ -60,6 +65,8 @@ mod icons;
 mod js;
 #[cfg(target_os = "macos")]
 mod krisp;
+#[cfg(all(windows, x86_desktop))]
+mod krisp_block;
 #[cfg(target_os = "linux")]
 mod linux_calls;
 #[cfg(all(windows, x86_desktop))]
@@ -67,9 +74,15 @@ mod advanced_permissions;
 #[cfg(all(windows, x86_desktop))]
 mod upload_button;
 #[cfg(all(windows, x86_desktop))]
+#[cfg(x86_desktop)]
+mod rail_height;
 mod role_click;
 #[cfg(all(windows, x86_desktop))]
+mod gif_favorites;
+#[cfg(all(windows, x86_desktop))]
 mod gif_quality;
+#[cfg(windows)]
+mod host_state;
 #[cfg(all(windows, x86_desktop))]
 mod image_size;
 #[cfg(all(windows, x86_desktop))]
@@ -94,6 +107,10 @@ mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
+mod panel_footer;
+#[cfg(x86_desktop)]
+mod panel_fit;
+mod panel_tune;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod place_watch;
@@ -123,6 +140,8 @@ mod streamer_mode;
 mod sticker;
 mod stream;
 mod super_reactions;
+#[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has the strip to draw in"))]
+mod title_bar;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
@@ -130,8 +149,14 @@ mod toolbar;
 mod typing_dots;
 mod user_link;
 mod user_panel;
+#[cfg(all(windows, x86_desktop))]
+mod voice_meters;
 #[cfg(x86_desktop)]
 mod voice_panel;
+#[cfg(all(windows, x86_desktop))]
+mod voice_rows;
+#[cfg(all(windows, x86_desktop))]
+mod voice_tiles;
 mod user_volume;
 #[cfg(windows)]
 #[path = "../../inject/src/channel.rs"]
@@ -294,6 +319,16 @@ fn page_modal(id: u64, page: &PageSpec) -> modal::PageModalSpec {
       title: page.title.clone(),
       sections,
    }
+}
+
+/// The channel header's icon for `button`. The toolbar draws only Mana icons,
+/// so anything else shows the plugin glyph.
+fn toolbar_glyph(button: &ButtonSpec) -> Option<u16> {
+   let name = match &button.icon {
+      Some(IconSpec::Mana(name)) => Some(name.as_str()),
+      Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
+   };
+   context_menu::map_icon(name).or_else(|| context_menu::map_icon(None))
 }
 
 /// The buttons in a dialog's `footer` tree, in order. A disabled one draws as
@@ -535,6 +570,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("members", || members::install(&image, &ix));
    // Locate the original label call before channels rewrites it.
    #[cfg(windows)]
+   feature("channel_hold", || channel_hold::install(&image, &ix));
+   #[cfg(windows)]
    feature("channel_sidebar_rows", || channel_sidebar_rows::install(&image, &ix));
    feature("channels", || channels::install(&image, &ix));
    if let Some(header) = header {
@@ -559,11 +596,15 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("voice_panel", || voice_panel::install(&image, &ix, home));
    composer::buttons::read_layout(home);
+   panel_tune::set_home(home);
+   panel_footer::note_start();
    if X86_CODE {
       views::install(&ix);
    }
    feature("spotify", || spotify::install(&ix));
    feature("sidebar", || sidebar::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("rail_height", || rail_height::install(&image, &ix));
    feature("forward", || forward::install(&ix));
    feature("user_link", || user_link::install(&ix));
    feature("reactions", || reactions::install(&ix));
@@ -596,6 +637,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(all(windows, x86_desktop))]
    feature("gif_quality", || gif_quality::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
+   feature("gif_favorites", || gif_favorites::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("krisp_block", || krisp_block::install(home));
+   #[cfg(all(windows, x86_desktop))]
    feature("advanced_permissions", || advanced_permissions::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("upload_button", || upload_button::install(&image, &ix));
@@ -621,6 +666,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("mana_theme", || mana_theme::install(&image, &ix));
    feature("gpui_theme", || gpui_theme::install(&image, &ix));
    feature("window_frames", || frames::install(&ix));
+   // After the two above, whose hooks the meters draw through.
+   #[cfg(all(windows, x86_desktop))]
+   feature("voice_rows", || voice_rows::install(&image, &ix));
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "macos")]
    feature("krisp", || krisp::install(&image));
@@ -934,6 +982,7 @@ impl Platform for Desktop {
          MountSlot::AccountActions => buttons::account_hooked(),
          MountSlot::HeaderActions => toolbar::ready(),
          MountSlot::ServerList => server_list::ready(),
+         MountSlot::TitleBar => title_bar::ready(),
          MountSlot::GifPicker => gif_picker::buttons_ready(),
       };
       if !drawn {
@@ -980,21 +1029,35 @@ impl Platform for Desktop {
             let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(place, buttons::Button {
                id,
+               owner,
                label,
                tint,
                background,
                icon,
+               active: button.active && !danger,
             });
          },
+         Some(MountSlot::TitleBar) => title_bar::set(
+            buttons::Button {
+               id,
+               owner: owner.clone(),
+               label,
+               tint,
+               background,
+               // Every cell is an icon wide, which the strip's drag test
+               // counts on.
+               icon: button
+                  .icon
+                  .as_ref()
+                  .and_then(icons::path)
+                  .or_else(|| icons::path(&IconSpec::Mana("PuzzlePiecePlus".to_owned()))),
+               active: button.active && !danger,
+            },
+            toolbar_glyph(button),
+            owner,
+         ),
          Some(MountSlot::HeaderActions) => {
-            let name = match &button.icon {
-               Some(IconSpec::Mana(name)) => Some(name.as_str()),
-               Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
-            };
-            // The toolbar draws only Mana icons, so anything else shows the
-            // plugin glyph.
-            let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
-            if let Some(icon) = icon {
+            if let Some(icon) = toolbar_glyph(button) {
                toolbar::set(id, icon, label, 0);
             }
          },
@@ -1007,10 +1070,12 @@ impl Platform for Desktop {
          Some(MountSlot::GifPicker) => gif_picker::set_button(
             buttons::Button {
                id,
+               owner,
                label,
                tint,
                background,
                icon: button.icon.as_ref().and_then(icons::path),
+               active: button.active && !danger,
             },
             button.menu.clone(),
          ),
@@ -1027,10 +1092,27 @@ impl Platform for Desktop {
       match slot {
          Some(MountSlot::ComposerActions | MountSlot::AccountActions) => buttons::remove(&[id]),
          Some(MountSlot::HeaderActions) => toolbar::remove(id),
+         Some(MountSlot::TitleBar) => title_bar::remove(id),
          Some(MountSlot::ServerList) => server_list::remove(&[id]),
          Some(MountSlot::GifPicker) => gif_picker::remove(id),
          None => folder_icons::remove(id),
       }
+   }
+
+   fn set_account_layout(
+      &self,
+      id: u64,
+      layout: &phoenix_runtime::AccountLayoutSpec,
+   ) -> Result<(), UiRefusal> {
+      if !buttons::account_hooked() {
+         return Err(UiRefusal::NotFoundInThisBuild);
+      }
+      buttons::set_layout(id, layout.clone());
+      Ok(())
+   }
+
+   fn clear_account_layout(&self, id: u64) {
+      buttons::clear_layout(id);
    }
 
    fn set_folder_icon(&self, id: u64, folder: u64, url: &str) -> Result<(), UiRefusal> {
@@ -1182,13 +1264,19 @@ impl Platform for Desktop {
          Tweak::AppLinks => Hold::AppLinks,
          Tweak::VolumeBoost => Hold::VolumeBoost,
          Tweak::AlwaysTrust if cfg!(all(windows, x86_desktop)) => Hold::AlwaysTrust,
+         Tweak::TrustDomains if cfg!(all(windows, x86_desktop)) => Hold::TrustDomains,
+         Tweak::TrustDownloads if cfg!(all(windows, x86_desktop)) => Hold::TrustDownloads,
          Tweak::OriginalImages if cfg!(all(windows, x86_desktop)) => Hold::OriginalImages,
+         Tweak::FullImages if cfg!(all(windows, x86_desktop)) => Hold::FullImages,
+         Tweak::GifFavoritesFirst if cfg!(all(windows, x86_desktop)) => Hold::GifFavoritesFirst,
+         Tweak::BlockKrisp if cfg!(all(windows, x86_desktop)) => Hold::BlockKrisp,
          Tweak::AdvancedPermissions if cfg!(all(windows, x86_desktop)) => {
             Hold::AdvancedPermissions
          },
          Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
          Tweak::ViewerWheelZoom if cfg!(all(windows, x86_desktop)) => Hold::ViewerWheelZoom,
          Tweak::NoMosaic if cfg!(all(windows, x86_desktop)) => Hold::NoMosaic,
+         Tweak::HideFromCapture if cfg!(windows) => Hold::HideFromCapture,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1203,6 +1291,14 @@ impl Platform for Desktop {
          Tweak::GifQuality(_) => return Err(UiRefusal::Failed),
          #[cfg(not(all(windows, x86_desktop)))]
          Tweak::GifQuality(_) => return Err(UiRefusal::NotOnThisPlatform),
+         #[cfg(windows)]
+         Tweak::GpuPreference(level) if level <= phoenix_ui_desktop::GPU_PREFERENCE_MOST => {
+            Hold::GpuPreference(level)
+         },
+         #[cfg(windows)]
+         Tweak::GpuPreference(_) => return Err(UiRefusal::Failed),
+         #[cfg(not(windows))]
+         Tweak::GpuPreference(_) => return Err(UiRefusal::NotOnThisPlatform),
          Tweak::ViewerZoomSpeed(_) if !cfg!(all(windows, x86_desktop)) => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
@@ -1218,11 +1314,17 @@ impl Platform for Desktop {
          | Tweak::CtrlEnterSend
          | Tweak::StreamerMode
          | Tweak::AlwaysTrust
+         | Tweak::TrustDomains
+         | Tweak::TrustDownloads
          | Tweak::OriginalImages
+         | Tweak::FullImages
+         | Tweak::GifFavoritesFirst
+         | Tweak::BlockKrisp
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
-         | Tweak::NoMosaic => {
+         | Tweak::NoMosaic
+         | Tweak::HideFromCapture => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
@@ -1535,6 +1637,18 @@ impl Platform for Desktop {
       Os::speech_voices()
    }
 
+   fn host_state(&self, name: &str) -> Option<String> {
+      #[cfg(windows)]
+      {
+         host_state::get(name)
+      }
+      #[cfg(not(windows))]
+      {
+         let _ = name;
+         None
+      }
+   }
+
    fn save_file(&self, name: &str, bytes: &[u8]) -> Result<bool, UiRefusal> {
       let Some(path) = Os::save_path(name)? else {
          return Ok(false);
@@ -1612,18 +1726,18 @@ impl Platform for Desktop {
             safe_mode::Reason::Unclean => "Discord crashed or froze twice in a row.",
          };
          phoenix_ui_desktop::notify(
-            "Sunbird safe mode",
+            "HaloCord safe mode",
             Some(&format!(
                "{why} Plugins are off for this start. Restart Discord to load them again."
             )),
          );
       } else {
          let ready_body = format!(
-            "Open User Settings -> Sunbird, or press {} for DevTools",
+            "Open User Settings -> HaloCord, or press {} for DevTools",
             phoenix_ui_desktop::DEVTOOLS_SHORTCUT
          );
          if phoenix_runtime::first_time("ready-notice", &ready_body) {
-            phoenix_ui_desktop::notify("Sunbird ready", Some(&ready_body));
+            phoenix_ui_desktop::notify("HaloCord ready", Some(&ready_body));
          }
       }
       std::thread::spawn(discord_version::check);
@@ -1751,29 +1865,29 @@ impl Platform for Desktop {
                   && !loader_is_installed(version)
                {
                   parts.push(format!(
-                     "Sunbird {version} did not apply: {}",
+                     "HaloCord {version} did not apply: {}",
                      why.describe()
                   ));
                } else {
                   let hint = if loader_is_installed(version) {
                      "restart to apply"
                   } else if recovery::installs_loader() {
-                     "apply in Sunbird Settings"
+                     "apply in HaloCord Settings"
                   } else {
                      "restart to update"
                   };
-                  parts.push(format!("Sunbird {version} ({hint})"));
+                  parts.push(format!("HaloCord {version} ({hint})"));
                }
             }
             if !update.plugins.is_empty() {
                parts.push(format!("plugins: {}", update.plugins.join(", ")));
             }
             let body = if parts.is_empty() {
-               "Open Settings -> Sunbird".to_owned()
+               "Open Settings -> HaloCord".to_owned()
             } else {
                parts.join(" · ")
             };
-            phoenix_ui_desktop::notify("Sunbird update available", Some(&body));
+            phoenix_ui_desktop::notify("HaloCord update available", Some(&body));
          },
          Notice::PluginsUpdated(names) if !names.is_empty() => {
             let body = format!("Reloaded: {}", names.join(", "));
@@ -2072,7 +2186,10 @@ fn redecorate(decoration: Decoration, id: Option<u64>) {
       | Decoration::AuthorName
       | Decoration::ChannelStart
       | Decoration::ChannelEnd
-      | Decoration::SettingsPage => {
+      | Decoration::SettingsPage
+      | Decoration::VoiceUser
+      | Decoration::CallTile
+      | Decoration::StreamTile => {
          if let Some(place) = members::Place::of(decoration) {
             place.decorations().redecorate(id);
          }

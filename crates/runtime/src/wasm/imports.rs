@@ -290,12 +290,34 @@ pub(crate) fn stored(path: &Path) -> Arc<Mutex<Stored>> {
 static WRITERS: Mutex<usize> = Mutex::new(0);
 static WRITTEN: Condvar = Condvar::new();
 
+/// Writers pausing between writes, which [`flush`] wakes.
+static PAUSED: Condvar = Condvar::new();
+/// How many callers wait in [`flush`].
+static FLUSHING: Mutex<usize> = Mutex::new(0);
+/// The least time between two writes of one storage file, so a plugin that
+/// stores on every event costs a few writes a second. The first change still
+/// goes out at once.
+const WRITE_GAP: Duration = Duration::from_millis(150);
+
 /// Waits up to `wait` for queued storage writes to reach the disk.
 pub(crate) fn flush(wait: Duration) {
+   *lock(&FLUSHING) += 1;
+   PAUSED.notify_all();
    let writers = lock(&WRITERS);
    drop(
       WRITTEN
          .wait_timeout_while(writers, wait, |writers| *writers > 0)
+         .unwrap_or_else(PoisonError::into_inner),
+   );
+   *lock(&FLUSHING) -= 1;
+}
+
+/// Waits out [`WRITE_GAP`], or until a [`flush`] wants everything written.
+fn pause() {
+   let flushing = lock(&FLUSHING);
+   drop(
+      PAUSED
+         .wait_timeout_while(flushing, WRITE_GAP, |flushing| *flushing == 0)
          .unwrap_or_else(PoisonError::into_inner),
    );
 }
@@ -336,6 +358,8 @@ impl Writer {
             log::error!("[{}] storage: {err}", plugin.name);
             lock(&plugin.stored).failed = true;
          }
+         plugin.usage.storage_writes.add(1);
+         pause();
       }
       self.0 = None;
    }
@@ -414,7 +438,17 @@ impl storage::Host for Guest {
 
    fn set(&mut self, key: String, json: String) -> Result<(), storage::StorageError> {
       let value = RawValue::from_string(json).map_err(|_| storage::StorageError::BadJson)?;
-      self.with_stored(|values| values.insert(key, value))?;
+      // Storing what is already stored changes nothing on disk.
+      let same = self.with_stored(|values| {
+         let same = values.get(&key).is_some_and(|old| old.get() == value.get());
+         if !same {
+            values.insert(key, value);
+         }
+         same
+      })?;
+      if same && !lock(&self.plugin.stored).failed {
+         return Ok(());
+      }
       self.write_behind()
    }
 
@@ -906,6 +940,14 @@ pub(crate) fn save_name(name: &str) -> Option<String> {
    let name = name.trim_end_matches(['.', ' ']).trim_start();
    (!name.is_empty()).then(|| name.to_owned())
 }
+
+/// Whether `name` can name a host state: 1 to 64 lowercase ASCII letters,
+/// digits or dashes.
+fn host_state_name(name: &str) -> bool {
+   (1..=64).contains(&name.len())
+      && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 
 /// Whether `shortcut` may be taken from every program: it needs Ctrl or Alt,
 /// or one of the function keys F13 to F24 that keyboards rarely type with.
@@ -1658,6 +1700,53 @@ fn multipart(
    Some(body)
 }
 
+/// Whether `method` on `path` uploads a server sticker, the one endpoint that
+/// takes its text as plain form fields beside a `file` part.
+fn is_sticker_form(method: &str, path: &str) -> bool {
+   let path = path.split('?').next().unwrap_or(path);
+   method == "POST"
+      && path
+         .trim_start_matches('/')
+         .strip_prefix("guilds/")
+         .and_then(|rest| rest.strip_suffix("/stickers"))
+         .is_some_and(|guild| !guild.is_empty() && guild.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `payload`'s text members and the one upload of `files` as the form Discord's
+/// sticker endpoint takes, or `None` when a part could break out of its header.
+fn sticker_form(
+   boundary: &str,
+   payload: Option<&str>,
+   files: &[discord_write::Upload],
+) -> Option<Vec<u8>> {
+   let [_] = files else {
+      return None;
+   };
+   let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(payload?).ok()?;
+   let mut body = Vec::new();
+   for (name, value) in &fields {
+      let value = value.as_str()?;
+      if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || value.contains(boundary) {
+         return None;
+      }
+      body.extend_from_slice(
+         format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+         )
+         .as_bytes(),
+      );
+   }
+   let file = String::from("name=\"files[0]\"");
+   let upload = multipart(boundary, None, files)?;
+   let at = upload
+      .windows(file.len())
+      .position(|window| window == file.as_bytes())?;
+   body.extend_from_slice(&upload[..at]);
+   body.extend_from_slice(b"name=\"file\"");
+   body.extend_from_slice(&upload[at + file.len()..]);
+   Some(body)
+}
+
 async fn api(
    plugin: &Arc<Shared>,
    method: &'static str,
@@ -1812,8 +1901,12 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    ) -> Result<discord::Response, discord::RequestError> {
       let method = write_method(request.method);
       let boundary = boundary();
-      let body = multipart(&boundary, request.body.as_deref(), &files)
-         .ok_or(discord::RequestError::BadPath)?;
+      let body = if is_sticker_form(method, &request.path) {
+         sticker_form(&boundary, request.body.as_deref(), &files)
+      } else {
+         multipart(&boundary, request.body.as_deref(), &files)
+      }
+      .ok_or(discord::RequestError::BadPath)?;
       drop(files);
       let kind = format!("multipart/form-data; boundary={boundary}");
       api_bytes(&owner(accessor), None, method, request.path, Some((kind, body))).await
@@ -3163,6 +3256,7 @@ impl ui::Host for Guest {
          "account-actions" => MountSlot::AccountActions,
          "header-actions" => MountSlot::HeaderActions,
          "server-list" => MountSlot::ServerList,
+         "title-bar" => MountSlot::TitleBar,
          "gif-picker" => MountSlot::GifPicker,
          "settings-page" => return Err(ui::UiError::NotOnThisPlatform),
          _ => return Err(ui::UiError::NotFoundInThisBuild),
@@ -3559,10 +3653,17 @@ impl ui::Host for Guest {
    fn play_sound(&mut self, wav: Option<Vec<u8>>, volume: u8) -> Result<(), ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let wav = match wav {
-         Some(mut wav) => {
-            if volume > 100 || !crate::wav::check(&wav) {
+         Some(sound) => {
+            if volume > 100 {
                return Err(ui::UiError::Invalid);
             }
+            let mut wav = if crate::wav::check(&sound) {
+               sound
+            } else if crate::sound::is_compressed(&sound) {
+               crate::sound::to_wav(sound).ok_or(ui::UiError::Invalid)?
+            } else {
+               return Err(ui::UiError::Invalid);
+            };
             if volume < 100 && !crate::wav::scale(&mut wav, volume) {
                return Err(ui::UiError::Invalid);
             }
@@ -3740,6 +3841,13 @@ impl ui::Host for Guest {
          .seconds_since_input()
          .map_err(refusal)
    }
+
+   fn host_state(&mut self, name: String) -> Result<Option<String>, ui::UiError> {
+      if !host_state_name(&name) {
+         return Err(ui::UiError::Invalid);
+      }
+      Ok(crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?.host_state(&name))
+   }
 }
 
 pub(crate) fn place_here() -> Place {
@@ -3900,6 +4008,36 @@ mod tests {
    }
 
    #[test]
+   fn sticker_uploads_go_as_plain_form_fields() {
+      use super::{
+         discord_write::Upload,
+         is_sticker_form,
+         sticker_form,
+      };
+      assert!(is_sticker_form("POST", "/guilds/12/stickers"));
+      assert!(!is_sticker_form("PATCH", "/guilds/12/stickers"));
+      assert!(!is_sticker_form("POST", "/guilds/12/stickers/5"));
+      assert!(!is_sticker_form("POST", "/channels/12/messages"));
+      let file = Upload {
+         filename:     "a.png".to_owned(),
+         content_type: "image/png".to_owned(),
+         bytes:        b"PNG".to_vec(),
+      };
+      let files = [file];
+      let body = sticker_form("b", Some(r#"{"name":"wave","tags":"hi"}"#), &files).unwrap();
+      assert_eq!(
+         String::from_utf8(body).unwrap(),
+         "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nwave\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"tags\"\r\n\r\nhi\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\
+          Content-Type: image/png\r\n\r\nPNG\r\n--b--\r\n"
+      );
+      assert!(sticker_form("b", Some(r#"{"na\"me":"x"}"#), &files).is_none());
+      assert!(sticker_form("b", None, &files).is_none());
+      assert!(sticker_form("b", Some("{}"), &[]).is_none());
+   }
+
+   #[test]
    fn plugins_set_only_values_that_fit_the_setting() {
       use super::{
          Chosen,
@@ -3927,6 +4065,19 @@ mod tests {
       assert!(chosen_for(&Kind::Text(String::new()), text(SETTING_TEXT_MOST + 1)).is_none());
       assert!(chosen_for(&Kind::Number(0.0), Value::Number(f64::NAN)).is_none());
       assert!(chosen_for(&Kind::Button(None), Value::Text(String::new())).is_none());
+   }
+
+   #[test]
+   fn host_state_names_are_short_lowercase_words() {
+      use super::host_state_name;
+      assert!(host_state_name("window-focused"));
+      assert!(host_state_name("system-theme"));
+      assert!(host_state_name("a1"));
+      assert!(!host_state_name(""));
+      assert!(!host_state_name("Window-Focused"));
+      assert!(!host_state_name("window focused"));
+      assert!(!host_state_name("../x"));
+      assert!(!host_state_name(&"a".repeat(65)));
    }
 
    #[test]
