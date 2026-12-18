@@ -543,6 +543,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       selectable::install(&ix);
       edge_scroll::install(&ix);
+      gpui::virtual_list::install(&ix);
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());

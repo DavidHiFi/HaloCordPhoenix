@@ -56,6 +56,7 @@ mod page;
 mod plugin_page;
 mod plugins;
 mod themes;
+pub mod virtual_list;
 #[cfg(windows)]
 mod window_card;
 
@@ -538,11 +539,6 @@ enum OpenMenu {
    Developer,
 }
 
-/// Cards the Plugins tab builds on one draw. Every card calls Discord's
-/// GPUI builders, so building all of them stalls the page at a few hundred
-/// installed plugins; the rest wait behind Show more.
-const PLUGINS_PAGE: usize = 40;
-
 #[derive(Clone)]
 struct UiState {
    tab:                 Tab,
@@ -550,7 +546,6 @@ struct UiState {
    open_menu:           OpenMenu,
    source_filter:       Option<String>,
    developer_filter:    Option<String>,
-   plugins_shown:       usize,
    catalog_filter:      Option<CatalogGroup>,
    catalog_filter_open: bool,
    #[cfg(any(windows, target_os = "linux"))]
@@ -577,7 +572,6 @@ impl Default for UiState {
          open_menu:           OpenMenu::None,
          source_filter:       None,
          developer_filter:    None,
-         plugins_shown:       PLUGINS_PAGE,
          catalog_filter:      None,
          catalog_filter_open: false,
          #[cfg(any(windows, target_os = "linux"))]
@@ -643,7 +637,6 @@ enum Action {
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
    TogglePlugin(String),
-   ShowMorePlugins,
    EditPluginCode(String),
    OpenInstallUrl,
    InstallFromFile,
@@ -825,7 +818,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter = filter;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleFilterMenu => {
@@ -839,7 +831,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetSourceFilter(source) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.source_filter = source;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleSourceMenu => {
@@ -853,7 +844,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetDeveloperFilter(developer) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.developer_filter = developer;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleDeveloperMenu => {
@@ -872,10 +862,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ToggleCatalogFilterMenu => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.catalog_filter_open = !ui.catalog_filter_open;
-         },
-         Action::ShowMorePlugins => {
-            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.plugins_shown = ui.plugins_shown.saturating_add(PLUGINS_PAGE);
          },
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
@@ -3219,8 +3205,16 @@ pub fn render_sunbird_page(
       .unwrap_or_else(PoisonError::into_inner)
       .clone();
    ui.tab = ui.tab.or_general();
+   let started = std::time::Instant::now();
    let plugins = phoenix_runtime::plugins();
    page::render(&b, &ui, &plugins, sret, window, app);
+   if ui.tab == Tab::Plugins {
+      virtual_list::record(
+         started.elapsed(),
+         plugins::BUILT.load(std::sync::atomic::Ordering::Relaxed),
+         plugins.len(),
+      );
+   }
    true
 }
 

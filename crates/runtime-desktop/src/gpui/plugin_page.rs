@@ -203,8 +203,9 @@ fn page(name: &str) -> Option<PageModalSpec> {
       if !plugin.state.is_on() {
          sections.push(ModalSection::Text {
             title: Some("Settings".to_owned()),
-            text:  "Turn the plugin on once to load its settings page here. After \
-                    that you can change them while it is off."
+            text:  "No settings found for this plugin. Sunbird reads the settings of \
+                    plugins that are off in the background, so if it should have \
+                    some, check back in a minute or turn it on once."
                .to_owned(),
          });
       }
