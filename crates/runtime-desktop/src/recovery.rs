@@ -426,7 +426,7 @@ fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Windows lets a loaded DLL be renamed but not overwritten, so it moves
 /// aside to `.old`, and back when the new one can't take its place.
 #[cfg(windows)]
-fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
    let name = dest
       .file_name()
       .ok_or("the loader path has no file name")?

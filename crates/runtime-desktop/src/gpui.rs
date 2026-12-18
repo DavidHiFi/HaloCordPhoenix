@@ -635,6 +635,12 @@ enum Action {
    SetAllPlugins(bool),
    OpenDevTools,
    JoinServer,
+   /// An Install updates automatically or Restart automatically switch.
+   #[cfg(windows)]
+   SetUpdateSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// A HaloCord update button.
+   #[cfg(windows)]
+   HaloCordUpdate(general::HaloCordStep),
    CheckUpdates,
    ApplyUpdates,
    RestartSunbird,
@@ -745,6 +751,15 @@ unsafe fn switch_callback(
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
             // The channel switch shows a restart row once it differs.
+            crate::settings::refresh();
+         },
+         #[cfg(windows)]
+         Action::SetUpdateSetting(set) => {
+            crate::config::update(|config| set(config, on));
+            std::thread::spawn(|| {
+               crate::config::save_or_report();
+               crate::halocord_update::settings_changed();
+            });
             crate::settings::refresh();
          },
          #[cfg(windows)]
@@ -882,10 +897,12 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
-            if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
-               log::warn!("sunbird: open invite: {err}");
+            if let Err(err) = phoenix_ui_desktop::open_url(general::LOCKER_INVITE) {
+               log::warn!("halocord: open invite: {err}");
             }
          },
+         #[cfg(windows)]
+         Action::HaloCordUpdate(step) => general::run_halocord_step(step),
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => update::check_now(),

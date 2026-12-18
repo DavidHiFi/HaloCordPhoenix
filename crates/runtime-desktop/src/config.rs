@@ -24,8 +24,15 @@ pub struct LauncherConfig {
    pub auto_start:         bool,
    /// Windows opens Discord in the tray at login.
    pub start_minimized:    bool,
-   /// The launcher downloads a newer loader before each start.
+   /// The launcher downloads the site's loader before each start. Off for
+   /// HaloCord: the site's loader is upstream's, which would replace
+   /// HaloCord's. HaloCord updates itself through `halocord_update`.
    pub auto_update:        bool,
+   /// HaloCord downloads, checks and installs its own new builds.
+   pub auto_install:       bool,
+   /// HaloCord restarts Discord to finish an installed update once no call
+   /// or stream is running.
+   pub auto_restart:       bool,
    /// The loader rewrites `build_expiry`'s state so the build never reads
    /// as expired. On by default; an alpha install outlives its build stamp.
    pub patch_build_expiry: bool,
@@ -50,7 +57,9 @@ impl Default for LauncherConfig {
          onboarded:          false,
          auto_start:         true,
          start_minimized:    false,
-         auto_update:        true,
+         auto_update:        false,
+         auto_install:       true,
+         auto_restart:       true,
          patch_build_expiry: true,
          developer_mode:     false,
          hold_discord_at_pin: true,
@@ -83,6 +92,8 @@ impl LauncherConfig {
             "auto_start" => config.auto_start = value,
             "start_minimized" => config.start_minimized = value,
             "auto_update" => config.auto_update = value,
+            "halocord_auto_install" => config.auto_install = value,
+            "halocord_auto_restart" => config.auto_restart = value,
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
             "hold_discord_at_pin" => config.hold_discord_at_pin = value,
@@ -96,11 +107,13 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\nhold_discord_at_pin={}\ndebug_shell={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\nhalocord_auto_install={}\nhalocord_auto_restart={}\npatch_build_expiry={}\ndeveloper_mode={}\nhold_discord_at_pin={}\ndebug_shell={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
+         self.auto_install,
+         self.auto_restart,
          self.patch_build_expiry,
          self.developer_mode,
          self.hold_discord_at_pin,
@@ -205,11 +218,21 @@ pub fn save_channel(channel: Channel) -> Result<(), String> {
    Ok(())
 }
 
+/// Puts HaloCord's update switches back to their defaults and saves them.
+pub fn reset_updates() {
+   let defaults = LauncherConfig::default();
+   update(|config| {
+      config.auto_install = defaults.auto_install;
+      config.auto_restart = defaults.auto_restart;
+   });
+   save_or_report();
+}
+
 /// Saves the current config, logging and toasting what failed.
 pub fn save_or_report() {
    if let Err(err) = save() {
       log::warn!("launcher.conf: {err}");
-      phoenix_ui_desktop::toast(&format!("Could not save Sunbird's startup settings: {err}"));
+      phoenix_ui_desktop::toast(&format!("Could not save HaloCord's settings: {err}"));
    }
 }
 
@@ -228,7 +251,9 @@ mod tests {
          !defaults.onboarded
             && defaults.auto_start
             && !defaults.start_minimized
-            && defaults.auto_update
+            && !defaults.auto_update
+            && defaults.auto_install
+            && defaults.auto_restart
             && defaults.patch_build_expiry
             && !defaults.developer_mode
             && defaults.hold_discord_at_pin
@@ -243,7 +268,9 @@ mod tests {
          onboarded:          true,
          auto_start:         false,
          start_minimized:    true,
-         auto_update:        false,
+         auto_update:        true,
+         auto_install:       false,
+         auto_restart:       false,
          patch_build_expiry: false,
          developer_mode:     true,
          hold_discord_at_pin: false,
@@ -252,12 +279,14 @@ mod tests {
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(
-         "# comment\r\nauto_update = false\r\nonboarded=yes\nother=true\nauto_start\n",
+         "# comment\r\nauto_update = true\r\nonboarded=yes\nother=true\nauto_start\n",
       );
       assert_eq!(parsed, LauncherConfig {
-         auto_update: false,
+         auto_update: true,
          ..LauncherConfig::default()
       });
+      let held = LauncherConfig::parse("halocord_auto_install=false\nhalocord_auto_restart=false\n");
+      assert!(!held.auto_install && !held.auto_restart);
       assert!(LauncherConfig::parse("debug_shell=true\n").debug_shell);
       assert!(!LauncherConfig::parse("debug_shell=1\n").debug_shell);
       assert_eq!(

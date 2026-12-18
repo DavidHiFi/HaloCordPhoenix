@@ -53,6 +53,8 @@ mod gpui;
 mod gpui_shortcuts;
 mod gpui_font;
 mod gpui_theme;
+#[cfg(windows)]
+mod halocord_update;
 mod headers;
 mod health;
 mod here_guild;
@@ -1727,6 +1729,8 @@ impl Platform for Desktop {
       }
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();
+      #[cfg(windows)]
+      halocord_update::start();
       let config = config::load();
       if config.auto_update {
          std::thread::spawn(|| {
@@ -1873,8 +1877,14 @@ impl Platform for Desktop {
       }
    }
 
+   /// HaloCord's loader comes from HaloCord's feed (`halocord_update`), so
+   /// the site's loader, upstream's, is never offered in its place.
    fn loader_updates(&self) -> phoenix_runtime::update::LoaderUpdates {
-      managed::loader().updates()
+      if cfg!(windows) {
+         phoenix_runtime::update::LoaderUpdates::Development(None)
+      } else {
+         managed::loader().updates()
+      }
    }
 
    fn discord_build(&self) -> Option<String> {
