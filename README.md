@@ -23,7 +23,7 @@ On desktop the mod never patches Discord's files, so a Discord update does not u
 
 HaloCord Phoenix is installed on Windows 10 or newer (x86-64).
 
-1. Install Discord Phoenix first.
+1. Install the official Discord Phoenix first. HaloCord Phoenix is a patcher, not a separate client: it adds HaloCord's plugins and look on top of the Phoenix you already have, and never replaces Discord's own files.
 2. Download `HaloCordPhoenix-Setup.exe` from the [latest release](https://github.com/DavidHiFi/HaloCordPhoenix/releases) and run it. It needs no admin rights.
 3. Pick **Install**. Setup puts the launcher (`HaloCordPhoenix.exe`) and the loader (`phoenix.dll`) in `%LOCALAPPDATA%\HaloCordPhoenix`, adds **HaloCord Phoenix** and **HaloCord Phoenix (access gate only)** to the Start menu and the desktop, and adds HaloCord Phoenix to **Settings → Apps → Installed apps**.
 
