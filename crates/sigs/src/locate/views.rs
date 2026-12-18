@@ -534,6 +534,7 @@ mod tests {
          path:            "test".to_owned(),
          format:          Format::Pe,
          build_id:        None,
+         guard_dispatch:  None,
          segments:        vec![
             Segment {
                addr:       TEXT,

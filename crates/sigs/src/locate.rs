@@ -2304,13 +2304,9 @@ pub const LOCATORS: &[Locator] = &[
          let img = image::img_builders(ix, &layouts.div)?;
          let found = folder_icon::folder_grid(ix, img.new)?;
          let id = found.check(ix.isa, || Ok(scale_fade::scale_fade(ix)?.layout))?;
-         let mask_new = match found.mask_new {
-            Some(new) => hookable(ix, new)?,
-            None => "inline (no folder pictures)".to_owned(),
-         };
          Ok(format!(
-            "grid {} (args {:?}), mask from {mask_new}, layer {:#x} (mask {:#x}), source {:#x}, \\
-             folder id {:x?}, {:x?}, {:x?}, badges {}",
+            "grid {} (args {:?}), layer {:#x} (mask {:#x}), source {:#x}, folder id {:x?}, {:x?}, \
+             {:x?}, badges {}",
             hookable(ix, found.grid)?,
             found.args,
             found.layer,
