@@ -31,8 +31,8 @@ use super::{
    register_action,
 };
 
-/// Davy Jones' Locker, HaloCord's server.
-pub(super) const LOCKER_INVITE: &str = "https://discord.gg/cfwuEE33aJ";
+/// HaloCord's Discord server.
+pub(super) const SERVER_INVITE: &str = "https://discord.gg/cfwuEE33aJ";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = heading(b, root, "QuickCSS");
@@ -52,18 +52,18 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
       root = b.push_div(root, super::window_card::card(b));
    }
    root = heading(b, root, "Support");
-   root = b.push_div(root, locker_card(b));
+   root = b.push_div(root, server_card(b));
    root
 }
 
 /// HaloCord's server, for help, bug reports and new releases.
-fn locker_card(b: &Builder) -> RawDiv {
+fn server_card(b: &Builder) -> RawDiv {
    let card = b.card(12.0, 16.0, 8.0, 0.20);
    b.push_div(
       card,
       b.action_row(
-         "halocord-join-locker",
-         "Davy Jones' Locker",
+         "halocord-join-server",
+         "HaloCord Server",
          "Get help, report bugs and follow new releases",
          "Join Server",
          BtnVariant::Secondary,

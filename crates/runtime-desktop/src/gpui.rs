@@ -902,7 +902,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
-            if let Err(err) = phoenix_ui_desktop::open_url(general::LOCKER_INVITE) {
+            if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
                log::warn!("halocord: open invite: {err}");
             }
          },
