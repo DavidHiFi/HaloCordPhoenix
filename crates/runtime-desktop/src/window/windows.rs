@@ -1056,18 +1056,9 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          if hit != HTCLIENT {
             return hit;
          }
-         // GPUI's own edges and buttons sat where Windows' frame is now, and
-         // Discord's drag strip stays over the strip its title row leaves,
-         // where a drag would steal clicks from the plugin buttons in it.
-         match forward() {
-            HTLEFT..=HTBOTTOMRIGHT | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP => {
-               HTCLIENT
-            },
-            HTCAPTION if HIDE_ROW.load(Ordering::Acquire) => {
-               if title_buttons() && over_empty_strip(hwnd, lparam) { HTCAPTION } else { HTCLIENT }
-            },
-            hit => hit,
-         }
+         // GPUI's control-area callback uses the last hover, not the point
+         // in WM_NCHITTEST. Do not call it for the body of a native window.
+         client_hit(hwnd, lparam, forward)
       },
       WM_GETMINMAXINFO => {
          let ret = forward();
@@ -1105,9 +1096,10 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
    }
 }
 
-/// Whether `lparam`, a hit test's screen point, is over the part of the title
-/// strip in `hwnd` that holds no plugin button.
-fn over_empty_strip(hwnd: isize, lparam: isize) -> bool {
+/// The native frame has already classified this point as client area.
+/// Only the visible Discord row needs GPUI's drag decision. A hidden row
+/// has no GPUI controls: use the plugin strip's actual geometry instead.
+fn client_hit(hwnd: isize, lparam: isize, forward: impl FnOnce() -> isize) -> isize {
    // The point is two signed 16-bit halves, negative left of and above the
    // primary monitor.
    let [x_low, x_high, y_low, y_high, ..] = lparam.to_le_bytes();
@@ -1126,7 +1118,33 @@ fn over_empty_strip(hwnd: isize, lparam: isize) -> bool {
    };
    #[expect(clippy::cast_precision_loss, reason = "a DPI is far below 2^23")]
    let scale = dpi as f32 / 96.0;
-   known && crate::title_bar::drags(point.x, point.y, client.right, scale)
+   if !known || point.x < 0 || point.x >= client.right || point.y >= client.bottom {
+      return HTCLIENT;
+   }
+   let hidden = HIDE_ROW.load(Ordering::Acquire);
+   strip_hit(point.y, scale, hidden, || {
+      title_buttons() && crate::title_bar::drags(point.x, point.y, client.right, scale)
+   }, forward)
+}
+
+#[expect(clippy::cast_precision_loss, reason = "client coordinates fit in 24 bits")]
+fn strip_hit(
+   y: i32,
+   scale: f32,
+   hidden: bool,
+   empty: impl FnOnce() -> bool,
+   forward: impl FnOnce() -> isize,
+) -> isize {
+   if y < 0 || y as f32 >= crate::title_bar::STRIP_PX * scale {
+      return HTCLIENT;
+   }
+   if hidden {
+      return if empty() { HTCAPTION } else { HTCLIENT };
+   }
+   match forward() {
+      HTLEFT..=HTBOTTOMRIGHT | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP => HTCLIENT,
+      hit => hit,
+   }
 }
 
 /// Gives `hwnd` Windows' frame or GPUI's, per the setting.
@@ -1760,6 +1778,29 @@ mod tests {
       assert!(!past_caption(-1030, -1060, 8, 23));
       assert!(past_caption(-1029, -1060, 8, 23));
       assert!(past_caption(-60, -1060, 8, 23));
+   }
+
+   #[test]
+   fn body_never_asks_the_hovered_control_to_classify_a_click() {
+      for hidden in [true, false] {
+         for (scale, first_body_pixel) in [(1.0, 32), (1.25, 40), (1.5, 48), (2.0, 64)] {
+            for y in [-1, first_body_pixel, 495, 969] {
+               assert_eq!(
+                  super::strip_hit(y, scale, hidden, || panic!("outside the strip"), || panic!("stale drag")),
+                  super::HTCLIENT
+               );
+            }
+         }
+      }
+   }
+
+   #[test]
+   fn title_controls_stay_clickable_when_the_last_hover_was_a_drag() {
+      let hit = |hidden, empty| super::strip_hit(31, 1.0, hidden, || empty, || super::HTCAPTION);
+      assert_eq!(hit(true, false), super::HTCLIENT);
+      assert_eq!(hit(true, true), super::HTCAPTION);
+      assert_eq!(hit(false, false), super::HTCAPTION);
+      assert_eq!(super::strip_hit(0, 1.0, false, || false, || super::HTCLOSE), super::HTCLIENT);
    }
 
    fn turn(delta: i16) -> usize {
