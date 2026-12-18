@@ -18,6 +18,7 @@ use super::{
    ChannelStep,
    RawDiv,
    RELEASE,
+   W_FULL,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::PoisonError;
@@ -56,21 +57,30 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root
 }
 
-/// HaloCord's server, for help, bug reports and new releases.
+/// The HaloCord server's icon on Discord's CDN, sized for the support card.
+const SERVER_ICON: &str =
+   "https://cdn.discordapp.com/icons/1508424848995647579/43d0bad020d6fdac9e8d201408231653.png?size=96";
+
+/// HaloCord's server, for help, bug reports and new releases, behind its icon.
 fn server_card(b: &Builder) -> RawDiv {
+   const ICON_PX: f32 = 40.0;
    let card = b.card(12.0, 16.0, 8.0, 0.20);
-   b.push_div(
-      card,
-      b.action_row(
-         "halocord-join-server",
-         "HaloCord Server",
-         "Get help, report bugs and follow new releases",
-         "Join Server",
-         BtnVariant::Secondary,
-         BtnSize::Medium,
-         Action::JoinServer,
-      ),
-   )
+   let mut row = b.h_row(14.0, false);
+   if let Some(mut icon) = super::image_any(SERVER_ICON, ICON_PX, ICON_PX, ICON_PX / 2.0) {
+      b.push_any(&mut row, &mut icon);
+   }
+   let mut join = b.action_row(
+      "halocord-join-server",
+      "HaloCord Server",
+      "Get help, report bugs and follow new releases",
+      "Join Server",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::JoinServer,
+   );
+   b.style_div(&mut join, |s| s.length(s.at.size[0], W_FULL));
+   b.style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
+   b.push_div(card, b.push_div(row, join))
 }
 
 /// A muted heading above a card, so a long tab reads as groups.
