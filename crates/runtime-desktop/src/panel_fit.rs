@@ -10,6 +10,8 @@
 //! boxes of their own sizes. They get TestCord's Panel Layout boxes and gaps
 //! instead. The gaps are right padding in the mic and headset wrappers,
 //! which draw nothing, so each button's own background stays one box.
+//!
+//! The line under the account name starts with the ping, as a dot and `42ms`.
 
 use std::sync::Once;
 
@@ -34,6 +36,17 @@ const BUTTONS: [&[u8]; 2] = [b"user-panel-mute", b"user-panel-deafen"];
 /// The gear's wrapper and its button.
 const GEAR: &[u8] = b"user-panel-settings";
 const GEAR_BUTTON: &[u8] = b"settings-button";
+/// The line under the account name.
+const SUBTEXT: &[u8] = b"account-subtext";
+/// The open Quest card's body, for a Quest and for a bounty.
+const QUEST_OPEN: [&[u8]; 2] = [b"quest-bar-expansion", b"quest-bar-bounty-expansion"];
+/// Drawn while the Quest bar is shut.
+const QUEST_SHUT: &[u8] = b"quest-bar-collapsed";
+/// The Quest bar's outer boxes, whose layout is logged once.
+const QUEST_PARTS: [&[u8]; 3] = [b"quest-bar", b"quest-bar-container", b"quest-bar-card"];
+/// `Display::Flex`, a row unless the div says otherwise.
+const DISPLAY_FLEX: u8 = 1;
+const OVERFLOW_HIDDEN: u8 = 2;
 
 /// What a named element becomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +55,16 @@ pub enum Fit {
    Pair,
    Button,
    Gear,
+   Subtext,
+   Quest(Quest),
+}
+
+/// A part of the Quest bar, which tells whether its card is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quest {
+   Open,
+   Shut,
+   Part,
 }
 
 /// Which fit `id` takes. `account` is whether the account row's arrows are
@@ -49,6 +72,18 @@ pub enum Fit {
 pub fn fit_for(id: &[u8], account: bool) -> Option<Fit> {
    if LISTS.contains(&id) {
       return Some(Fit::List);
+   }
+   if id == SUBTEXT {
+      return Some(Fit::Subtext);
+   }
+   if QUEST_OPEN.contains(&id) {
+      return Some(Fit::Quest(Quest::Open));
+   }
+   if id == QUEST_SHUT {
+      return Some(Fit::Quest(Quest::Shut));
+   }
+   if QUEST_PARTS.contains(&id) {
+      return Some(Fit::Quest(Quest::Part));
    }
    if !account {
       return None;
@@ -90,6 +125,8 @@ pub fn apply(fit: Fit, div: *mut RawDiv) {
       Fit::Pair => pair(div, &tune),
       Fit::Gear => square(div, &tune, true),
       Fit::Button => square(div, &tune, false),
+      Fit::Subtext => subtext(div, &tune),
+      Fit::Quest(part) => crate::user_panel::note_quest(part, div),
    }
 }
 
@@ -162,6 +199,39 @@ fn square(div: &mut RawDiv, tune: &Tune, moved: bool) {
    });
 }
 
+/// Puts the ping first on the line under the account name, in the user
+/// panel only, keeping the line one row high.
+fn subtext(div: &mut RawDiv, tune: &Tune) {
+   static TOLD: Once = Once::new();
+   if !tune.name_ping || !crate::user_panel::inside() {
+      return;
+   }
+   let Some(ping) =
+      std::panic::catch_unwind(crate::panel_footer::name_ping).unwrap_or_default()
+   else {
+      return;
+   };
+   gpui::style_div(div, |s| {
+      TOLD.call_once(|| {
+         log::info!(
+            "user panel: ping under the account name (the line was display {:?}, \
+             height {:?})",
+            s.byte(s.at.display),
+            s.px(s.at.size[1])
+         );
+      });
+      s.set(s.at.display, DISPLAY_FLEX);
+      s.set(s.at.align_items, CENTER);
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+   });
+   // SAFETY: `div` is the live div `Div::id` returned, read out and written
+   // back whole.
+   unsafe {
+      let line = std::ptr::read(div);
+      std::ptr::write(div, gpui::push_div(line, ping));
+   }
+}
+
 /// Moves the three boxes right without changing the row's layout.
 fn shift(s: &gpui::Style, tune: &Tune) {
    if tune.account_shift > 0.0 {
@@ -193,6 +263,23 @@ mod tests {
       assert_eq!(fit_for(b"settings-button", true), Some(Fit::Button));
       assert_eq!(fit_for(b"user-panel-settings", true), Some(Fit::Gear));
       assert_eq!(fit_for(b"user-panel-mute-chevron", true), None);
+   }
+
+   #[test]
+   fn quest_parts_are_noted_wherever_they_render() {
+      use super::Quest;
+      assert_eq!(fit_for(b"quest-bar-expansion", false), Some(Fit::Quest(Quest::Open)));
+      assert_eq!(fit_for(b"quest-bar-bounty-expansion", true), Some(Fit::Quest(Quest::Open)));
+      assert_eq!(fit_for(b"quest-bar-collapsed", false), Some(Fit::Quest(Quest::Shut)));
+      assert_eq!(fit_for(b"quest-bar-container", false), Some(Fit::Quest(Quest::Part)));
+      assert_eq!(fit_for(b"quest-bar-cta", false), None);
+   }
+
+   #[test]
+   fn the_line_under_the_name_takes_the_ping_with_or_without_arrows() {
+      assert_eq!(fit_for(b"account-subtext", false), Some(Fit::Subtext));
+      assert_eq!(fit_for(b"account-subtext", true), Some(Fit::Subtext));
+      assert_eq!(fit_for(b"account-name", true), None);
    }
 
    #[test]
