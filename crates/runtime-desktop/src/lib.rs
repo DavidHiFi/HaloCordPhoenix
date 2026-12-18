@@ -1188,7 +1188,12 @@ impl Platform for Desktop {
    }
 
    fn remove_user_panel(&self, id: u64) {
+      user_panel::faces(id, &[], 0);
       user_panel::remove(&[id]);
+   }
+
+   fn user_panel_faces(&self, id: u64, urls: &[String], more: u32) {
+      user_panel::faces(id, urls, more);
    }
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
