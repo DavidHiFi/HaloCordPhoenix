@@ -106,6 +106,7 @@ mod os;
 mod panel_footer;
 #[cfg(x86_desktop)]
 mod panel_fit;
+mod panel_menu;
 mod panel_tune;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
@@ -547,6 +548,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       selectable::install(&ix);
       edge_scroll::install(&ix);
+      panel_menu::install(&ix);
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
