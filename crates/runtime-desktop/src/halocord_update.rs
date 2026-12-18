@@ -539,8 +539,8 @@ fn in_call() -> bool {
    }
 }
 
-/// A `voice_state` reply in a call (a channel and connected) or streaming.
-/// Anything unreadable counts as busy.
+/// A `voice_state` reply in a call (a channel, connected or reconnecting) or
+/// streaming. Anything unreadable counts as busy.
 fn busy_voice(reply: &str) -> bool {
    let Ok(value) = serde_json::from_str::<serde_json::Value>(reply) else {
       return true;
@@ -549,7 +549,7 @@ fn busy_voice(reply: &str) -> bool {
    let channel = value
       .get("channel_id")
       .is_some_and(|id| !id.is_null() && id.as_str() != Some("") && id.as_str() != Some("0"));
-   (flag("connected") && channel) || flag("streaming")
+   channel || flag("streaming")
 }
 
 /// Waits for no call or stream, shows "HaloCord updated, restarting" and
@@ -584,6 +584,13 @@ fn wait_and_restart() {
       }
       if calling {
          std::thread::sleep(CALL_POLL);
+         continue;
+      }
+      // A single clear reading can be a reconnect blip: look again first.
+      std::thread::sleep(CALL_POLL);
+      if in_call() {
+         IN_CALL.store(true, Ordering::Relaxed);
+         crate::settings::refresh();
          continue;
       }
       NOW.store(false, Ordering::Relaxed);
@@ -767,6 +774,9 @@ mod tests {
       assert!(!busy_voice(r#"{"connected":false}"#));
       assert!(!busy_voice(r#"{"connected":true,"channel_id":null}"#));
       assert!(busy_voice(r#"{"connected":true,"channel_id":"123"}"#));
+      assert!(busy_voice(r#"{"connected":false,"channel_id":"123"}"#));
+      assert!(busy_voice(r#"{"connected":false,"channel_id":123}"#));
+      assert!(!busy_voice(r#"{"connected":false,"channel_id":"0"}"#));
       assert!(busy_voice(r#"{"streaming":true}"#));
       assert!(busy_voice("garbage"));
    }
