@@ -12,6 +12,7 @@
 //!
 //! A message tint also colors the name: the name producer takes the role color
 //! as an argument ([`header::name_color`]), which a detour swaps for the tint.
+//! Without one, a tint an `author-name` decorator gave the author colors it.
 
 use std::{
    collections::HashSet,
@@ -169,16 +170,31 @@ struct NameColor {
    hsla: [f32; 4],
 }
 
-/// The tint of the message rendering on this thread, as its name's color.
+/// The tint of the message rendering on this thread, else its author's, as its
+/// name's color.
 fn name_tint() -> Option<NameColor> {
-   if !accessories::active() {
-      return None;
-   }
-   let argb = accessories::cached_tint(accessories::current_rendering_message_id())?;
+   let message_id = accessories::current_rendering_message_id();
+   let argb = accessories::active()
+      .then(|| accessories::cached_tint(message_id))
+      .flatten()
+      .or_else(|| author_tint(message_id))?;
    Some(NameColor {
       tag:  1,
       hsla: crate::gpui::argb_to_hsla(argb),
    })
+}
+
+/// The last tint the header decorations gave `message_id`'s author, queueing
+/// what is unknown.
+fn author_tint(message_id: u64) -> Option<u32> {
+   if !HEADERS.active() || message_id < MIN_SNOWFLAKE {
+      return None;
+   }
+   HEADERS
+      .lookup(author_of(message_id)?)?
+      .iter()
+      .rev()
+      .find_map(|item| item.tint)
 }
 
 /// The name producer up to its color, then the rest of its registers and the
@@ -623,7 +639,8 @@ fn append_drawn(
    // SVG leaves keep none, so icons right after any text get a space first.
    let mut after_text = false;
    let mut first = true;
-   for item in drawn {
+   // A decoration that only tints the name draws nothing here.
+   for item in drawn.into_iter().filter(|item| !item.text.is_empty() || !item.icons.is_empty()) {
       if let Some(fns) = &symbols.text
          && (first || after_text)
          && (!item.icons.is_empty() || item.text.is_empty())
