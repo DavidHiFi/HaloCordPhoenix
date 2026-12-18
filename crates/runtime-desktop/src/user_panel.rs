@@ -163,9 +163,6 @@ const FLEX_WRAP: u8 = 1;
 /// The stack's last children, which the account buttons go before: the account
 /// row, then the element the render adds after it.
 const AFTER_BUTTONS: usize = 2;
-/// The room the Quest bar takes at the top of the stack, from its card on
-/// screen: its padding around the icon and two text lines.
-const QUEST_PX: f32 = 72.0;
 /// The narrowest the stack gets in the channel column, in px at 100% zoom.
 /// Narrower, it stays across the rail as Discord lays it out, so the account
 /// row keeps room for the mic, headset and gear.
@@ -183,6 +180,7 @@ static QUEST_ORIG: OnceLock<QuestFn> = OnceLock::new();
 static QUEST_OUTSIDE: std::sync::Once = std::sync::Once::new();
 static FIT_TOLD: std::sync::Once = std::sync::Once::new();
 static ABOVE_TOLD: std::sync::Once = std::sync::Once::new();
+static FOOTER_TOLD: std::sync::Once = std::sync::Once::new();
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -381,6 +379,14 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
                log::info!("user panel: account buttons above the account row: {placed}");
             });
          }
+         // Under the account row, before the element the render adds after it.
+         if !crate::sidebar::collapsed()
+            && let Some(footer) =
+               panic::catch_unwind(AssertUnwindSafe(crate::panel_footer::row)).unwrap_or_default()
+         {
+            let placed = insert_child(&mut div, footer, 1);
+            FOOTER_TOLD.call_once(|| log::info!("user panel: footer under the account row: {placed}"));
+         }
          let quest = quest_holder(pad);
          if quest.is_none() {
             QUEST_SEEN.set(false);
@@ -525,15 +531,30 @@ fn take_quest() -> Option<RawAnyElement> {
 }
 
 /// The held Quest bar in a holder laid over the top of the stack, inside the
-/// channel column.
+/// channel column. The holder is as tall as the room [`join`] made, so the
+/// bar lays out at its full height with its date clear of its icon, on an
+/// opaque card so the list under the stack never reads through.
 fn quest_holder(inset: f32) -> Option<RawDiv> {
    let mut element = take_quest()?;
+   let tune = crate::panel_tune::get();
+   let palette = mana_theme::sunbird_palette();
+   let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
+   let line = mana_theme::color_to_hsla(palette.border, None);
    let mut holder = raw_div()?;
    style_div(&mut holder, |s| {
       s.set(s.at.position, POSITION_ABSOLUTE);
-      s.length(s.at.inset[0], gpui_px(0.0));
+      s.length(s.at.inset[0], zoomed(tune.quest_top));
       s.length(s.at.inset[1], gpui_px(0.0));
       s.length(s.at.inset[3], gpui_px(inset));
+      s.length(s.at.size[1], zoomed((tune.quest_room - tune.quest_top).max(0.0)));
+      if tune.quest_card {
+         s.solid_background(fill);
+         s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+         s.lengths(&s.at.border_widths, gpui_px(1.0));
+         s.hsla(s.at.border_color, line);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      }
    });
    push_any(&mut holder, &mut element).then_some(holder)
 }
@@ -580,11 +601,12 @@ pub fn join(stack: *mut RawDiv) {
       // The Quest bar goes first, above the panels: its room comes before
       // theirs once a pass has drawn one.
       let mut top = 0.0;
+      let quest_room = crate::panel_tune::get().quest_room;
       if QUEST_SEEN.get()
-         && let Some(spacer) = spacer(QUEST_PX)
+         && let Some(spacer) = spacer(quest_room)
       {
          room.push(spacer);
-         top = QUEST_PX;
+         top = quest_room;
       }
       let mut cards = Vec::new();
       for panel in panels.iter() {
