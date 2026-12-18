@@ -78,7 +78,7 @@ pub fn state(ix: &Index<'_>) -> Found<BuildExpiry> {
 ///
 /// Windows x86-64 2.0.100825 keeps a twin that answers in registers
 /// instead: a head of compares branches past `xor eax, eax`, a move into
-/// `rdx` and `ret`, and that tail goes over the branch ([`register_tail`]).
+/// `rdx` and `ret`, and that tail goes over the entry ([`register_tail`]).
 /// Unpatched, it still shows "This build expires in N days".
 ///
 /// `Ok(None)` when no candidate has such a tail: other builds keep only the
@@ -162,7 +162,12 @@ fn branch_tail(steps: &[Step], slot: u8) -> Option<(usize, usize, usize)> {
 /// The in-register twin's tail: only flag-setting compares up to a
 /// conditional branch, then, falling through, zeroing the return register,
 /// at most one move into another register and the return. Returns the
-/// branch's address, the zeroing's and the tail's length.
+/// entry, the zeroing's address and the tail's length.
+///
+/// The tail goes over the entry, not the branch: later paths of 2.0.100825
+/// jump back into the tail itself (`je` to the zeroing, `jne` to the move),
+/// so the tail stays where it is and the head of compares it replaces is
+/// never a jump target.
 fn register_tail(steps: &[Step]) -> Option<(usize, usize, usize)> {
    let branch = steps.iter().take(OPENING).position(|step| matches!(step.op, Op::Branch(_)))?;
    let head_clean = branch > 0
@@ -193,7 +198,12 @@ fn register_tail(steps: &[Step]) -> Option<(usize, usize, usize)> {
    }
    let start = after[0].at;
    let end = after[ret].at + usize::from(after[ret].len);
-   let (site, len) = (steps[branch].at, end - start);
+   let (site, len) = (steps[0].at, end - start);
+   // The copy may not reach the tail it copies, and no direct jump may land
+   // inside what it overwrites.
+   if site + len > start {
+      return None;
+   }
    let lands_inside = steps.iter().any(|step| {
       matches!(step.op, Op::Branch(to) | Op::Jump(to) if to > site && to < site + len)
    });
@@ -367,4 +377,38 @@ fn tail(
    }
    let end = after[ret].at + usize::from(after[ret].len);
    Some((site, steps[start].at, end - steps[start].at))
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+   use crate::index::Native;
+
+   const fn at(at: usize, len: u8, op: Op, writes: u32) -> Step {
+      Step { at, len, op, writeback: None, writes, native: Native::X86(iced_x86::Mnemonic::Nop) }
+   }
+
+   /// The in-register twin of 2.0.100825, with the later paths that jump back
+   /// into its zeroing (`je`) and its move (`jne`).
+   fn twin(late: usize) -> Vec<Step> {
+      vec![
+         at(0x570, 4, Op::CmpMem { base: 1, offset: 0x11, size: 1, value: 0 }, 0),
+         at(0x574, 2, Op::Branch(0x57c), 0),
+         at(0x576, 2, Op::Imm { reg: 0, value: 0 }, 1),
+         at(0x578, 3, Op::Move { dst: 2, src: 8 }, 1 << 2),
+         at(0x57b, 1, Op::Ret, 0),
+         at(0x59f, 2, Op::Branch(0x576), 0),
+         at(0x5a9, 2, Op::Branch(late), 0),
+      ]
+   }
+
+   #[test]
+   fn tail_goes_over_the_entry() {
+      assert_eq!(register_tail(&twin(0x578)), Some((0x570, 0x576, 6)));
+   }
+
+   #[test]
+   fn no_tail_when_a_jump_lands_in_the_entry() {
+      assert_eq!(register_tail(&twin(0x572)), None);
+   }
 }
