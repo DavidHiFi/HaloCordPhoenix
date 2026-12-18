@@ -167,7 +167,7 @@ fn native_card(b: &Builder) -> RawDiv {
       b.action_row(
          "sunbird-native-auto-allow-reset",
          "Reset",
-         "Puts this back to its default: off, so Sunbird asks first.",
+         "Puts this back to its default: off, so HaloCord asks first.",
          "Reset",
          BtnVariant::Secondary,
          BtnSize::Medium,
