@@ -1,0 +1,50 @@
+/**
+ * @name Gruvbox Dark
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #1D2021;
+  --bg-secondary: #282828;
+  --bg-primary: #32302F;
+  --bg-elevated: #3C3836;
+  --background-surface-higher: #3C3836;
+  --background-surface-highest: #3C3836;
+  --input-background-default: #3C3836;
+  --text-normal: #EBDBB2;
+  --text-strong: #EBDBB2;
+  --header-primary: #EBDBB2;
+  --icon-strong: #EBDBB2;
+  --text-muted: #B4A48C;
+  --header-secondary: #B4A48C;
+  --icon-muted: #B4A48C;
+  --input-placeholder-text-default: #B4A48C;
+  --accent-color: #FABD2F;
+  --text-link: #FABD2F;
+  --focus-primary: #FABD2F;
+  --text-danger: #FF8278;
+  --icon-danger: #FF8278;
+  --text-feedback-critical: #FF8278;
+  --icon-feedback-critical: #FF8278;
+  --control-primary-background-default: #FABD2F;
+  --control-primary-text-default: #1D2021;
+  --control-primary-icon-default: #1D2021;
+  --control-secondary-background-default: #282828;
+  --control-secondary-text-default: #EBDBB2;
+  --control-secondary-icon-default: #EBDBB2;
+  --control-primary-background-hover: #EBDBB2;
+  --control-primary-text-hover: #1D2021;
+  --control-primary-icon-hover: #1D2021;
+  --control-secondary-background-hover: #3C3836;
+  --control-secondary-text-hover: #EBDBB2;
+  --control-secondary-icon-hover: #EBDBB2;
+  --control-primary-background-active: #EBDBB2;
+  --control-primary-text-active: #1D2021;
+  --control-primary-icon-active: #1D2021;
+  --control-secondary-background-active: #3C3836;
+  --control-secondary-text-active: #EBDBB2;
+  --control-secondary-icon-active: #EBDBB2;
+  --button-filled-brand-text: #1D2021;
+  --button-filled-brand-background-hover: #EBDBB2;
+  --button-filled-brand-background-active: #EBDBB2;
+}

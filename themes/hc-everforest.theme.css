@@ -1,0 +1,50 @@
+/**
+ * @name Everforest
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #232A2E;
+  --bg-secondary: #2D353B;
+  --bg-primary: #272E33;
+  --bg-elevated: #343F44;
+  --background-surface-higher: #343F44;
+  --background-surface-highest: #343F44;
+  --input-background-default: #343F44;
+  --text-normal: #D3C6AA;
+  --text-strong: #D3C6AA;
+  --header-primary: #D3C6AA;
+  --icon-strong: #D3C6AA;
+  --text-muted: #A7B3A5;
+  --header-secondary: #A7B3A5;
+  --icon-muted: #A7B3A5;
+  --input-placeholder-text-default: #A7B3A5;
+  --accent-color: #A7C080;
+  --text-link: #A7C080;
+  --focus-primary: #A7C080;
+  --text-danger: #F28C8C;
+  --icon-danger: #F28C8C;
+  --text-feedback-critical: #F28C8C;
+  --icon-feedback-critical: #F28C8C;
+  --control-primary-background-default: #A7C080;
+  --control-primary-text-default: #232A2E;
+  --control-primary-icon-default: #232A2E;
+  --control-secondary-background-default: #2D353B;
+  --control-secondary-text-default: #D3C6AA;
+  --control-secondary-icon-default: #D3C6AA;
+  --control-primary-background-hover: #D3C6AA;
+  --control-primary-text-hover: #232A2E;
+  --control-primary-icon-hover: #232A2E;
+  --control-secondary-background-hover: #343F44;
+  --control-secondary-text-hover: #D3C6AA;
+  --control-secondary-icon-hover: #D3C6AA;
+  --control-primary-background-active: #D3C6AA;
+  --control-primary-text-active: #232A2E;
+  --control-primary-icon-active: #232A2E;
+  --control-secondary-background-active: #343F44;
+  --control-secondary-text-active: #D3C6AA;
+  --control-secondary-icon-active: #D3C6AA;
+  --button-filled-brand-text: #232A2E;
+  --button-filled-brand-background-hover: #D3C6AA;
+  --button-filled-brand-background-active: #D3C6AA;
+}

@@ -1,0 +1,50 @@
+/**
+ * @name Solarized Dark
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #00212B;
+  --bg-secondary: #002B36;
+  --bg-primary: #00313D;
+  --bg-elevated: #073642;
+  --background-surface-higher: #073642;
+  --background-surface-highest: #073642;
+  --input-background-default: #073642;
+  --text-normal: #FDF6E3;
+  --text-strong: #FDF6E3;
+  --header-primary: #FDF6E3;
+  --icon-strong: #FDF6E3;
+  --text-muted: #93A1A1;
+  --header-secondary: #93A1A1;
+  --icon-muted: #93A1A1;
+  --input-placeholder-text-default: #93A1A1;
+  --accent-color: #56B9B0;
+  --text-link: #56B9B0;
+  --focus-primary: #56B9B0;
+  --text-danger: #F18983;
+  --icon-danger: #F18983;
+  --text-feedback-critical: #F18983;
+  --icon-feedback-critical: #F18983;
+  --control-primary-background-default: #56B9B0;
+  --control-primary-text-default: #00212B;
+  --control-primary-icon-default: #00212B;
+  --control-secondary-background-default: #002B36;
+  --control-secondary-text-default: #FDF6E3;
+  --control-secondary-icon-default: #FDF6E3;
+  --control-primary-background-hover: #FDF6E3;
+  --control-primary-text-hover: #00212B;
+  --control-primary-icon-hover: #00212B;
+  --control-secondary-background-hover: #073642;
+  --control-secondary-text-hover: #FDF6E3;
+  --control-secondary-icon-hover: #FDF6E3;
+  --control-primary-background-active: #FDF6E3;
+  --control-primary-text-active: #00212B;
+  --control-primary-icon-active: #00212B;
+  --control-secondary-background-active: #073642;
+  --control-secondary-text-active: #FDF6E3;
+  --control-secondary-icon-active: #FDF6E3;
+  --button-filled-brand-text: #00212B;
+  --button-filled-brand-background-hover: #FDF6E3;
+  --button-filled-brand-background-active: #FDF6E3;
+}

@@ -1,0 +1,50 @@
+/**
+ * @name Ember
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #190F1B;
+  --bg-secondary: #211424;
+  --bg-primary: #29192C;
+  --bg-elevated: #352238;
+  --background-surface-higher: #352238;
+  --background-surface-highest: #352238;
+  --input-background-default: #352238;
+  --text-normal: #F7EAF2;
+  --text-strong: #F7EAF2;
+  --header-primary: #F7EAF2;
+  --icon-strong: #F7EAF2;
+  --text-muted: #BDA9BC;
+  --header-secondary: #BDA9BC;
+  --icon-muted: #BDA9BC;
+  --input-placeholder-text-default: #BDA9BC;
+  --accent-color: #E49B71;
+  --text-link: #E49B71;
+  --focus-primary: #E49B71;
+  --text-danger: #F18B9C;
+  --icon-danger: #F18B9C;
+  --text-feedback-critical: #F18B9C;
+  --icon-feedback-critical: #F18B9C;
+  --control-primary-background-default: #E49B71;
+  --control-primary-text-default: #190F1B;
+  --control-primary-icon-default: #190F1B;
+  --control-secondary-background-default: #211424;
+  --control-secondary-text-default: #F7EAF2;
+  --control-secondary-icon-default: #F7EAF2;
+  --control-primary-background-hover: #F7EAF2;
+  --control-primary-text-hover: #190F1B;
+  --control-primary-icon-hover: #190F1B;
+  --control-secondary-background-hover: #352238;
+  --control-secondary-text-hover: #F7EAF2;
+  --control-secondary-icon-hover: #F7EAF2;
+  --control-primary-background-active: #F7EAF2;
+  --control-primary-text-active: #190F1B;
+  --control-primary-icon-active: #190F1B;
+  --control-secondary-background-active: #352238;
+  --control-secondary-text-active: #F7EAF2;
+  --control-secondary-icon-active: #F7EAF2;
+  --button-filled-brand-text: #190F1B;
+  --button-filled-brand-background-hover: #F7EAF2;
+  --button-filled-brand-background-active: #F7EAF2;
+}

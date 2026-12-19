@@ -1,0 +1,50 @@
+/**
+ * @name Tokyo Day
+ * @mode light
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #E1E2E7;
+  --bg-secondary: #EBEBF0;
+  --bg-primary: #F5F5FA;
+  --bg-elevated: #FFFFFF;
+  --background-surface-higher: #FFFFFF;
+  --background-surface-highest: #FFFFFF;
+  --input-background-default: #FFFFFF;
+  --text-normal: #343B58;
+  --text-strong: #343B58;
+  --header-primary: #343B58;
+  --icon-strong: #343B58;
+  --text-muted: #505A72;
+  --header-secondary: #505A72;
+  --icon-muted: #505A72;
+  --input-placeholder-text-default: #505A72;
+  --accent-color: #2959AA;
+  --text-link: #2959AA;
+  --focus-primary: #2959AA;
+  --text-danger: #A62B4D;
+  --icon-danger: #A62B4D;
+  --text-feedback-critical: #A62B4D;
+  --icon-feedback-critical: #A62B4D;
+  --control-primary-background-default: #2959AA;
+  --control-primary-text-default: #E1E2E7;
+  --control-primary-icon-default: #E1E2E7;
+  --control-secondary-background-default: #EBEBF0;
+  --control-secondary-text-default: #343B58;
+  --control-secondary-icon-default: #343B58;
+  --control-primary-background-hover: #343B58;
+  --control-primary-text-hover: #E1E2E7;
+  --control-primary-icon-hover: #E1E2E7;
+  --control-secondary-background-hover: #FFFFFF;
+  --control-secondary-text-hover: #343B58;
+  --control-secondary-icon-hover: #343B58;
+  --control-primary-background-active: #343B58;
+  --control-primary-text-active: #E1E2E7;
+  --control-primary-icon-active: #E1E2E7;
+  --control-secondary-background-active: #FFFFFF;
+  --control-secondary-text-active: #343B58;
+  --control-secondary-icon-active: #343B58;
+  --button-filled-brand-text: #E1E2E7;
+  --button-filled-brand-background-hover: #343B58;
+  --button-filled-brand-background-active: #343B58;
+}

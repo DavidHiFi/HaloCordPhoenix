@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>HaloCord · Theme studio</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--line:#353945;--dim:#bec4d2;--blue:#a6caff}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#101217;color:#f1f4fa}
+main{max-width:1024px;margin:auto;padding:clamp(14px,4vw,48px)}
+header,.bar,.buttons,.meta,.post,.identity,.caption{display:flex;align-items:center;gap:10px}
+header,.meta,.caption{justify-content:space-between}
+header{padding-bottom:15px;border-bottom:1px solid var(--line)}
+.identity{font-size:18px;font-weight:740;letter-spacing:-.5px}
+a{color:var(--blue);text-underline-offset:4px}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.2px;line-height:1.1;margin:26px 0 7px}
+p{margin:0 0 18px;color:var(--dim)}
+button,input,select,.submit{font:inherit;min-width:0;max-width:100%;border:1px solid #474d5b;border-radius:8px;background:#1a1e26;color:inherit;padding:9px 12px}
+button,select,.submit,input[type=color]{cursor:pointer}
+button:hover,.submit:hover,select:hover{border-color:var(--blue)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+label,.caption{font-size:13px;color:var(--dim)}
+label{display:grid;gap:5px}
+select,input[type=text]{width:100%;font-size:16px}
+.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px}
+.preview{display:grid;grid-template-columns:52px minmax(0,1fr);margin:9px 0 6px;background:var(--chat);color:var(--text);border:1px solid #515664;border-radius:13px;overflow:hidden;min-height:285px}
+.rail{background:var(--rail);display:flex;align-items:center;gap:12px;flex-direction:column;padding-top:13px}
+.dot,.avatar{display:grid;place-items:center;width:32px;height:32px;flex:none;border-radius:50%;background:var(--accent);color:var(--rail);font-weight:750}
+.dot:last-child{color:var(--text);background:var(--raised)}
+.chat{display:flex;flex-direction:column;min-width:0}
+.bar{background:var(--sidebar);padding:12px 15px;font-weight:650}
+.bar span,.stamp,.composer,.hint{color:var(--muted)}
+.bar span{font-weight:400;font-size:19px}
+.post{padding:18px 15px 8px;align-items:flex-start;line-height:1.4}
+.post b{color:var(--accent)}
+.stamp{font-size:12px;margin-left:4px;display:inline-block}
+.post p{margin:4px 0 0;color:var(--text)}
+.composer,.sample{background:var(--raised);border-radius:7px;padding:9px 12px}
+.composer{margin:auto 13px 13px}
+.sample{margin:6px 13px 16px;display:flex;align-items:center;justify-content:space-between}
+.sample span{color:var(--danger)}
+.sample b{color:var(--rail);background:var(--accent);padding:5px 10px;border-radius:5px}
+.swatches{display:grid;grid-template-columns:repeat(2,1fr);gap:10px 12px;margin-top:12px}
+.swatch{display:flex;align-items:center;gap:7px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+input[type=color]{padding:0;width:33px;height:34px;min-width:25px;border:0;background:none}
+.swatch strong,.swatch code{display:block;font-size:13px;line-height:1.4}
+.swatch strong{color:#f1f4fa}
+.swatch code{font:12px monospace}
+.meta{margin:15px 0;flex-wrap:wrap}
+output{font-size:14px;color:#9ee4bf;flex:1;min-width:160px}
+output.bad{color:#ffb9b9}
+.buttons{flex-wrap:wrap}
+.submit,button{font-weight:600;font-size:14px;text-decoration:none;text-align:center}
+#save{background:var(--blue);color:#0b2544;border-color:transparent}
+#save:hover{background:#c3ddff}
+[aria-disabled=true],button:disabled{opacity:.45;cursor:not-allowed}
+details{margin:22px 0 0;border-top:1px solid var(--line);padding-top:14px}
+summary{cursor:pointer;font-weight:600}
+details p{margin:10px 0}
+details label{margin:14px 0 8px}
+#notice{display:block;margin-top:8px}
+@media(max-width:650px){.grid{grid-template-columns:minmax(0,1fr);gap:14px}.preview{min-height:0;grid-template-columns:42px minmax(0,1fr)}.post,.bar{padding:10px}.sample,.composer{font-size:13px;margin:6px 10px 10px}.buttons>*{flex:auto}.caption{margin-bottom:0}.swatches{gap:7px}.identity{font-size:16px}header a{font-size:13px}}
+@media(max-width:345px){.swatch{padding:5px 3px;gap:4px}.swatch code{font-size:11px}.post{padding:8px;gap:6px}.stamp{display:block;margin:0}.avatar{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header><span class="identity"><img width="30" height="30" src="data:image/png;base64,BRAND_PNG" alt="">HaloCord</span><a href="#guide">Install a theme</a></header>
+<h1>Theme studio</h1>
+<p>Pick a palette, adjust the colours and save a local copy.</p>
+<noscript>Enable JavaScript to edit colours, or use the included theme files directly.</noscript>
+<div class="grid">
+<section>
+<label>Starting palette<select id="presets"></select></label>
+<div class="preview" id="preview" aria-label="Sample colours in a chat layout">
+<div class="rail"><span class="dot">H</span><span class="dot">+</span></div>
+<div class="chat">
+<div class="bar"><span>#</span>theme-lab</div>
+<div class="post"><span class="avatar">A</span><div><b>Alex</b> <span class="stamp">10:24 am</span><p>Try the accent on both buttons and links.</p></div></div>
+<div class="sample"><span>Remove</span><b>Apply</b></div>
+<div class="composer">Message #theme-lab</div>
+</div></div>
+<div class="caption"><span>Colour preview</span><span id="mode"></span></div>
+</section>
+<section><label>Theme name<input id="name" maxlength="36" type="text" autocomplete="off" spellcheck="false"></label>
+<div class="swatches" id="swatches"></div>
+</section>
+</div>
+<div class="meta"><output id="status" aria-live="polite"></output><button id="reset">Reset palette</button></div>
+<div class="buttons"><button id="save">Save theme</button><a class="submit" id="submit" target="_blank" rel="noopener noreferrer">Submit on GitHub ↗</a></div>
+<details><summary>Open a saved theme or community palette</summary>
+<p>Opening a palette replaces your current edits. Save them first if you want to keep them.</p>
+<label>Theme studio file<input type="file" id="local" accept=".css"></label>
+<label>Or paste the palette from a GitHub draft<input type="text" id="data" maxlength="512" autocomplete="off" spellcheck="false"></label>
+<button id="read">Preview palette</button>
+<output id="notice" aria-live="polite"></output>
+</details>
+<details id="guide"><summary>Install, share or remove a theme</summary>
+<p>Save the file. In HaloCord, open Themes, choose + File, import your file and turn it on. Importing the same filename replaces that copy. Use a new name to keep both.</p>
+<p>To undo, select your previous theme before removing the new file. Reload the list.</p>
+<p>Submitting opens a GitHub draft with the name and eight colours. Credit the source, check the licence and review the draft before posting. The team reviews submissions before including them. Nothing uploads as you edit.</p>
+</details>
+</main>
+<script>
+/* THEME_ENGINE */
+const palettes = /* PALETTES */;
+const el = id => document.getElementById(id);
+const menu=el('presets'), title=el('name'), submit=el('submit'), save=el('save');
+const inputs=fields.map((field,index)=>{
+  const label=document.createElement('label'), input=document.createElement('input');
+  const text=document.createElement('span'), key=document.createElement('strong'), value=document.createElement('code');
+  label.className='swatch';
+  key.textContent=field;
+  input.type='color';
+  input.setAttribute('aria-label',field);
+  input.oninput=()=>{
+    const original=selected()[0];
+    if(title.value===original) title.value=('My '+original).slice(0,36).trimEnd();
+    refresh();
+  };
+  text.append(key,value);
+  label.append(input,text);
+  el('swatches').append(label);
+  return {input,value,variable:'--'+field.toLowerCase()};
+});
+function row(){return [title.value,...inputs.map(x=>x.input.value.toUpperCase())]}
+function refresh(){
+  const current=row();
+  inputs.forEach(({value,variable},i)=>{
+    value.textContent=current[i+1];
+    el('preview').style.setProperty(variable,current[i+1]);
+  });
+  const status=el('status');
+  try {
+    const {mode,min}=validate(current);
+    if(palettes.some(item=>filename(item[0])===filename(current[0]) &&
+        item.some((part,i)=>i>0 && part.toUpperCase()!==current[i])))
+      throw Error('Choose another name to keep the original palette.');
+    status.textContent='Lowest contrast '+(Math.floor(min*100)/100).toFixed(2)+' to 1 · 16 pairs checked';
+    el('mode').textContent=mode==='dark'?'Dark':'Light';
+    submit.href=submission(current);
+    submit.removeAttribute('aria-disabled');
+    save.disabled=false;
+    status.className='';
+  } catch(e) {
+    status.textContent=e.message;
+    status.className='bad';
+    el('mode').textContent='';
+    submit.removeAttribute('href');
+    submit.setAttribute('aria-disabled','true');
+    save.disabled=true;
+  }
+}
+let imported;
+function selected(){return palettes[menu.selectedIndex] || imported}
+function reset(){
+  const [name,...values]=selected();
+  title.value=name;
+  inputs.forEach(({input},i)=>input.value=values[i]);
+  refresh();
+}
+for(const [name] of palettes) menu.add(new Option(name));
+menu.value='Halo Blue';
+function openPalette(source){
+  const next=readPalette(source);
+  if(!imported) menu.add(new Option('Opened palette'));
+  imported=next;
+  menu.selectedIndex=palettes.length;
+  reset();
+  el('notice').textContent='Loaded '+next[0]+'.';
+  el('notice').className='';
+}
+function reportError(error){
+  el('notice').textContent=error.message;
+  el('notice').className='bad';
+}
+el('read').onclick=()=>{
+  try{ openPalette(el('data').value); }catch(e){ reportError(e); }
+};
+el('local').onchange=async event=>{
+  const file=event.target.files[0];
+  if(!file) return;
+  event.target.value='';
+  try{
+    if(file.size>16384) throw Error('Use a studio theme up to 16 KB.');
+    openPalette(await file.text());
+  }catch(e){reportError(e)}
+};
+menu.onchange=reset;
+el('reset').onclick=reset;
+title.oninput=refresh;
+save.onclick=()=>{
+  const current=row();
+  const url=URL.createObjectURL(new Blob([theme(current)],{type:'text/css;charset=utf-8'}));
+  const a=document.createElement('a');
+  a.href=url;
+  a.download=filename(current[0]);
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+};
+el('guide').addEventListener('toggle',()=>{if(el('guide').open) el('guide').scrollIntoView({block:'nearest'})});
+document.querySelector('header a').onclick=()=>{el('guide').open=true};
+reset();
+</script>
+</body>
+</html>

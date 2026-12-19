@@ -1,0 +1,50 @@
+/**
+ * @name Wattle
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #101C17;
+  --bg-secondary: #16261E;
+  --bg-primary: #1C3025;
+  --bg-elevated: #263D30;
+  --background-surface-higher: #263D30;
+  --background-surface-highest: #263D30;
+  --input-background-default: #263D30;
+  --text-normal: #F7F1DE;
+  --text-strong: #F7F1DE;
+  --header-primary: #F7F1DE;
+  --icon-strong: #F7F1DE;
+  --text-muted: #B7C6AD;
+  --header-secondary: #B7C6AD;
+  --icon-muted: #B7C6AD;
+  --input-placeholder-text-default: #B7C6AD;
+  --accent-color: #F2CA58;
+  --text-link: #F2CA58;
+  --focus-primary: #F2CA58;
+  --text-danger: #FF9B90;
+  --icon-danger: #FF9B90;
+  --text-feedback-critical: #FF9B90;
+  --icon-feedback-critical: #FF9B90;
+  --control-primary-background-default: #F2CA58;
+  --control-primary-text-default: #101C17;
+  --control-primary-icon-default: #101C17;
+  --control-secondary-background-default: #16261E;
+  --control-secondary-text-default: #F7F1DE;
+  --control-secondary-icon-default: #F7F1DE;
+  --control-primary-background-hover: #F7F1DE;
+  --control-primary-text-hover: #101C17;
+  --control-primary-icon-hover: #101C17;
+  --control-secondary-background-hover: #263D30;
+  --control-secondary-text-hover: #F7F1DE;
+  --control-secondary-icon-hover: #F7F1DE;
+  --control-primary-background-active: #F7F1DE;
+  --control-primary-text-active: #101C17;
+  --control-primary-icon-active: #101C17;
+  --control-secondary-background-active: #263D30;
+  --control-secondary-text-active: #F7F1DE;
+  --control-secondary-icon-active: #F7F1DE;
+  --button-filled-brand-text: #101C17;
+  --button-filled-brand-background-hover: #F7F1DE;
+  --button-filled-brand-background-active: #F7F1DE;
+}

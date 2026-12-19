@@ -1,0 +1,50 @@
+/**
+ * @name Halo Blue
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #080C17;
+  --bg-secondary: #0D1425;
+  --bg-primary: #111A30;
+  --bg-elevated: #192541;
+  --background-surface-higher: #192541;
+  --background-surface-highest: #192541;
+  --input-background-default: #192541;
+  --text-normal: #EFF4FF;
+  --text-strong: #EFF4FF;
+  --header-primary: #EFF4FF;
+  --icon-strong: #EFF4FF;
+  --text-muted: #A5B6D9;
+  --header-secondary: #A5B6D9;
+  --icon-muted: #A5B6D9;
+  --input-placeholder-text-default: #A5B6D9;
+  --accent-color: #7695FF;
+  --text-link: #7695FF;
+  --focus-primary: #7695FF;
+  --text-danger: #FF8294;
+  --icon-danger: #FF8294;
+  --text-feedback-critical: #FF8294;
+  --icon-feedback-critical: #FF8294;
+  --control-primary-background-default: #7695FF;
+  --control-primary-text-default: #080C17;
+  --control-primary-icon-default: #080C17;
+  --control-secondary-background-default: #0D1425;
+  --control-secondary-text-default: #EFF4FF;
+  --control-secondary-icon-default: #EFF4FF;
+  --control-primary-background-hover: #EFF4FF;
+  --control-primary-text-hover: #080C17;
+  --control-primary-icon-hover: #080C17;
+  --control-secondary-background-hover: #192541;
+  --control-secondary-text-hover: #EFF4FF;
+  --control-secondary-icon-hover: #EFF4FF;
+  --control-primary-background-active: #EFF4FF;
+  --control-primary-text-active: #080C17;
+  --control-primary-icon-active: #080C17;
+  --control-secondary-background-active: #192541;
+  --control-secondary-text-active: #EFF4FF;
+  --control-secondary-icon-active: #EFF4FF;
+  --button-filled-brand-text: #080C17;
+  --button-filled-brand-background-hover: #EFF4FF;
+  --button-filled-brand-background-active: #EFF4FF;
+}

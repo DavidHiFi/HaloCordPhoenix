@@ -1,0 +1,50 @@
+/**
+ * @name Dracula
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #191A21;
+  --bg-secondary: #21222C;
+  --bg-primary: #282A36;
+  --bg-elevated: #343746;
+  --background-surface-higher: #343746;
+  --background-surface-highest: #343746;
+  --input-background-default: #343746;
+  --text-normal: #F8F8F2;
+  --text-strong: #F8F8F2;
+  --header-primary: #F8F8F2;
+  --icon-strong: #F8F8F2;
+  --text-muted: #A6AED2;
+  --header-secondary: #A6AED2;
+  --icon-muted: #A6AED2;
+  --input-placeholder-text-default: #A6AED2;
+  --accent-color: #BD93F9;
+  --text-link: #BD93F9;
+  --focus-primary: #BD93F9;
+  --text-danger: #FF7979;
+  --icon-danger: #FF7979;
+  --text-feedback-critical: #FF7979;
+  --icon-feedback-critical: #FF7979;
+  --control-primary-background-default: #BD93F9;
+  --control-primary-text-default: #191A21;
+  --control-primary-icon-default: #191A21;
+  --control-secondary-background-default: #21222C;
+  --control-secondary-text-default: #F8F8F2;
+  --control-secondary-icon-default: #F8F8F2;
+  --control-primary-background-hover: #F8F8F2;
+  --control-primary-text-hover: #191A21;
+  --control-primary-icon-hover: #191A21;
+  --control-secondary-background-hover: #343746;
+  --control-secondary-text-hover: #F8F8F2;
+  --control-secondary-icon-hover: #F8F8F2;
+  --control-primary-background-active: #F8F8F2;
+  --control-primary-text-active: #191A21;
+  --control-primary-icon-active: #191A21;
+  --control-secondary-background-active: #343746;
+  --control-secondary-text-active: #F8F8F2;
+  --control-secondary-icon-active: #F8F8F2;
+  --button-filled-brand-text: #191A21;
+  --button-filled-brand-background-hover: #F8F8F2;
+  --button-filled-brand-background-active: #F8F8F2;
+}

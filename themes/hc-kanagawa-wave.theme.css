@@ -1,0 +1,50 @@
+/**
+ * @name Kanagawa Wave
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #16161D;
+  --bg-secondary: #1F1F28;
+  --bg-primary: #22222A;
+  --bg-elevated: #2A2A37;
+  --background-surface-higher: #2A2A37;
+  --background-surface-highest: #2A2A37;
+  --input-background-default: #2A2A37;
+  --text-normal: #DCD7BA;
+  --text-strong: #DCD7BA;
+  --header-primary: #DCD7BA;
+  --icon-strong: #DCD7BA;
+  --text-muted: #A6A69C;
+  --header-secondary: #A6A69C;
+  --icon-muted: #A6A69C;
+  --input-placeholder-text-default: #A6A69C;
+  --accent-color: #7E9CD8;
+  --text-link: #7E9CD8;
+  --focus-primary: #7E9CD8;
+  --text-danger: #E88C91;
+  --icon-danger: #E88C91;
+  --text-feedback-critical: #E88C91;
+  --icon-feedback-critical: #E88C91;
+  --control-primary-background-default: #7E9CD8;
+  --control-primary-text-default: #16161D;
+  --control-primary-icon-default: #16161D;
+  --control-secondary-background-default: #1F1F28;
+  --control-secondary-text-default: #DCD7BA;
+  --control-secondary-icon-default: #DCD7BA;
+  --control-primary-background-hover: #DCD7BA;
+  --control-primary-text-hover: #16161D;
+  --control-primary-icon-hover: #16161D;
+  --control-secondary-background-hover: #2A2A37;
+  --control-secondary-text-hover: #DCD7BA;
+  --control-secondary-icon-hover: #DCD7BA;
+  --control-primary-background-active: #DCD7BA;
+  --control-primary-text-active: #16161D;
+  --control-primary-icon-active: #16161D;
+  --control-secondary-background-active: #2A2A37;
+  --control-secondary-text-active: #DCD7BA;
+  --control-secondary-icon-active: #DCD7BA;
+  --button-filled-brand-text: #16161D;
+  --button-filled-brand-background-hover: #DCD7BA;
+  --button-filled-brand-background-active: #DCD7BA;
+}

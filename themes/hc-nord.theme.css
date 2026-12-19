@@ -1,0 +1,50 @@
+/**
+ * @name Nord
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #2E3440;
+  --bg-secondary: #353C4A;
+  --bg-primary: #3B4252;
+  --bg-elevated: #3F4758;
+  --background-surface-higher: #3F4758;
+  --background-surface-highest: #3F4758;
+  --input-background-default: #3F4758;
+  --text-normal: #ECEFF4;
+  --text-strong: #ECEFF4;
+  --header-primary: #ECEFF4;
+  --icon-strong: #ECEFF4;
+  --text-muted: #B8C2D5;
+  --header-secondary: #B8C2D5;
+  --icon-muted: #B8C2D5;
+  --input-placeholder-text-default: #B8C2D5;
+  --accent-color: #88C0D0;
+  --text-link: #88C0D0;
+  --focus-primary: #88C0D0;
+  --text-danger: #F9ABB4;
+  --icon-danger: #F9ABB4;
+  --text-feedback-critical: #F9ABB4;
+  --icon-feedback-critical: #F9ABB4;
+  --control-primary-background-default: #88C0D0;
+  --control-primary-text-default: #2E3440;
+  --control-primary-icon-default: #2E3440;
+  --control-secondary-background-default: #353C4A;
+  --control-secondary-text-default: #ECEFF4;
+  --control-secondary-icon-default: #ECEFF4;
+  --control-primary-background-hover: #ECEFF4;
+  --control-primary-text-hover: #2E3440;
+  --control-primary-icon-hover: #2E3440;
+  --control-secondary-background-hover: #3F4758;
+  --control-secondary-text-hover: #ECEFF4;
+  --control-secondary-icon-hover: #ECEFF4;
+  --control-primary-background-active: #ECEFF4;
+  --control-primary-text-active: #2E3440;
+  --control-primary-icon-active: #2E3440;
+  --control-secondary-background-active: #3F4758;
+  --control-secondary-text-active: #ECEFF4;
+  --control-secondary-icon-active: #ECEFF4;
+  --button-filled-brand-text: #2E3440;
+  --button-filled-brand-background-hover: #ECEFF4;
+  --button-filled-brand-background-active: #ECEFF4;
+}

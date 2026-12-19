@@ -1,0 +1,50 @@
+/**
+ * @name Catppuccin Macchiato
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #181926;
+  --bg-secondary: #1E2030;
+  --bg-primary: #24273A;
+  --bg-elevated: #363A4F;
+  --background-surface-higher: #363A4F;
+  --background-surface-highest: #363A4F;
+  --input-background-default: #363A4F;
+  --text-normal: #CAD3F5;
+  --text-strong: #CAD3F5;
+  --header-primary: #CAD3F5;
+  --icon-strong: #CAD3F5;
+  --text-muted: #A5ADCB;
+  --header-secondary: #A5ADCB;
+  --icon-muted: #A5ADCB;
+  --input-placeholder-text-default: #A5ADCB;
+  --accent-color: #8BD5CA;
+  --text-link: #8BD5CA;
+  --focus-primary: #8BD5CA;
+  --text-danger: #ED8796;
+  --icon-danger: #ED8796;
+  --text-feedback-critical: #ED8796;
+  --icon-feedback-critical: #ED8796;
+  --control-primary-background-default: #8BD5CA;
+  --control-primary-text-default: #181926;
+  --control-primary-icon-default: #181926;
+  --control-secondary-background-default: #1E2030;
+  --control-secondary-text-default: #CAD3F5;
+  --control-secondary-icon-default: #CAD3F5;
+  --control-primary-background-hover: #CAD3F5;
+  --control-primary-text-hover: #181926;
+  --control-primary-icon-hover: #181926;
+  --control-secondary-background-hover: #363A4F;
+  --control-secondary-text-hover: #CAD3F5;
+  --control-secondary-icon-hover: #CAD3F5;
+  --control-primary-background-active: #CAD3F5;
+  --control-primary-text-active: #181926;
+  --control-primary-icon-active: #181926;
+  --control-secondary-background-active: #363A4F;
+  --control-secondary-text-active: #CAD3F5;
+  --control-secondary-icon-active: #CAD3F5;
+  --button-filled-brand-text: #181926;
+  --button-filled-brand-background-hover: #CAD3F5;
+  --button-filled-brand-background-active: #CAD3F5;
+}

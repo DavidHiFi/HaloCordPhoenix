@@ -1,0 +1,50 @@
+/**
+ * @name Catppuccin Frappe
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #232634;
+  --bg-secondary: #292C3C;
+  --bg-primary: #303446;
+  --bg-elevated: #393D50;
+  --background-surface-higher: #393D50;
+  --background-surface-highest: #393D50;
+  --input-background-default: #393D50;
+  --text-normal: #C6D0F5;
+  --text-strong: #C6D0F5;
+  --header-primary: #C6D0F5;
+  --icon-strong: #C6D0F5;
+  --text-muted: #B5BFE2;
+  --header-secondary: #B5BFE2;
+  --icon-muted: #B5BFE2;
+  --input-placeholder-text-default: #B5BFE2;
+  --accent-color: #EF9F76;
+  --text-link: #EF9F76;
+  --focus-primary: #EF9F76;
+  --text-danger: #F6989C;
+  --icon-danger: #F6989C;
+  --text-feedback-critical: #F6989C;
+  --icon-feedback-critical: #F6989C;
+  --control-primary-background-default: #EF9F76;
+  --control-primary-text-default: #232634;
+  --control-primary-icon-default: #232634;
+  --control-secondary-background-default: #292C3C;
+  --control-secondary-text-default: #C6D0F5;
+  --control-secondary-icon-default: #C6D0F5;
+  --control-primary-background-hover: #C6D0F5;
+  --control-primary-text-hover: #232634;
+  --control-primary-icon-hover: #232634;
+  --control-secondary-background-hover: #393D50;
+  --control-secondary-text-hover: #C6D0F5;
+  --control-secondary-icon-hover: #C6D0F5;
+  --control-primary-background-active: #C6D0F5;
+  --control-primary-text-active: #232634;
+  --control-primary-icon-active: #232634;
+  --control-secondary-background-active: #393D50;
+  --control-secondary-text-active: #C6D0F5;
+  --control-secondary-icon-active: #C6D0F5;
+  --button-filled-brand-text: #232634;
+  --button-filled-brand-background-hover: #C6D0F5;
+  --button-filled-brand-background-active: #C6D0F5;
+}

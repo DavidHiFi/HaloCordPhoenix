@@ -1,0 +1,50 @@
+/**
+ * @name Halo OLED
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #000000;
+  --bg-secondary: #080C09;
+  --bg-primary: #000000;
+  --bg-elevated: #101A13;
+  --background-surface-higher: #101A13;
+  --background-surface-highest: #101A13;
+  --input-background-default: #101A13;
+  --text-normal: #EEFFF1;
+  --text-strong: #EEFFF1;
+  --header-primary: #EEFFF1;
+  --icon-strong: #EEFFF1;
+  --text-muted: #A4C5A9;
+  --header-secondary: #A4C5A9;
+  --icon-muted: #A4C5A9;
+  --input-placeholder-text-default: #A4C5A9;
+  --accent-color: #4DFF88;
+  --text-link: #4DFF88;
+  --focus-primary: #4DFF88;
+  --text-danger: #FFA2AA;
+  --icon-danger: #FFA2AA;
+  --text-feedback-critical: #FFA2AA;
+  --icon-feedback-critical: #FFA2AA;
+  --control-primary-background-default: #4DFF88;
+  --control-primary-text-default: #000000;
+  --control-primary-icon-default: #000000;
+  --control-secondary-background-default: #080C09;
+  --control-secondary-text-default: #EEFFF1;
+  --control-secondary-icon-default: #EEFFF1;
+  --control-primary-background-hover: #EEFFF1;
+  --control-primary-text-hover: #000000;
+  --control-primary-icon-hover: #000000;
+  --control-secondary-background-hover: #101A13;
+  --control-secondary-text-hover: #EEFFF1;
+  --control-secondary-icon-hover: #EEFFF1;
+  --control-primary-background-active: #EEFFF1;
+  --control-primary-text-active: #000000;
+  --control-primary-icon-active: #000000;
+  --control-secondary-background-active: #101A13;
+  --control-secondary-text-active: #EEFFF1;
+  --control-secondary-icon-active: #EEFFF1;
+  --button-filled-brand-text: #000000;
+  --button-filled-brand-background-hover: #EEFFF1;
+  --button-filled-brand-background-active: #EEFFF1;
+}

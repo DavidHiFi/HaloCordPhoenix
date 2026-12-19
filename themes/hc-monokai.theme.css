@@ -1,0 +1,50 @@
+/**
+ * @name Monokai
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #1B1C16;
+  --bg-secondary: #22231C;
+  --bg-primary: #272822;
+  --bg-elevated: #34352C;
+  --background-surface-higher: #34352C;
+  --background-surface-highest: #34352C;
+  --input-background-default: #34352C;
+  --text-normal: #F8F8F2;
+  --text-strong: #F8F8F2;
+  --header-primary: #F8F8F2;
+  --icon-strong: #F8F8F2;
+  --text-muted: #A6A58F;
+  --header-secondary: #A6A58F;
+  --icon-muted: #A6A58F;
+  --input-placeholder-text-default: #A6A58F;
+  --accent-color: #A6E22E;
+  --text-link: #A6E22E;
+  --focus-primary: #A6E22E;
+  --text-danger: #FF719F;
+  --icon-danger: #FF719F;
+  --text-feedback-critical: #FF719F;
+  --icon-feedback-critical: #FF719F;
+  --control-primary-background-default: #A6E22E;
+  --control-primary-text-default: #1B1C16;
+  --control-primary-icon-default: #1B1C16;
+  --control-secondary-background-default: #22231C;
+  --control-secondary-text-default: #F8F8F2;
+  --control-secondary-icon-default: #F8F8F2;
+  --control-primary-background-hover: #F8F8F2;
+  --control-primary-text-hover: #1B1C16;
+  --control-primary-icon-hover: #1B1C16;
+  --control-secondary-background-hover: #34352C;
+  --control-secondary-text-hover: #F8F8F2;
+  --control-secondary-icon-hover: #F8F8F2;
+  --control-primary-background-active: #F8F8F2;
+  --control-primary-text-active: #1B1C16;
+  --control-primary-icon-active: #1B1C16;
+  --control-secondary-background-active: #34352C;
+  --control-secondary-text-active: #F8F8F2;
+  --control-secondary-icon-active: #F8F8F2;
+  --button-filled-brand-text: #1B1C16;
+  --button-filled-brand-background-hover: #F8F8F2;
+  --button-filled-brand-background-active: #F8F8F2;
+}

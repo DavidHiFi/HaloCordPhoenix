@@ -1,0 +1,50 @@
+/**
+ * @name Halo Paper
+ * @mode light
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #E8E5DF;
+  --bg-secondary: #F1EFEA;
+  --bg-primary: #FAF9F6;
+  --bg-elevated: #FFFFFF;
+  --background-surface-higher: #FFFFFF;
+  --background-surface-highest: #FFFFFF;
+  --input-background-default: #FFFFFF;
+  --text-normal: #181716;
+  --text-strong: #181716;
+  --header-primary: #181716;
+  --icon-strong: #181716;
+  --text-muted: #494641;
+  --header-secondary: #494641;
+  --icon-muted: #494641;
+  --input-placeholder-text-default: #494641;
+  --accent-color: #17447C;
+  --text-link: #17447C;
+  --focus-primary: #17447C;
+  --text-danger: #801F2D;
+  --icon-danger: #801F2D;
+  --text-feedback-critical: #801F2D;
+  --icon-feedback-critical: #801F2D;
+  --control-primary-background-default: #17447C;
+  --control-primary-text-default: #E8E5DF;
+  --control-primary-icon-default: #E8E5DF;
+  --control-secondary-background-default: #F1EFEA;
+  --control-secondary-text-default: #181716;
+  --control-secondary-icon-default: #181716;
+  --control-primary-background-hover: #181716;
+  --control-primary-text-hover: #E8E5DF;
+  --control-primary-icon-hover: #E8E5DF;
+  --control-secondary-background-hover: #FFFFFF;
+  --control-secondary-text-hover: #181716;
+  --control-secondary-icon-hover: #181716;
+  --control-primary-background-active: #181716;
+  --control-primary-text-active: #E8E5DF;
+  --control-primary-icon-active: #E8E5DF;
+  --control-secondary-background-active: #FFFFFF;
+  --control-secondary-text-active: #181716;
+  --control-secondary-icon-active: #181716;
+  --button-filled-brand-text: #E8E5DF;
+  --button-filled-brand-background-hover: #181716;
+  --button-filled-brand-background-active: #181716;
+}

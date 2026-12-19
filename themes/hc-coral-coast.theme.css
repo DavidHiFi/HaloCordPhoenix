@@ -1,0 +1,50 @@
+/**
+ * @name Coral Coast
+ * @mode light
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #CDE8DF;
+  --bg-secondary: #DDF0E8;
+  --bg-primary: #F2FAF6;
+  --bg-elevated: #FFFFFF;
+  --background-surface-higher: #FFFFFF;
+  --background-surface-highest: #FFFFFF;
+  --input-background-default: #FFFFFF;
+  --text-normal: #203D36;
+  --text-strong: #203D36;
+  --header-primary: #203D36;
+  --icon-strong: #203D36;
+  --text-muted: #4A625A;
+  --header-secondary: #4A625A;
+  --icon-muted: #4A625A;
+  --input-placeholder-text-default: #4A625A;
+  --accent-color: #963B2E;
+  --text-link: #963B2E;
+  --focus-primary: #963B2E;
+  --text-danger: #91253C;
+  --icon-danger: #91253C;
+  --text-feedback-critical: #91253C;
+  --icon-feedback-critical: #91253C;
+  --control-primary-background-default: #963B2E;
+  --control-primary-text-default: #CDE8DF;
+  --control-primary-icon-default: #CDE8DF;
+  --control-secondary-background-default: #DDF0E8;
+  --control-secondary-text-default: #203D36;
+  --control-secondary-icon-default: #203D36;
+  --control-primary-background-hover: #203D36;
+  --control-primary-text-hover: #CDE8DF;
+  --control-primary-icon-hover: #CDE8DF;
+  --control-secondary-background-hover: #FFFFFF;
+  --control-secondary-text-hover: #203D36;
+  --control-secondary-icon-hover: #203D36;
+  --control-primary-background-active: #203D36;
+  --control-primary-text-active: #CDE8DF;
+  --control-primary-icon-active: #CDE8DF;
+  --control-secondary-background-active: #FFFFFF;
+  --control-secondary-text-active: #203D36;
+  --control-secondary-icon-active: #203D36;
+  --button-filled-brand-text: #CDE8DF;
+  --button-filled-brand-background-hover: #203D36;
+  --button-filled-brand-background-active: #203D36;
+}

@@ -1,0 +1,50 @@
+/**
+ * @name Tokyo Night
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #16161E;
+  --bg-secondary: #1A1B26;
+  --bg-primary: #24283B;
+  --bg-elevated: #292E42;
+  --background-surface-higher: #292E42;
+  --background-surface-highest: #292E42;
+  --input-background-default: #292E42;
+  --text-normal: #C0CAF5;
+  --text-strong: #C0CAF5;
+  --header-primary: #C0CAF5;
+  --icon-strong: #C0CAF5;
+  --text-muted: #9AA5CE;
+  --header-secondary: #9AA5CE;
+  --icon-muted: #9AA5CE;
+  --input-placeholder-text-default: #9AA5CE;
+  --accent-color: #7AA2F7;
+  --text-link: #7AA2F7;
+  --focus-primary: #7AA2F7;
+  --text-danger: #F7768E;
+  --icon-danger: #F7768E;
+  --text-feedback-critical: #F7768E;
+  --icon-feedback-critical: #F7768E;
+  --control-primary-background-default: #7AA2F7;
+  --control-primary-text-default: #16161E;
+  --control-primary-icon-default: #16161E;
+  --control-secondary-background-default: #1A1B26;
+  --control-secondary-text-default: #C0CAF5;
+  --control-secondary-icon-default: #C0CAF5;
+  --control-primary-background-hover: #C0CAF5;
+  --control-primary-text-hover: #16161E;
+  --control-primary-icon-hover: #16161E;
+  --control-secondary-background-hover: #292E42;
+  --control-secondary-text-hover: #C0CAF5;
+  --control-secondary-icon-hover: #C0CAF5;
+  --control-primary-background-active: #C0CAF5;
+  --control-primary-text-active: #16161E;
+  --control-primary-icon-active: #16161E;
+  --control-secondary-background-active: #292E42;
+  --control-secondary-text-active: #C0CAF5;
+  --control-secondary-icon-active: #C0CAF5;
+  --button-filled-brand-text: #16161E;
+  --button-filled-brand-background-hover: #C0CAF5;
+  --button-filled-brand-background-active: #C0CAF5;
+}

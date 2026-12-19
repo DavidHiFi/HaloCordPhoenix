@@ -1,0 +1,50 @@
+/**
+ * @name Catppuccin Mocha
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #11111B;
+  --bg-secondary: #181825;
+  --bg-primary: #1E1E2E;
+  --bg-elevated: #313244;
+  --background-surface-higher: #313244;
+  --background-surface-highest: #313244;
+  --input-background-default: #313244;
+  --text-normal: #CDD6F4;
+  --text-strong: #CDD6F4;
+  --header-primary: #CDD6F4;
+  --icon-strong: #CDD6F4;
+  --text-muted: #A6ADC8;
+  --header-secondary: #A6ADC8;
+  --icon-muted: #A6ADC8;
+  --input-placeholder-text-default: #A6ADC8;
+  --accent-color: #CBA6F7;
+  --text-link: #CBA6F7;
+  --focus-primary: #CBA6F7;
+  --text-danger: #F38BA8;
+  --icon-danger: #F38BA8;
+  --text-feedback-critical: #F38BA8;
+  --icon-feedback-critical: #F38BA8;
+  --control-primary-background-default: #CBA6F7;
+  --control-primary-text-default: #11111B;
+  --control-primary-icon-default: #11111B;
+  --control-secondary-background-default: #181825;
+  --control-secondary-text-default: #CDD6F4;
+  --control-secondary-icon-default: #CDD6F4;
+  --control-primary-background-hover: #CDD6F4;
+  --control-primary-text-hover: #11111B;
+  --control-primary-icon-hover: #11111B;
+  --control-secondary-background-hover: #313244;
+  --control-secondary-text-hover: #CDD6F4;
+  --control-secondary-icon-hover: #CDD6F4;
+  --control-primary-background-active: #CDD6F4;
+  --control-primary-text-active: #11111B;
+  --control-primary-icon-active: #11111B;
+  --control-secondary-background-active: #313244;
+  --control-secondary-text-active: #CDD6F4;
+  --control-secondary-icon-active: #CDD6F4;
+  --button-filled-brand-text: #11111B;
+  --button-filled-brand-background-hover: #CDD6F4;
+  --button-filled-brand-background-active: #CDD6F4;
+}

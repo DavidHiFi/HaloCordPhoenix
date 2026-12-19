@@ -1,0 +1,31 @@
+name: Verify community themes
+on:
+  push:
+    branches: [community-themes]
+  pull_request:
+    branches: [community-themes]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out palette data and studio
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check all generated files and failure cases
+        run: |
+          node build.cjs --check
+          node --test checks/themes.test.cjs
+      - name: Check out the reference HaloCord client
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f3dcab4b8668ea25f1dd80e1b31415f45e22c963
+          path: reference
+          persist-credentials: false
+      - name: Exercise the native reader without touching a real profile
+        run: node checks/verify-native.cjs reference

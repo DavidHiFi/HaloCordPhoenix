@@ -1,0 +1,50 @@
+/**
+ * @name Catppuccin Latte
+ * @mode light
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #DCE0E8;
+  --bg-secondary: #E6E9EF;
+  --bg-primary: #EFF1F5;
+  --bg-elevated: #F8F9FC;
+  --background-surface-higher: #F8F9FC;
+  --background-surface-highest: #F8F9FC;
+  --input-background-default: #F8F9FC;
+  --text-normal: #4C4F69;
+  --text-strong: #4C4F69;
+  --header-primary: #4C4F69;
+  --icon-strong: #4C4F69;
+  --text-muted: #555B72;
+  --header-secondary: #555B72;
+  --icon-muted: #555B72;
+  --input-placeholder-text-default: #555B72;
+  --accent-color: #1749A8;
+  --text-link: #1749A8;
+  --focus-primary: #1749A8;
+  --text-danger: #A51D42;
+  --icon-danger: #A51D42;
+  --text-feedback-critical: #A51D42;
+  --icon-feedback-critical: #A51D42;
+  --control-primary-background-default: #1749A8;
+  --control-primary-text-default: #DCE0E8;
+  --control-primary-icon-default: #DCE0E8;
+  --control-secondary-background-default: #E6E9EF;
+  --control-secondary-text-default: #4C4F69;
+  --control-secondary-icon-default: #4C4F69;
+  --control-primary-background-hover: #4C4F69;
+  --control-primary-text-hover: #DCE0E8;
+  --control-primary-icon-hover: #DCE0E8;
+  --control-secondary-background-hover: #F8F9FC;
+  --control-secondary-text-hover: #4C4F69;
+  --control-secondary-icon-hover: #4C4F69;
+  --control-primary-background-active: #4C4F69;
+  --control-primary-text-active: #DCE0E8;
+  --control-primary-icon-active: #DCE0E8;
+  --control-secondary-background-active: #F8F9FC;
+  --control-secondary-text-active: #4C4F69;
+  --control-secondary-icon-active: #4C4F69;
+  --button-filled-brand-text: #DCE0E8;
+  --button-filled-brand-background-hover: #4C4F69;
+  --button-filled-brand-background-active: #4C4F69;
+}

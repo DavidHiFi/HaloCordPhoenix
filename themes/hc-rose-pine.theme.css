@@ -1,0 +1,50 @@
+/**
+ * @name Rose Pine
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #191724;
+  --bg-secondary: #1F1D2E;
+  --bg-primary: #191724;
+  --bg-elevated: #26233A;
+  --background-surface-higher: #26233A;
+  --background-surface-highest: #26233A;
+  --input-background-default: #26233A;
+  --text-normal: #E0DEF4;
+  --text-strong: #E0DEF4;
+  --header-primary: #E0DEF4;
+  --icon-strong: #E0DEF4;
+  --text-muted: #A09CB8;
+  --header-secondary: #A09CB8;
+  --icon-muted: #A09CB8;
+  --input-placeholder-text-default: #A09CB8;
+  --accent-color: #C4A7E7;
+  --text-link: #C4A7E7;
+  --focus-primary: #C4A7E7;
+  --text-danger: #EB6F92;
+  --icon-danger: #EB6F92;
+  --text-feedback-critical: #EB6F92;
+  --icon-feedback-critical: #EB6F92;
+  --control-primary-background-default: #C4A7E7;
+  --control-primary-text-default: #191724;
+  --control-primary-icon-default: #191724;
+  --control-secondary-background-default: #1F1D2E;
+  --control-secondary-text-default: #E0DEF4;
+  --control-secondary-icon-default: #E0DEF4;
+  --control-primary-background-hover: #E0DEF4;
+  --control-primary-text-hover: #191724;
+  --control-primary-icon-hover: #191724;
+  --control-secondary-background-hover: #26233A;
+  --control-secondary-text-hover: #E0DEF4;
+  --control-secondary-icon-hover: #E0DEF4;
+  --control-primary-background-active: #E0DEF4;
+  --control-primary-text-active: #191724;
+  --control-primary-icon-active: #191724;
+  --control-secondary-background-active: #26233A;
+  --control-secondary-text-active: #E0DEF4;
+  --control-secondary-icon-active: #E0DEF4;
+  --button-filled-brand-text: #191724;
+  --button-filled-brand-background-hover: #E0DEF4;
+  --button-filled-brand-background-active: #E0DEF4;
+}

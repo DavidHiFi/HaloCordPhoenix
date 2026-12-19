@@ -1,0 +1,50 @@
+/**
+ * @name One Dark
+ * @mode dark
+ * @version 1.0.0
+ */
+:root {
+  --bg-tertiary: #181A1F;
+  --bg-secondary: #21252B;
+  --bg-primary: #282C34;
+  --bg-elevated: #343A46;
+  --background-surface-higher: #343A46;
+  --background-surface-highest: #343A46;
+  --input-background-default: #343A46;
+  --text-normal: #E6E9EF;
+  --text-strong: #E6E9EF;
+  --header-primary: #E6E9EF;
+  --icon-strong: #E6E9EF;
+  --text-muted: #A0A9B8;
+  --header-secondary: #A0A9B8;
+  --icon-muted: #A0A9B8;
+  --input-placeholder-text-default: #A0A9B8;
+  --accent-color: #79B8FF;
+  --text-link: #79B8FF;
+  --focus-primary: #79B8FF;
+  --text-danger: #FF858F;
+  --icon-danger: #FF858F;
+  --text-feedback-critical: #FF858F;
+  --icon-feedback-critical: #FF858F;
+  --control-primary-background-default: #79B8FF;
+  --control-primary-text-default: #181A1F;
+  --control-primary-icon-default: #181A1F;
+  --control-secondary-background-default: #21252B;
+  --control-secondary-text-default: #E6E9EF;
+  --control-secondary-icon-default: #E6E9EF;
+  --control-primary-background-hover: #E6E9EF;
+  --control-primary-text-hover: #181A1F;
+  --control-primary-icon-hover: #181A1F;
+  --control-secondary-background-hover: #343A46;
+  --control-secondary-text-hover: #E6E9EF;
+  --control-secondary-icon-hover: #E6E9EF;
+  --control-primary-background-active: #E6E9EF;
+  --control-primary-text-active: #181A1F;
+  --control-primary-icon-active: #181A1F;
+  --control-secondary-background-active: #343A46;
+  --control-secondary-text-active: #E6E9EF;
+  --control-secondary-icon-active: #E6E9EF;
+  --button-filled-brand-text: #181A1F;
+  --button-filled-brand-background-hover: #E6E9EF;
+  --button-filled-brand-background-active: #E6E9EF;
+}
