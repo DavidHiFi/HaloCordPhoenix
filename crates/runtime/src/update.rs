@@ -125,7 +125,7 @@ impl Channel {
    }
 
    /// The channel this build was published on. Prerelease builds carry
-   /// `-pre.<run>` in their version (`build.rs`).
+   /// `-pre.<run>` or `-dev.<run>` in their version (`build.rs`).
    #[must_use]
    pub fn of_build() -> Self {
       Self::of_version(VERSION)
@@ -134,7 +134,7 @@ impl Channel {
    /// The channel loader `version` was published on.
    #[must_use]
    pub fn of_version(version: &str) -> Self {
-      if version.contains("-pre.") {
+      if version.contains("-pre.") || version.contains("-dev.") {
          Self::Prerelease
       } else {
          Self::Stable
@@ -1566,6 +1566,7 @@ mod tests {
          Channel::of_version("2026.12.07.1200-abc1234"),
          Channel::Stable
       );
+      assert_eq!(Channel::of_version("2026.12.07.1200-abc1234-dev.42"), Channel::Prerelease);
       assert_eq!(
          Channel::of_version("2026.12.07.1200-abc1234-pre.42"),
          Channel::Prerelease

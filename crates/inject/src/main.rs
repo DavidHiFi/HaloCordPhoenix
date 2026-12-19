@@ -466,9 +466,9 @@ mod windows {
       }
 
       /// The channel loader `version` was published on: prerelease builds
-      /// carry `-pre.<run>`.
+      /// carry `-pre.<run>` or `-dev.<run>`.
       fn of_version(version: &str) -> Self {
-         if version.contains("-pre.") {
+         if version.contains("-pre.") || version.contains("-dev.") {
             Self::Prerelease
          } else {
             Self::Stable
@@ -1654,6 +1654,7 @@ mod windows {
             Channel::Prerelease.base("https://a.test"),
             "https://a.test/prerelease"
          );
+         assert_eq!(Channel::of_version("2026.12.07.1200-abc1234-dev.42"), Channel::Prerelease);
          assert_eq!(
             Channel::of_version("2026.12.07.1200-abc1234-pre.3"),
             Channel::Prerelease

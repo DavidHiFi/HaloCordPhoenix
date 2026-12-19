@@ -345,6 +345,7 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
          &[
             ("Stable", Action::Check(Channel::Stable), Look::Primary),
             ("Nightly", Action::Check(Channel::Nightly), Look::Plain),
+            ("Developer", Action::Check(Channel::Developer), Look::Plain),
             ("Close", Action::Close, Look::Plain),
          ]
       },
@@ -427,9 +428,9 @@ fn words(state: &State) -> (String, String) {
          (
             "Check for updates".into(),
             format!(
-               "Installed build   {}\n\nStable is recommended for daily use. Nightly includes \
-                recent changes and may have bugs. You can return to Stable here.\n\nChoose a \
-                channel to check. Nothing installs until you confirm.",
+               "Installed build   {}\n\nStable is for daily use. Nightly includes recent changes. \
+                Developer is for early testing and may be unstable.\n\nChoose a channel to check. \
+                You can return to Stable here.",
                state.installed.as_deref().map_or_else(||"None".to_owned(), updates::describe)
             ),
          )
@@ -485,7 +486,9 @@ fn scale(v: i32, dpi: u32) -> i32 {
 
 fn button_rects(screen: Screen, width: i32, height: i32, dpi: u32) -> Vec<Rect> {
    let count = buttons(screen).len() as i32;
-   let (w, h, gap, pad) = (scale(124, dpi), scale(38, dpi), scale(10, dpi), scale(PAD, dpi));
+   let (h, gap, pad) = (scale(38, dpi), scale(10, dpi), scale(PAD, dpi));
+   let available = width - 2 * pad - (count - 1) * gap;
+   let w = (available / count.max(1)).clamp(0, scale(124, dpi));
    let top = height - pad - h;
    (0..count)
       .map(|i| {
@@ -1113,7 +1116,23 @@ mod tests {
             let rects = button_rects(screen, scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
             assert_eq!(rects.len(), buttons(screen).len());
             assert!(rects.iter().all(|r| r.left >= scale(PAD, dpi)), "{screen:?} at {dpi}");
+            assert!(rects.iter().all(|r| r.right - r.left >= scale(100, dpi)), "{screen:?} at {dpi}");
+            assert!(rects.windows(2).all(|pair| pair[0].left > pair[1].right), "{screen:?} at {dpi}");
          }
+      }
+   }
+
+   #[test]
+   fn developer_is_opt_in_and_stable_is_accessible() {
+      let choices = buttons(Screen::Channels);
+      assert!(matches!(choices[0], ("Stable", Action::Check(Channel::Stable), Look::Primary)));
+      assert!(choices.iter().any(|choice| {
+         matches!(choice, ("Developer", Action::Check(Channel::Developer), Look::Plain))
+      }));
+      assert!(choices.iter().all(|(_, action, _)| *action != Action::Download));
+      assert!(buttons(Screen::Available).iter().any(|(_, action, _)| *action == Action::Download));
+      for screen in [Screen::Available, Screen::UpdateError] {
+         assert!(buttons(screen).iter().any(|(_, action, _)| *action == Action::Go(Screen::Channels)));
       }
    }
 

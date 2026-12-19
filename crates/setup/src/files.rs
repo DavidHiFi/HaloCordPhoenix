@@ -35,6 +35,13 @@ impl Payload<'_> {
    pub const fn is_empty(&self) -> bool {
       self.launcher.is_empty() || self.loader.is_empty()
    }
+
+   pub fn matches(&self, dir: &Path) -> bool {
+      !self.is_empty()
+         && (self.version.is_empty() || fs::read(dir.join(VERSION)).is_ok_and(|v| v == self.version.as_bytes()))
+         && fs::read(dir.join(halocord_paths::LAUNCHER)).is_ok_and(|v| v == self.launcher)
+         && fs::read(dir.join(LOADER)).is_ok_and(|v| v == self.loader)
+   }
 }
 
 // A scanner or a concurrent checksum can briefly hold an executable without
@@ -137,6 +144,9 @@ pub fn install(dir: &Path, payload: &Payload<'_>, setup: &Path) -> io::Result<()
       // Only advertise the new channel after all three binaries are ready.
       if !payload.version.is_empty() {
          place(dir, VERSION, payload.version.as_bytes(), &mut changes)?;
+      }
+      if !payload.matches(dir) {
+         return Err(io::Error::other("The installed files did not match Setup."));
       }
       Ok(())
    })();
@@ -258,6 +268,22 @@ mod tests {
       fs::create_dir_all(exe.parent().unwrap()).unwrap();
       fs::write(&exe, b"MZ setup").unwrap();
       exe
+   }
+
+   #[test]
+   fn a_missing_or_changed_component_needs_repair() {
+      let root = scratch("repair");
+      let setup = setup_exe(&root);
+      let dir = root.join("HaloCordPhoenix");
+      for name in [LOADER, halocord_paths::LAUNCHER, VERSION] {
+         install(&dir, &payload(), &setup).unwrap();
+         assert!(payload().matches(&dir));
+         fs::write(dir.join(name), b"wrong").unwrap();
+         assert!(!payload().matches(&dir));
+         fs::remove_file(dir.join(name)).unwrap();
+         assert!(!payload().matches(&dir));
+      }
+      fs::remove_dir_all(root).unwrap();
    }
 
    #[test]

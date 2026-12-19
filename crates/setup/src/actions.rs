@@ -55,6 +55,10 @@ pub fn installed() -> Option<String> {
    files::installed(&folder())
 }
 
+pub fn intact() -> bool {
+   payload().matches(&folder())
+}
+
 pub fn run(task: Task) -> Result<String, String> {
    match task {
       Task::Install => install(),
