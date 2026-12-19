@@ -68,7 +68,14 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         }
     }
     try {
-        if(!(Get-TestClient)) { Start-Process -FilePath $Program -WindowStyle Hidden }
+        if(!(Get-TestClient)) {
+            if ($Name -eq 'Portable') {
+                $shell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $worker=Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -ArgumentList (
+                    '-NoProfile -ExecutionPolicy Bypass -File "'+$Program+'" run'
+                )
+            } else { Start-Process -FilePath $Program -WindowStyle Hidden }
+        }
         # Discord's splash may hand off to a different process after an update.
         # Require a full uninterrupted interval on the final window. Don't relaunch.
         $lastWindow=''
@@ -107,7 +114,29 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         Start-Sleep 3
         Get-TestClient | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep 2
+        if ($worker -and !$worker.WaitForExit(10000)) {
+            $worker.Kill()
+            throw 'Portable command did not exit'
+        }
     }
+}
+function Install-TestPortable {
+    # Use the real payload just installed. Only GitHub's release metadata and
+    # download are local fixtures, so nothing is published by the test.
+    $payload=Join-Path $env:TEMP 'HaloCordPhoenix-Windows-x64.zip'
+    Compress-Archive -LiteralPath "$folder\HaloCordPhoenix.exe","$folder\phoenix.dll","$folder\version.txt" -DestinationPath $payload
+    $digest=(Get-FileHash $payload).Hash.ToLowerInvariant()
+    function Invoke-RestMethod {
+        param($Uri,$TimeoutSec,$UserAgent)
+        [pscustomobject]@{tag_name=$portableTag;draft=$false;prerelease=$true;published_at='2026-12-20'
+            assets=@([pscustomobject]@{name='HaloCordPhoenix-Windows-x64.zip';digest="sha256:$digest";size=(Get-Item $payload).Length})}
+    }
+    function Invoke-WebRequest {
+        param($Uri,[switch]$UseBasicParsing,$OutFile,$TimeoutSec)
+        Copy-Item -LiteralPath $payload -Destination $OutFile
+    }
+    & $tool install developer
+    if ((Get-FileHash "$portableDir\phoenix.dll").Hash -ne $hash) { throw 'Portable payload differs' }
 }
 $sig=Get-AuthenticodeSignature -FilePath $DiscordSetup
 if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=Discord Inc\.,'){throw 'Discord publisher check failed'}
@@ -169,9 +198,24 @@ if((Get-Content $personal -Raw) -ne 'keep'){throw 'Uninstall deleted personal da
 Confirm-Stock
 Invoke-Checked $Setup @('--install','--quiet')
 Confirm-Stock
+if ($Launch) {
+    $tool=Join-Path $PSScriptRoot 'HaloCord.ps1'
+    $portableTag='developer-333333333333'
+    $portableDir="$env:LOCALAPPDATA\HaloCordBuilds\$portableTag"
+    Install-TestPortable
+    $broken=Join-Path (Split-Path $prefs) 'broken-plugin.wasm'
+    [IO.File]::WriteAllText($broken,'incomplete plugin')
+}
 if($Launch -or $TestPC) { Confirm-Launch 'HaloCord' "$folder\HaloCordPhoenix.exe" "$phoenix\app" }
 Invoke-Checked $Setup @('--remove')
 if((Test-Path $loader) -or (Test-Path $apps)){throw 'Removal failed'}
 Confirm-Stock
 'Lifecycle checks passed'
-if($Launch) { Confirm-Launch 'Discord' $stockExe $exe.DirectoryName }
+if($Launch) {
+    Confirm-Launch 'Portable' $tool "$phoenix\app"
+    if ((Test-Path $loader) -or (Test-Path $apps) -or (Test-Path $shortcut)) { throw 'Portable launch reinstalled HaloCord' }
+    & $tool remove $portableTag
+    if ((Test-Path $portableDir) -or !(Test-Path $broken)) { throw 'Unexpected portable removal' }
+    Confirm-Stock
+    Confirm-Launch 'Discord' $stockExe $exe.DirectoryName
+}
