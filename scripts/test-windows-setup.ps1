@@ -248,8 +248,30 @@ if ($Launch) {
     Install-TestPortable
     $broken=Join-Path (Split-Path $prefs) 'broken-plugin.wasm'
     [IO.File]::WriteAllText($broken,'incomplete plugin')
+    $report=(& $tool doctor) -join ' '
+    if ($report -notmatch 'Regular Discord found' -or $report -notmatch 'Phoenix found in its separate folder' -or
+        $report -notmatch "Portable build $portableTag selected" -or $report.Contains($env:USERPROFILE)) {
+        throw 'Unexpected report on a fresh install'
+    }
+    $report
 }
 if($Launch -or $TestPC) { Confirm-Launch 'HaloCord' "$folder\HaloCordPhoenix.exe" "$phoenix\app" }
+if ($Launch) {
+    $staging="$folder\discord"
+    if (Get-ChildItem -LiteralPath $staging -Directory -ErrorAction Ignore | Where-Object Name -Match '^\d+\.'){
+        throw 'A clean launch downloaded a different version of Discord'
+    }
+    # Simulate a pending update left behind by a newer build. The installed
+    # app must stay usable without replacing either copy or asking a question.
+    $future="$staging\99.0.0.0"
+    [void][IO.Directory]::CreateDirectory($future)
+    [IO.File]::WriteAllText("$future\fixture.txt",'untouched')
+    $client=Get-ChildItem "$phoenix\app\Discord*.exe" -File | Where-Object Name -Match '^Discord(Development|Canary|PTB)?\.exe$' | Select-Object -First 1
+    $beforeRestart=(Get-FileHash -LiteralPath $client.FullName).Hash
+    Confirm-Launch 'HaloCord restart' "$folder\HaloCordPhoenix.exe" "$phoenix\app"
+    if ((Get-FileHash -LiteralPath $client.FullName).Hash -ne $beforeRestart -or
+        (Get-Content "$future\fixture.txt" -Raw) -ne 'untouched') { throw 'Incompatible update changed files' }
+}
 Invoke-Checked $Setup @('--remove')
 if((Test-Path $loader) -or (Test-Path $apps)){throw 'Removal failed'}
 Confirm-Stock
@@ -257,6 +279,7 @@ Confirm-Stock
 if($Launch) {
     Invoke-Checked "$portableDir\HaloCordPhoenix.exe" @('--check-discord')
     Confirm-Launch 'Portable' $tool "$phoenix\app"
+    if ((Get-Content "$future\fixture.txt" -Raw) -ne 'untouched') { throw 'Portable launch changed a pending update' }
     if ((Test-Path $loader) -or (Test-Path $apps) -or (Test-Path $shortcut)) { throw 'Portable launch reinstalled HaloCord' }
     & $tool remove $portableTag
     if ((Test-Path $portableDir) -or !(Test-Path $broken)) { throw 'Unexpected portable removal' }

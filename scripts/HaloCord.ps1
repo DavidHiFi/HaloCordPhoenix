@@ -12,7 +12,7 @@ Keep HaloCord builds side by side without running Setup.
 [CmdletBinding()]
 param(
     [Parameter(Position=0)]
-    [ValidateSet('list','install','use','run','status','remove','help')]
+    [ValidateSet('list','install','use','run','status','remove','doctor','help')]
     [string]$Action = 'help',
     [Parameter(Position=1)][string]$Build
 )
@@ -41,19 +41,24 @@ function Get-BuildPath([string]$Tag) {
 function Read-Selection {
     Assert-LocalPath $current
     if (Test-Path -LiteralPath $current -PathType Leaf) {
-        $tag = (Get-Content -LiteralPath $current -Raw).Trim()
+        $tag = ([string](Get-Content -LiteralPath $current -Raw)).Trim()
         $null = Get-BuildPath $tag
         return $tag
     }
 }
 
-function Select-Build([string]$Tag) {
+function Get-CompleteBuild([string]$Tag) {
     $path = Get-BuildPath $Tag
     foreach ($name in $files) {
         $file = Join-Path $path $name
         Assert-LocalPath $file
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file. Install the build first." }
     }
+    return $path
+}
+
+function Select-Build([string]$Tag) {
+    $null = Get-CompleteBuild $Tag
     $tmp = Join-Path $root ([guid]::NewGuid().ToString('N'))
     try {
         [IO.File]::WriteAllText($tmp, $Tag)
@@ -132,13 +137,55 @@ function Install-Build($Release) {
     }
 }
 
-Assert-LocalPath $root
+# Only report fixed labels and validated versions. Never include a profile
+# path, an error record, a command line or the contents of a settings file.
+function Get-InstallationReport {
+    $local = $env:LOCALAPPDATA
+    $homeDir = Join-Path $local 'HaloCordPhoenix'
+    $app = Join-Path $local 'DiscordPhoenix\app'
+    $regular = Get-ChildItem -Path "$local\Discord\app-*\Discord.exe" -File -ErrorAction Ignore |
+        Select-Object -First 1
+    if ($regular) { 'Regular Discord found' } else { 'Regular Discord not found in the default folder' }
+    if ((Test-Path -LiteralPath "$app\discord_media.exe" -PathType Leaf) -or
+        (Test-Path -LiteralPath "$app\discord-packaging.json" -PathType Leaf)) {
+        'Phoenix found in its separate folder'
+    } else { 'No separate Phoenix found. Use Setup for the first install.' }
+    $installed = @($files + 'HaloCordPhoenix-Setup.exe' | Where-Object {
+        Test-Path -LiteralPath (Join-Path $homeDir $_) -PathType Leaf
+    })
+    if (!$installed.Count) {
+        if (Test-Path -LiteralPath "$local\Sunbird\sunbird.exe" -PathType Leaf) {
+            'Legacy launcher found. HaloCord Setup has not installed a separate copy.'
+        } else { 'No installed copy of HaloCord found' }
+    }
+    elseif ($installed.Count -ne 4) { 'HaloCord files missing. Use Repair in Setup.' }
+    else {
+        $version = ([string](Get-Content -LiteralPath "$homeDir\version.txt" -TotalCount 1 -ErrorAction Ignore)).Trim()
+        if ($version -cmatch '^\d{4}\.\d{2}\.\d{2}\.\d{4}-[a-f0-9]{12}(-(pre|dev)\.\d+)?$') { "HaloCord $version" }
+        else { 'HaloCord files found, version unknown' }
+    }
+    $pending = Get-ChildItem -LiteralPath "$homeDir\discord" -Directory -ErrorAction Ignore |
+        Where-Object Name -Match '^(manual|\d+(\.\d+){2,3})$' | Select-Object -First 1
+    if ($pending) { 'A Discord update is waiting. Check Setup before changing builds.' }
+    try {
+        Assert-LocalPath $root
+        $tag = Read-Selection
+        if (!$tag) { 'No portable build selected' }
+        else {
+            $null = Get-CompleteBuild $tag
+            "Portable build $tag selected"
+        }
+    } catch { 'Portable selection is incomplete. Select a different build with use TAG.' }
+}
+
+if ($Action -ne 'doctor') { Assert-LocalPath $root }
 if ($Build -and $Action -notin 'install','use','remove') { throw "Unexpected build for $Action." }
 switch ($Action) {
     'help' {
-        'HaloCord.ps1 list | install [stable|nightly|developer|TAG] | use TAG | status | run | remove TAG'
+        'HaloCord.ps1 list | install [stable|nightly|developer|TAG] | use TAG | status | doctor | run | remove TAG'
         'Install checks the GitHub download and selects it. Use switches installed builds offline.'
     }
+    'doctor' { Get-InstallationReport }
     'list' { Get-Published '' | Select-Object Channel,Tag,Published }
     'install' {
         if (!$Build) { $Build = 'stable' }
@@ -159,12 +206,7 @@ switch ($Action) {
     'run' {
         $selected = Read-Selection
         if (!$selected) { throw 'Install or select a build first.' }
-        $dir = Get-BuildPath $selected
-        foreach ($name in $files) {
-            $file = Join-Path $dir $name
-            Assert-LocalPath $file
-            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file." }
-        }
+        $dir = Get-CompleteBuild $selected
         $launcher = Join-Path $dir 'HaloCordPhoenix.exe'
         $probe = Start-Process -FilePath $launcher -ArgumentList '--check-discord' -WindowStyle Hidden -Wait -PassThru
         if ($probe.ExitCode -eq 3) { throw 'Discord Phoenix is missing. Use HaloCord Setup for the first install.' }

@@ -24,6 +24,8 @@ Open **HaloCord Updates** from Start to change builds. **Stable** is the tested 
 
 ### Use the command line
 
+**Discord won’t open?** Download [HaloCord.ps1](scripts/HaloCord.ps1) and run `.\HaloCord.ps1 doctor` in PowerShell from the download folder. It checks the default install folders, shows the build number if available and flags missing files or a waiting update. It runs offline without launching Discord or changing anything. It can’t check sign-in or tell whether a plugin caused a crash.
+
 In PowerShell, run these from the folder containing Setup. Piping to `Out-Host` waits for the windowless EXE. Exit codes are 0 for success, 1 for a failed operation and 2 for invalid arguments.
 
 ```powershell
@@ -36,7 +38,7 @@ Use a tag from the list in place of `stable` for a specific build. Use `--instal
 
 ### Keep versions side by side without Setup
 
-Already have a supported Discord Phoenix installation? Download [HaloCord.ps1](scripts/HaloCord.ps1) and run it from PowerShell. This option requires a release with a Windows ZIP. The script checks the download size and SHA-256 against GitHub before selecting a build. It stores each version in `%LOCALAPPDATA%\HaloCordBuilds` without adding shortcuts.
+Already have a supported Discord Phoenix installation? Use [HaloCord.ps1](scripts/HaloCord.ps1) from PowerShell. An empty list means there’s no compatible ZIP published yet. The script checks the download size and SHA-256 against GitHub before selecting a build. It stores each version in `%LOCALAPPDATA%\HaloCordBuilds` without adding shortcuts.
 
 ```powershell
 .\HaloCord.ps1 list
