@@ -583,7 +583,7 @@ pub fn fetch_manifests() -> ManifestCatalog {
    {
       for entry in &mut entries {
          if !entry.pinned && past_pin(&entry.version, &pin) {
-            entry.label.push_str(" - held, newer than Sunbird supports");
+            entry.label.push_str(" - held, newer than HaloCord supports");
          }
       }
    }
@@ -644,7 +644,7 @@ fn fetch_pinned_entry() -> Result<Option<ManifestEntry>, String> {
       return Ok(None);
    };
    Ok(Some(ManifestEntry {
-      label:   format!("Pinned {} (Sunbird supported)", distro.version),
+      label:   format!("Pinned {} (HaloCord supported)", distro.version),
       channel: "pinned".to_owned(),
       version: distro.version,
       url:     distro.url,
@@ -733,8 +733,8 @@ pub fn install_manifest(entry: ManifestEntry) {
             && past_pin(&entry.version, &pin.version)
          {
             return Err(format!(
-               "Discord {} is newer than the build Sunbird supports ({}). Turn off \"Keep \
-                Discord on Sunbird's build\" to install it anyway.",
+               "Discord {} is newer than the build HaloCord supports ({}). Turn off \"Keep \
+                Discord on HaloCord's build\" to install it anyway.",
                entry.version, pin.version
             ));
          }
@@ -884,7 +884,7 @@ fn staging() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 fn staging() -> Result<PathBuf, String> {
    let root = managed_root()
-      .ok_or("Sunbird can only update a Discord installed with install-discord.sh")?;
+      .ok_or("HaloCord can only update a Discord installed with install-discord.sh")?;
    let mut dir = root.into_os_string();
    dir.push(".update");
    Ok(PathBuf::from(dir))
@@ -1064,7 +1064,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "Checking for the Discord build Sunbird supports...".to_owned(),
+            "Checking for the Discord build HaloCord supports...".to_owned(),
             None,
          )
       },
@@ -1074,7 +1074,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::Unmanaged => {
          (
             format!(
-               "{summary} Sunbird updates Discord when it was installed with `curl -fsSL \
+               "{summary} HaloCord updates Discord when it was installed with `curl -fsSL \
                 https://assets.sunbird.tools/plugins/install-discord.sh | sh`. An AppImage \
                 can't be updated in place."
             )
@@ -1087,7 +1087,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::ChannelInstall => {
          (
             format!(
-               "{summary} Discord's own updater picks this install's builds, so Sunbird can't \
+               "{summary} Discord's own updater picks this install's builds, so HaloCord can't \
                 keep it on one it has tested."
             )
                .trim_start()

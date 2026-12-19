@@ -544,19 +544,19 @@ fn start_status_item() {
          class(c"NSImage"),
          sel(c"imageWithSystemSymbolName:accessibilityDescription:"),
          ns_string("bird"),
-         ns_string("Sunbird"),
+         ns_string("HaloCord"),
       );
       if image.is_null() {
-         send_id(button, sel(c"setTitle:"), ns_string("Sunbird"));
+         send_id(button, sel(c"setTitle:"), ns_string("HaloCord"));
       } else {
          send_id(button, sel(c"setImage:"), image);
       }
-      send_id(button, sel(c"setToolTip:"), ns_string("Sunbird"));
+      send_id(button, sel(c"setToolTip:"), ns_string("HaloCord"));
 
       let menu = send_id(
          send(class(c"NSMenu"), sel(c"alloc")),
          sel(c"initWithTitle:"),
-         ns_string("Sunbird"),
+         ns_string("HaloCord"),
       );
       for (at, entry) in TrayAction::MENU.iter().enumerate() {
          let menu_item = entry.map_or_else(

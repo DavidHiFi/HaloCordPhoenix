@@ -201,7 +201,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("HaloCord").as_ptr(),
             0x10,
          )
       };
@@ -230,7 +230,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("HaloCord").as_ptr(),
             0x24,
          ) == 6
       }
@@ -635,8 +635,8 @@ mod windows {
          Choice::NoDialog => {
             let index = apps.iter().position(|app| app == default).unwrap_or(0);
             alert(&format!(
-               "Sunbird found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
-                Sunbird installer with --discord <folder> to start another.",
+               "HaloCord found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
+                HaloCord installer with --discord <folder> to start another.",
                apps.len(),
                apps[index].display()
             ));
@@ -675,11 +675,11 @@ mod windows {
          .zip(FIRST..)
          .map(|(text, id)| TaskButton { id, text: text.as_ptr() })
          .collect();
-      let title = wide("Sunbird");
-      let instruction = wide("Which Discord should Sunbird start?");
+      let title = wide("HaloCord");
+      let instruction = wide("Which Discord should HaloCord start?");
       let content = wide(
-         "Sunbird found more than one Discord Phoenix install and starts the one you pick from \
-          now on. Run the Sunbird installer again to switch.",
+         "HaloCord found more than one Discord Phoenix install and starts the one you pick from \
+          now on. Run the HaloCord installer again to switch.",
       );
       let config = TaskConfig {
          size: size_of::<TaskConfig>().try_into().unwrap_or(u32::MAX),
@@ -751,7 +751,7 @@ mod windows {
 
    fn named_channel(name: &str) -> misstep::Result<Channel> {
       Channel::parse(name).with_context(|| {
-         format!("There is no Sunbird channel named {name:?}. Use stable or prerelease.")
+         format!("There is no HaloCord channel named {name:?}. Use stable or prerelease.")
       })
    }
 
@@ -772,7 +772,7 @@ mod windows {
          Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
          // Saving would drop the file's other settings unseen.
          Err(err) if asked.is_some() => {
-            misstep::bail!("Sunbird couldn't read {}: {err}", path.display());
+            misstep::bail!("HaloCord couldn't read {}: {err}", path.display());
          },
          Err(_) => return Ok(Channel::default()),
       };
@@ -785,7 +785,7 @@ mod windows {
          fs::create_dir_all(path.parent().unwrap_or(local))
             .and_then(|()| fs::write(&fresh, with_channel(&conf, asked)))
             .and_then(|()| fs::rename(&fresh, &path))
-            .with_context(|| format!("Sunbird couldn't save its channel in {}.", path.display()))?;
+            .with_context(|| format!("HaloCord couldn't save its channel in {}.", path.display()))?;
       }
       Ok(asked)
    }
@@ -861,7 +861,7 @@ mod windows {
       };
       let dll = dll
          .canonicalize()
-         .context("Sunbird couldn't find its phoenix.dll. Open Sunbird again to download it.")?;
+         .context("HaloCord couldn't find its phoenix.dll. Open HaloCord again to download it.")?;
       args.next_if(|arg| arg == "--");
       let args: Vec<OsString> = args.collect();
 
@@ -873,13 +873,13 @@ mod windows {
          let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
          let restart = if no_runtime {
             ask(
-               "Discord is already running.\n\nRestart it without the Sunbird plugin runtime? A \
+               "Discord is already running.\n\nRestart it without the HaloCord plugin runtime? A \
                 call you are in will end.",
             )
          } else {
             !with_sunbird
                && ask(
-                  "Discord is already running without Sunbird.\n\nRestart it with Sunbird? A call \
+                  "Discord is already running without HaloCord.\n\nRestart it with HaloCord? A call \
                    you are in will end.",
                )
          };
@@ -913,7 +913,7 @@ mod windows {
       let exe = crate::discord::client(&app).unwrap_or(exe);
       set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
       launch(&exe, &app, &dll, &args).context(
-         "Sunbird couldn't start Discord. If an antivirus blocked it, allow Sunbird and open it \
+         "HaloCord couldn't start Discord. If an antivirus blocked it, allow HaloCord and open it \
           again.",
       )
    }
@@ -925,12 +925,12 @@ mod windows {
       }
       if crate::discord::client(app).is_some() {
          misstep::bail!(
-            "{} holds the Electron Discord app. Sunbird runs on Discord Phoenix only.",
+            "{} holds the Electron Discord app. HaloCord runs on Discord Phoenix only.",
             app.display()
          );
       }
       misstep::bail!(
-         "Discord Phoenix is not installed in {}. Install it first, then open Sunbird again.",
+         "Discord Phoenix is not installed in {}. Install it first, then open HaloCord again.",
          app.display()
       );
    }
@@ -1079,7 +1079,7 @@ mod windows {
       let copied = !same_file(&me, &launcher);
       if copied {
          fs::copy(&me, &launcher).with_context(|| {
-            format!("Sunbird couldn't install itself into {}.", home.display())
+            format!("HaloCord couldn't install itself into {}.", home.display())
          })?;
          // Missing shortcuts never stop Discord from starting, and a shortcut
          // the user deleted stays deleted until they run the installer again.
@@ -1145,8 +1145,8 @@ mod windows {
          Ok(false) => Ok(None),
          Err(err) if !dll.is_file() => {
             Err(err.context(
-               "Sunbird couldn't download its files, so Discord wasn't started.\n\nCheck your \
-                internet connection, then open Sunbird again. A Wi-Fi sign-in page or an \
+               "HaloCord couldn't download its files, so Discord wasn't started.\n\nCheck your \
+                internet connection, then open HaloCord again. A Wi-Fi sign-in page or an \
                 antivirus can also block the download.",
             ))
          },
@@ -1359,7 +1359,7 @@ mod windows {
          RegDeleteKeyValueW(
             HKEY_CURRENT_USER,
             wide(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(),
-            wide("Sunbird").as_ptr(),
+            wide("HaloCord").as_ptr(),
          );
       }
       match fs::remove_dir_all(home) {
@@ -1370,7 +1370,7 @@ mod windows {
                home.display()
             ));
          },
-         _ => alert("Sunbird is uninstalled. Discord itself was not changed."),
+         _ => alert("HaloCord is uninstalled. Discord itself was not changed."),
       }
    }
 
@@ -1422,10 +1422,10 @@ mod windows {
             Err(std::io::Error::other("HTTP 404")).context("fetching version.json")?;
             Ok(())
          }
-         let err = download().context("Sunbird couldn't download its files.").unwrap_err();
+         let err = download().context("HaloCord couldn't download its files.").unwrap_err();
          assert_eq!(
             super::describe(&err),
-            "Sunbird couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
+            "HaloCord couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
          );
          let bare: misstep::Report = std::io::Error::other("no context").into();
          assert_eq!(super::describe(&bare), "no context");

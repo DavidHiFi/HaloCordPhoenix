@@ -55,7 +55,7 @@ pub enum RepoError {
    /// URL.
    #[error("{0}")]
    Fetch(String),
-   #[error("{0} lists no plugins Sunbird can install")]
+   #[error("{0} lists no plugins HaloCord can install")]
    Empty(String),
    #[error("the runtime has not started")]
    NotStarted,

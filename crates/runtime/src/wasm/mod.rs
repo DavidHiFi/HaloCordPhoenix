@@ -128,11 +128,11 @@ pub enum WasmError {
    UnknownImport { name: String, import: String },
    #[error("{name}: the sunbird:manifest section is missing or not JSON")]
    Manifest { name: String },
-   #[error("{name}: needs Sunbird {min} or newer")]
+   #[error("{name}: needs HaloCord {min} or newer")]
    TooOld { name: String, min: String },
    /// The plugin imports a function or type this host lacks. The WIT only
    /// grows, so the plugin was built for a newer Sunbird.
-   #[error("{name}: needs a newer Sunbird ({detail})")]
+   #[error("{name}: needs a newer HaloCord ({detail})")]
    Outdated { name: String, detail: String },
    #[error("{name}: {message}")]
    Start { name: String, message: String },

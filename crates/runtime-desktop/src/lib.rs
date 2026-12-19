@@ -2079,7 +2079,7 @@ impl Platform for Desktop {
          ("Patches", patches),
       ];
       if config::load().developer_mode {
-         info.push(("Sunbird developer mode", "on".to_owned()));
+         info.push(("HaloCord developer mode", "on".to_owned()));
       }
       info
    }
@@ -2105,7 +2105,7 @@ impl Platform for Desktop {
             }
          })
          .collect();
-      let title = title.unwrap_or("Sunbird").to_owned();
+      let title = title.unwrap_or("HaloCord").to_owned();
       let picked = modal::ask(title, body, items, Duration::from_secs(600));
       Ok(u32::try_from(picked).ok())
    }
@@ -2400,7 +2400,7 @@ fn dialog(body: &[u8], sheet: bool) -> remote::Reply {
          },
       );
    }
-   let title = request.title.unwrap_or_else(|| "Sunbird".to_owned());
+   let title = request.title.unwrap_or_else(|| "HaloCord".to_owned());
    let index = modal::ask(title, content, options, Duration::from_secs(120));
    remote::ok_json(&DialogAnswer { index })
 }
@@ -2443,12 +2443,12 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
 }
 
 fn restart_after_update() {
-   let Some(slot) = phoenix_runtime::update::begin("Restarting Sunbird...") else {
+   let Some(slot) = phoenix_runtime::update::begin("Restarting HaloCord...") else {
       return;
    };
    std::thread::spawn(move || {
       if let Err(err) = recovery::restart() {
-         let msg = format!("Couldn't restart Sunbird: {err}");
+         let msg = format!("Couldn't restart HaloCord: {err}");
          slot.finish(Some(msg.clone()));
          phoenix_ui_desktop::toast(&msg);
       }
@@ -2462,7 +2462,7 @@ fn install_update(
 ) -> Result<String, String> {
    use phoenix_runtime::update;
 
-   let ready = format!("Updated to Sunbird {version}. Restart Sunbird to apply.");
+   let ready = format!("Updated to HaloCord {version}. Restart HaloCord to apply.");
    if update_is_staged(update) {
       return Ok(ready);
    }
@@ -2471,7 +2471,7 @@ fn install_update(
       // restart installs together with it.
       #[cfg(any(windows, target_os = "linux"))]
       discord_update::stage_for_loader(&|step| slot.step(step))?;
-      slot.step(format!("Downloading Sunbird {version}..."));
+      slot.step(format!("Downloading HaloCord {version}..."));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE
          .lock()
@@ -2503,8 +2503,8 @@ fn install_update(
       ready
    } else {
       format!(
-         "Updated loader to Sunbird {version}, but failed to stage {} plugin(s) ({}). Restart \
-          Sunbird to apply.",
+         "Updated loader to HaloCord {version}, but failed to stage {} plugin(s) ({}). Restart \
+          HaloCord to apply.",
          failed_plugins.len(),
          failed_plugins.join("; ")
       )

@@ -261,7 +261,7 @@ fn carry_login() -> misstep::Result<()> {
       if err.raw_os_error() == Some(ERROR_NOT_FOUND) {
          return Ok(());
       }
-      misstep::bail!("Sunbird couldn't read Discord's saved login: {err}");
+      misstep::bail!("HaloCord couldn't read Discord's saved login: {err}");
    }
    // SAFETY: CredEnumerateW returned `count` credential pointers at `list`.
    let credentials = unsafe { slice::from_raw_parts(list, count as usize) };
@@ -306,7 +306,7 @@ fn carry_login() -> misstep::Result<()> {
    unsafe { CredFree(list.cast()) };
    result.map_err(|err| {
       misstep::report!(
-         "Sunbird installed the Discord update but couldn't carry over your login, so Discord may \
+         "HaloCord installed the Discord update but couldn't carry over your login, so Discord may \
           ask you to sign in again: {err}"
       )
    })
@@ -385,12 +385,12 @@ fn swap(staged: &Path, app: &Path) -> misstep::Result<()> {
       }
       if !stuck.is_empty() {
          misstep::bail!(
-            "Sunbird couldn't install the Discord update ({err}) or put these files back, so \
+            "HaloCord couldn't install the Discord update ({err}) or put these files back, so \
              reinstall Discord: {}",
             stuck.join(", ")
          );
       }
-      misstep::bail!("Sunbird couldn't install the Discord update: {err}");
+      misstep::bail!("HaloCord couldn't install the Discord update: {err}");
    }
    // A helper Discord left running keeps its old copy until it exits.
    for old in moved.into_iter().filter_map(|(_, _, old)| old) {

@@ -4578,7 +4578,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                (
                   "Install Plugin from URL".to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.".to_owned(),
+                     "Paste an https:// URL pointing to a HaloCord .js or .wasm plugin.".to_owned(),
                   ),
                )
             },

@@ -386,7 +386,7 @@ unsafe fn create_sunbird_icon() -> *mut c_void {
             let pixel = if dist <= 5.5 {
                0xFFFF_F3B0 // warm bright core (BGRA: 0xAARRGGBB in little-endian u32)
             } else if dist <= 12.5 {
-               0xFFF5_9E0B // Sunbird amber
+               0xFFF5_9E0B // HaloCord amber
             } else if dist <= 14.5 {
                0xFF1E_1F22 // dark Discord surface border
             } else {
@@ -449,7 +449,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "Sunbird — Click for DevTools");
+   fill_wide(&mut nid.sz_tip, "HaloCord — Click for DevTools");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -470,7 +470,7 @@ fn start_tray() {
 
 fn run_tray_loop() {
    let class_name = wide("SunbirdTrayWindow");
-   let title = wide("Sunbird");
+   let title = wide("HaloCord");
    let taskbar_msg_name = wide("TaskbarCreated");
    // SAFETY: Win32 hidden message window, hotkey, and tray registration on
    // dedicated thread.
@@ -1278,7 +1278,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "the Sunbird launcher is not installed".to_owned(),
+         message: "the HaloCord launcher is not installed".to_owned(),
       }
    })
 }
@@ -1667,7 +1667,7 @@ mod toast {
    fn notifier() -> Option<Com> {
       static REGISTERED: OnceLock<bool> = OnceLock::new();
       let registered = *REGISTERED.get_or_init(|| {
-         super::write_value(APP_KEY, "DisplayName", Some("Sunbird"))
+         super::write_value(APP_KEY, "DisplayName", Some("HaloCord"))
             .inspect_err(|err| log::info!("toast: {err}"))
             .is_ok()
       });
