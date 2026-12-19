@@ -142,6 +142,7 @@ pub mod buttons {
          PoisonError,
          atomic::{
             AtomicBool,
+            AtomicU64,
             Ordering,
          },
          mpsc,
@@ -250,6 +251,20 @@ pub mod buttons {
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+   /// The mounted Profiles action, or zero while the plugin has no mount.
+   static ACCOUNT_PROFILE: AtomicU64 = AtomicU64::new(0);
+
+   fn update_account_profile(buttons: &[Button]) {
+      let id = buttons
+         .iter()
+         .find(|button| {
+            button.id & OWNED != 0
+               && button.owner == "hc-halo-account-panel-server-profile"
+               && button.label == "Profiles"
+         })
+         .map_or(0, |button| button.id);
+      ACCOUNT_PROFILE.store(id, Ordering::Release);
+   }
 
    fn list(place: Place) -> &'static Mutex<Vec<Button>> {
       match place {
@@ -278,6 +293,9 @@ pub mod buttons {
                buttons.sort_by_key(|button| rank(&order, &button.owner));
             }
          },
+      }
+      if place == Place::Account {
+         update_account_profile(&buttons);
       }
       drop(buttons);
       match place {
@@ -418,6 +436,9 @@ pub mod buttons {
          let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
          let before = buttons.len();
          buttons.retain(|button| !ids.contains(&button.id));
+         if place == Place::Account && buttons.len() != before {
+            update_account_profile(&buttons);
+         }
          buttons.len() != before
       });
       if account_changed {
@@ -606,6 +627,16 @@ pub mod buttons {
          crate::user_panel::join(out);
       } else if in_panel && id == ACCOUNT_ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
+      } else if in_panel
+         && id == b"user-panel-avatar"
+         && ACCOUNT_PROFILE.load(Ordering::Acquire) != 0
+      {
+         // SAFETY: `out` is the live div returned by Discord's Div::id.
+         modal::listen_mouse_down(
+            unsafe { &mut *out },
+            ptr::dangling_mut::<u8>(),
+            &PROFILE_MOUSE_VTBL,
+         );
       }
       out
    }
@@ -1025,6 +1056,36 @@ pub mod buttons {
    /// Where a `MouseDownEvent` keeps its button, and a right click's.
    const EVENT_BUTTON: usize = 0x10;
    const RIGHT_BUTTON: u8 = 3;
+
+   static PROFILE_MOUSE_VTBL: RcFnVtbl = RcFnVtbl::zst(account_profile_press as *const c_void);
+
+   /// Routes a right-click on Discord's own account avatar to the mounted
+   /// Profiles action. If the mount disappeared after render, pass through.
+   unsafe fn account_profile_press(
+      _data: *const u8,
+      event: *mut u8,
+      phase: u8,
+      hitbox: *const c_void,
+      window: *const c_void,
+      app: *mut u8,
+   ) {
+      let _ = panic::catch_unwind(|| {
+         if phase != modal::PHASE_BUBBLE || event.is_null() {
+            return;
+         }
+         // SAFETY: GPUI passes the live MouseDownEvent.
+         if unsafe { event.add(EVENT_BUTTON).read() } != RIGHT_BUTTON
+            || !modal::hovered(hitbox, window)
+         {
+            return;
+         }
+         let id = ACCOUNT_PROFILE.load(Ordering::Acquire);
+         if id != 0 && worker().send(id).is_ok() {
+            // SAFETY: GPUI passes its live app during dispatch.
+            unsafe { modal::stop_propagation(app) };
+         }
+      });
+   }
 
    /// A right click opens the button's plugin menu, as TestCord's panel
    /// buttons do; any other press works as on any plugin button.
