@@ -8,7 +8,7 @@ Add plugins, themes and voice controls to Discord Phoenix on Windows 10 or 11 (6
 
 **Please wait before installing.** People have reported that Discord closes or fails to start with older releases. The replacement below is being tested. We haven’t marked it Stable.
 
-The [Windows test](https://github.com/DavidHiFi/HaloCordPhoenix/actions/runs/50542829924) covers a second launch with an incompatible update waiting, a broken local plugin, portable mode after removal and reopening regular Discord. It runs without a Discord account. Sign-in and voice calls still need testing.
+The [clean Windows test](https://github.com/DavidHiFi/HaloCordPhoenix/actions/runs/50549487650) passed. Setup rolled back an interrupted upgrade and succeeded on retry. We also checked repair, removal, a broken local plugin, portable mode, an incompatible pending update and reopening regular Discord. The test ran without a Discord account. Sign-in, calls and updating from inside a live session still need testing.
 
 **Already affected?** Quit HaloCord and open regular Discord from its original shortcut. If that shortcut also opens HaloCord, run the official [Discord installer](https://discord.com/download) to restore regular Discord. Keep your profile folders. When reporting a failed install, include the Windows version, the Setup version and the error text. Remove names, paths and account details from logs before sharing them.
 
@@ -26,14 +26,14 @@ Open **HaloCord Updates** from Start to change builds. **Stable** is the tested 
 
 ### Update prompts in the Windows preview
 
-The [build under test](https://github.com/DavidHiFi/HaloCordPhoenix/actions/runs/50545802961) adds prompts for future releases installed through Setup. Older downloads won’t show them. With automatic checks on, HaloCord checks your channel in the background every four hours while it’s open.
+The [build under test](https://github.com/DavidHiFi/HaloCordPhoenix/actions/runs/50548058993) adds prompts for future releases installed through Setup. Older downloads won’t show them. With automatic checks on, HaloCord checks your channel in the background every four hours while it’s open.
 
 - **Update** downloads the offered version and checks it against GitHub before installing.
 - **Remind later** waits a day. Closing the prompt does the same thing.
 - **Skip version** hides that release. You’ll still hear about the next one.
 - After installation, choose **Restart now** or **Restart later**. If you’re on a call, reopen HaloCord when you’re finished.
 
-You can still check manually from Start. Portable builds use the command line below.
+Use **Check for Updates** in HaloCord to revisit a skipped release or a deferred restart, even with automatic checks off. Use **HaloCord Updates** in Start to change channels. Portable builds use the command line below.
 
 ### Use the command line
 
