@@ -27,6 +27,19 @@ jobs:
           gh run download $run --name setup --dir package
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash package/HaloCordPhoenix-Setup.exe | Format-List
+          # Optional upgrade test. Pin both the source run and the previous EXE
+          # in the QA ref so the test never silently changes its baseline.
+          if ($env:GITHUB_REF_NAME -match '^qa/windows-setup/from-(\d+)-([a-fA-F0-9]{64})/[a-f0-9]{40}$') {
+            $oldRun = $Matches[1]
+            $expected = $Matches[2]
+            gh run download $oldRun --name setup --dir previous
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $file = Get-Item previous/HaloCordPhoenix-Setup.exe
+            if ((Get-FileHash $file.FullName).Hash -ne $expected) { throw 'Unexpected previous Setup' }
+            "BASELINE_SETUP=$($file.FullName)" >> $env:GITHUB_ENV
+          } elseif ($env:GITHUB_REF_NAME -like 'qa/windows-setup/from-*') {
+            throw 'Expected from-<run>-<exe sha256>/<candidate sha>'
+          }
       - name: Capture Setup at common Windows display scales
         shell: pwsh
         run: |
@@ -61,4 +74,4 @@ jobs:
         run: |
           curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o package/DiscordSetup.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -Launch
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -PreviousSetup $env:BASELINE_SETUP -Launch

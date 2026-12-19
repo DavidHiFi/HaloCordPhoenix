@@ -2,7 +2,7 @@
 # Disposable Windows machines only. Installs signed Discord and exercises
 # HaloCord Setup without a Discord account. No user interaction is needed.
 param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$DiscordSetup,
-      [switch]$TestPC,[switch]$Launch)
+      [switch]$TestPC,[switch]$Launch,[string]$PreviousSetup)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and !($TestPC -and $env:USERNAME -eq 'tester')){
     throw 'Requires a hosted Windows runner or the disposable tester desktop.'
@@ -262,7 +262,37 @@ foreach($entry in $loader,$setupCopy,$apps,$shortcut,$updates){
 }
 if((Get-Content $personal -Raw) -ne 'keep'){throw 'Uninstall deleted personal data'}
 Confirm-Stock
-Invoke-Checked $Setup @('--install','--quiet')
+if ($PreviousSetup) {
+    Invoke-Checked $PreviousSetup @('--install','--quiet')
+    Confirm-Stock
+    $oldVersion=(Get-Content "$folder\version.txt" -Raw).Trim()
+    if (!$oldVersion -or $oldVersion -eq $version.Trim()) { throw 'Need two different installed builds' }
+    $payload=@($loader,"$folder\HaloCordPhoenix.exe",$setupCopy,"$folder\version.txt")
+    $prior=(Get-FileHash -LiteralPath $payload).Hash -join ','
+    $previous=$env:HALOCORD_UPDATE_FROM
+    try {
+        $env:HALOCORD_UPDATE_FROM=$oldVersion
+        # Hold the third file open. The first two replacements must roll back.
+        $busy=[IO.File]::Open($setupCopy,'Open','Read','Read')
+        try {
+            Invoke-Checked $Setup @('--install','--quiet') 1
+        } finally {
+            $busy.Dispose()
+        }
+        if (((Get-FileHash -LiteralPath $payload).Hash -join ',') -ne $prior) { throw 'Partial update survived rollback' }
+        Confirm-Stock
+        Invoke-Checked $Setup @('--install','--quiet')
+    } finally {
+        $env:HALOCORD_UPDATE_FROM=$previous
+    }
+    if ((Get-FileHash $setupCopy).Hash -ne $setupHash -or (Get-FileHash $loader).Hash -ne $hash -or
+        (Get-Content "$folder\version.txt" -Raw) -cne $version -or (Get-Content $personal -Raw) -ne 'keep') {
+        throw 'Retry did not recover the candidate build and preserve personal files'
+    }
+    "Verified interrupted update, rollback and retry from $oldVersion to $($version.Trim())"
+} else {
+    Invoke-Checked $Setup @('--install','--quiet')
+}
 Confirm-Stock
 if ($Launch) {
     $tool=Join-Path $PSScriptRoot 'HaloCord.ps1'
