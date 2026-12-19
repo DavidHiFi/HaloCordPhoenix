@@ -143,7 +143,7 @@ impl Serialize for Rows {
 
 #[derive(Debug, flub::Error)]
 pub enum StoreError {
-   #[error("no Phoenix store under {dir}")]
+   #[error("no Discord store under {dir}")]
    Missing { dir: PathBuf },
    #[error("{message}")]
    Sql { message: String },

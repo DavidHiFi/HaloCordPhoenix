@@ -886,7 +886,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
       let (home, mut cfg) = {
          let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          let Some(home) = state.home.clone() else {
-            return Err("sunbird home directory is not initialized".to_owned());
+            return Err("HaloCord’s settings folder is not ready".to_owned());
          };
          (home, state.config.clone())
       };
@@ -968,7 +968,7 @@ pub fn set_quick_css_on(on: bool) -> Result<(), String> {
       let (home, mut cfg) = {
          let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          let Some(home) = state.home.clone() else {
-            return Err("sunbird home directory is not initialized".to_owned());
+            return Err("HaloCord’s settings folder is not ready".to_owned());
          };
          (home, state.config.clone())
       };
@@ -1042,7 +1042,7 @@ pub fn set_theme_settings(file: &str, picked: Picked) -> Result<(), String> {
    let recolor = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       if state.home.is_none() {
-         return Err("sunbird home directory is not initialized".to_owned());
+         return Err("HaloCord’s settings folder is not ready".to_owned());
       }
       if picked.is_empty() {
          state.config.settings.remove(file);

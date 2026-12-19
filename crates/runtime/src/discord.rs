@@ -48,21 +48,21 @@ pub const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, flub::Error)]
 pub enum DiscordError {
-   #[error("Phoenix has not made an API request as this account yet, so there is no session")]
+   #[error("Discord has not made an API request as this account yet, so there is no session")]
    NoSession,
    #[error("{path}: not a path under the API base")]
    Path { path: String },
-   #[error("Phoenix's bridge is not up yet")]
+   #[error("Discord's bridge is not up yet")]
    NoBridge,
-   #[error("this platform cannot reach Phoenix's session yet")]
+   #[error("this platform cannot reach Discord's session yet")]
    Unsupported,
-   #[error("Phoenix's host names are not read yet")]
+   #[error("Discord's host names are not read yet")]
    NoHostNames,
    #[error("{path}: no answer in {} seconds", TIMEOUT.as_secs())]
    Timeout { path: String },
    #[error("{path}: {message}")]
    Network { path: String, message: String },
-   #[error("authorize: could not open Phoenix's authorize screen: {message}")]
+   #[error("authorize: could not open Discord's authorize screen: {message}")]
    Open { message: String },
    #[error("authorize: the user did not authorize in {} minutes", AUTHORIZE_TIMEOUT.as_secs() / 60)]
    NotAuthorized,

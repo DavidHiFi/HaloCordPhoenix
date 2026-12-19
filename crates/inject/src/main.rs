@@ -18,7 +18,7 @@
 //! channel in `launcher.conf` before the download, so an install whose
 //! prerelease won't start can go back to stable without Sunbird's settings.
 //!
-//! `--discord <dir>`, or `SUNBIRD_DISCORD`, starts the Discord Phoenix in
+//! `--discord <dir>`, or `SUNBIRD_DISCORD`, starts the Discord in
 //! `dir` (an install folder holding `app`, or the folder holding the
 //! executable). Installing saves it in `discord.txt`, which later starts
 //! follow. Without one saved, the launcher looks for Phoenix installs under
@@ -492,7 +492,7 @@ mod windows {
       let dir = args
          .next()
          .filter(|dir| !dir.is_empty())
-         .context("--discord needs the folder Discord Phoenix is installed in")?;
+         .context("--discord needs the folder Discord is installed in")?;
       Ok(Some(PathBuf::from(dir)))
    }
 
@@ -635,7 +635,7 @@ mod windows {
          Choice::NoDialog => {
             let index = apps.iter().position(|app| app == default).unwrap_or(0);
             alert(&format!(
-               "HaloCord found {} Discord Phoenix installs and starts the one in {}.\n\nRun the \
+               "HaloCord found {} Discord installs and starts the one in {}.\n\nRun the \
                 HaloCord installer with --discord <folder> to start another.",
                apps.len(),
                apps[index].display()
@@ -678,7 +678,7 @@ mod windows {
       let title = wide("HaloCord");
       let instruction = wide("Which Discord should HaloCord start?");
       let content = wide(
-         "HaloCord found more than one Discord Phoenix install and starts the one you pick from \
+         "HaloCord found more than one Discord install and starts the one you pick from \
           now on. Run the HaloCord installer again to switch.",
       );
       let config = TaskConfig {
@@ -925,12 +925,12 @@ mod windows {
       }
       if crate::discord::client(app).is_some() {
          misstep::bail!(
-            "{} holds the Electron Discord app. HaloCord runs on Discord Phoenix only.",
+            "{} holds the Electron Discord app. HaloCord needs the native Discord client.",
             app.display()
          );
       }
       misstep::bail!(
-         "Discord Phoenix is not installed in {}. Install it first, then open HaloCord again.",
+         "Discord is not installed in {}. Install it first, then open HaloCord again.",
          app.display()
       );
    }
