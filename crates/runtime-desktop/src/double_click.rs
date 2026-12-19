@@ -38,8 +38,8 @@ use crate::{
 /// `MouseButton` byte, where `Left` is 2 and `Right` 3 past the two
 /// `Navigate` niches.
 const CLICK_COUNT: usize = 0x8;
-const BUTTON: usize = 0x10;
-const LEFT: u8 = 2;
+pub(crate) const BUTTON: usize = 0x10;
+pub(crate) const LEFT: u8 = 2;
 const RIGHT: u8 = 3;
 const PRESS_WINDOW: Duration = Duration::from_secs(2);
 
@@ -91,7 +91,7 @@ pub fn set_wasm_active(active: bool) {
 }
 
 pub fn active() -> bool {
-   ACTIVE.load(Ordering::Acquire) || WASM_ACTIVE.load(Ordering::Acquire)
+   ACTIVE.load(Ordering::Acquire) || WASM_ACTIVE.load(Ordering::Acquire) || crate::js::ui::row_ctrl_click_active()
 }
 
 /// The menu item a wasm plugin picks for press `count` of a run of clicks on
@@ -319,6 +319,13 @@ unsafe fn row_press(
    app: *mut u8,
 ) {
    let _ = std::panic::catch_unwind(|| {
+      if phase == modal::PHASE_BUBBLE && crate::js::ui::row_ctrl_click_active() {
+         if modal::hovered(hitbox, window) {
+            // SAFETY: GPUI passes the live mouse-down event.
+            unsafe { crate::js::ui::ctrl_click(data.addr() as u64, event, false) };
+         }
+         return;
+      }
       if phase != modal::PHASE_CAPTURE || !modal::hovered(hitbox, window) {
          return;
       }
@@ -330,6 +337,9 @@ unsafe fn row_press(
          )
       };
       if button != LEFT {
+         return;
+      }
+      if !ACTIVE.load(Ordering::Acquire) && !WASM_ACTIVE.load(Ordering::Acquire) {
          return;
       }
       let message = data as u64;

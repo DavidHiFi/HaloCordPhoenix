@@ -406,6 +406,10 @@ impl Painter<'_> {
       if !open {
          let data = ptr::with_exposed_provenance_mut::<u8>(usize::try_from(key).unwrap_or(1));
          crate::modal::listen_mouse_down(piece, data, &PRESS);
+         if self.message != 0 && crate::js::ui::spoiler_ctrl_click_active() {
+            static CTRL_PRESS: RcFnVtbl = RcFnVtbl::zst(spoiler_ctrl_press as *const c_void);
+            crate::modal::listen_mouse_down(piece, self.message as *mut u8, &CTRL_PRESS);
+         }
       }
    }
 
@@ -498,6 +502,28 @@ unsafe fn spoiler_press(
       if phase == crate::modal::PHASE_BUBBLE && crate::modal::hovered(hitbox, window) {
          crate::markup::reveal(data.addr() as u64);
          crate::accessories::redraw();
+      }
+   });
+}
+
+/// The existing spoiler box supplies the hit test for its modified press.
+unsafe fn spoiler_ctrl_press(
+   data: *const u8,
+   event: *mut u8,
+   phase: u8,
+   hitbox: *const c_void,
+   window: *const c_void,
+   app: *mut u8,
+) {
+   if phase != crate::modal::PHASE_BUBBLE || !crate::modal::hovered(hitbox, window) {
+      return;
+   }
+   let _ = std::panic::catch_unwind(|| {
+      // SAFETY: GPUI passes its live MouseDownEvent and App.
+      unsafe {
+         if crate::js::ui::ctrl_click(data.addr() as u64, event, true) {
+            crate::modal::stop_propagation(app);
+         }
       }
    });
 }

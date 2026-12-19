@@ -2366,6 +2366,22 @@ fn on_event<'js>(
    let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
       return noop_handle(ctx);
    };
+   let exact = match event {
+      "spoilerCtrlClick" => Some(true),
+      "rowCtrlClick" => Some(false),
+      _ => None,
+   };
+   if let Some(exact) = exact {
+      let id = NEXT_TAP.fetch_add(1, Ordering::Relaxed);
+      ctrl_handlers(&registry, exact).borrow_mut().push((id, plugin.to_owned(), handler));
+      sync_ctrl_clicks(&registry);
+      return Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+         if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
+            ctrl_handlers(&registry, exact).borrow_mut().retain(|(held, ..)| *held != id);
+            sync_ctrl_clicks(&registry);
+         }
+      });
+   }
    if event != "rowDoubleTap" {
       return noop_handle(ctx);
    }
@@ -2381,6 +2397,72 @@ fn on_event<'js>(
          double_click::set_active(!taps.is_empty());
       }
    })
+}
+
+type CtrlHandlers<'js> = RefCell<Vec<(u64, String, Function<'js>)>>;
+
+static SPOILER_CTRL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ROW_CTRL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn ctrl_handlers<'a, 'js>(registry: &'a Desktop<'js>, exact: bool) -> &'a CtrlHandlers<'js> {
+   if exact { &registry.spoiler_ctrl_clicks } else { &registry.row_ctrl_clicks }
+}
+
+pub(super) fn sync_ctrl_clicks(registry: &Desktop<'_>) {
+   let spoiler = !registry.spoiler_ctrl_clicks.borrow().is_empty();
+   let row = !registry.row_ctrl_clicks.borrow().is_empty();
+   let had_spoiler = SPOILER_CTRL_ACTIVE.swap(spoiler, Ordering::AcqRel);
+   let had_row = ROW_CTRL_ACTIVE.swap(row, Ordering::AcqRel);
+   if spoiler != had_spoiler || row != had_row {
+      crate::accessories::redraw();
+   }
+}
+
+pub(crate) fn row_ctrl_click_active() -> bool {
+   ROW_CTRL_ACTIVE.load(Ordering::Acquire)
+}
+
+pub(crate) fn spoiler_ctrl_click_active() -> bool {
+   SPOILER_CTRL_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Handles only modified left presses. Callers must pass GPUI's live event.
+pub(crate) unsafe fn ctrl_click(message: u64, event: *const u8, exact: bool) -> bool {
+   if (exact && !spoiler_ctrl_click_active()) || (!exact && !row_ctrl_click_active()) {
+      return false;
+   }
+   // SAFETY: the caller supplies the live mouse-down event.
+   if unsafe { event.add(double_click::BUTTON).read() } != double_click::LEFT {
+      return false;
+   }
+   let modifiers = <crate::os::Os as crate::os::DesktopOs>::tap_modifiers();
+   if !modifiers.ctrl || modifiers.alt {
+      return false;
+   }
+   let Some(json) = crate::rows::json(message) else {
+      return false;
+   };
+   // Only the already drawn message is needed for this input event.
+   phoenix_runtime::engine().is_some_and(|engine| engine.with(|ctx| {
+      let Some(registry) = ctx.userdata::<Desktop<'_>>() else { return false };
+      let handlers = ctrl_handlers(&registry, exact).borrow().clone();
+      drop(registry);
+      let (Ok(ev), Ok(message)) = (Object::new(ctx.clone()), ctx.json_parse(json.as_bytes())) else {
+         return false;
+      };
+      if ev.set("message", message).is_err() || ev.set("shiftKey", modifiers.shift).is_err() {
+         return false;
+      }
+      handlers.into_iter().any(|(_, plugin, handler)| {
+         match handler.call::<_, Value<'_>>((ev.clone(),)).catch(&ctx) {
+            Ok(ret) => ret.as_bool() == Some(true),
+            Err(err) => {
+               log::error!("[{plugin}] Ctrl-click: {err}");
+               false
+            }
+         }
+      })
+   }))
 }
 
 /// Runs the `rowDoubleTap` handlers for a double click on `message_id`, and
