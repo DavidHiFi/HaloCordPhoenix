@@ -2,7 +2,7 @@
 # Disposable Windows machines only. Installs signed Discord and exercises
 # HaloCord Setup without a Discord account. No user interaction is needed.
 param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$DiscordSetup,
-      [switch]$TestPC)
+      [switch]$TestPC,[switch]$Launch)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and !($TestPC -and $env:USERNAME -eq 'tester')){
     throw 'Requires a hosted Windows runner or the disposable tester desktop.'
@@ -43,6 +43,40 @@ function Confirm-Stock {
     if((Get-DiscordState) -cne $before){throw 'Stock files, shortcuts, protocol or login changed'}
     if((Get-Content $prefs -Raw) -ne 'fixture'){throw 'Personal settings changed'}
     'Verified stock Discord and settings'
+}
+function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
+    # A returning launcher alone tells us nothing about the client it started.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $clientNames='Discord','DiscordDevelopment','DiscordCanary','DiscordPTB'
+    function Get-TestClient {
+        Get-Process -Name $clientNames -ErrorAction SilentlyContinue | Where-Object {
+            $_.Path -and (Split-Path $_.Path) -eq $ClientFolder
+        }
+    }
+    try {
+        if(!(Get-TestClient)) { Start-Process -FilePath $Program -WindowStyle Hidden }
+        do {
+            Start-Sleep -Milliseconds 500
+            $window=Get-TestClient | Where-Object { $_.MainWindowHandle -and $_.Responding } | Select-Object -First 1
+        } while (!$window -and $clock.Elapsed.TotalSeconds -lt 60)
+        if(!$window) {
+            $count=@(Get-TestClient).Count
+            throw "$Name did not show a responding window in one minute ($count client processes)"
+        }
+        "$Name window found after $($clock.ElapsedMilliseconds) ms"
+        Start-Sleep 20
+        $window.Refresh()
+        if($window.HasExited -or !$window.MainWindowHandle -or !$window.Responding) {
+            throw "$Name closed or stopped responding"
+        }
+        "$Name window responding after 20 seconds, working set $($window.WorkingSet64) bytes"
+    } finally {
+        # Disposable profile only. A tray client can remain after its last window closes.
+        foreach($proc in Get-TestClient) { [void]$proc.CloseMainWindow() }
+        Start-Sleep 3
+        Get-TestClient | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep 2
+    }
 }
 $sig=Get-AuthenticodeSignature -FilePath $DiscordSetup
 if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=Discord Inc\.,'){throw 'Discord publisher check failed'}
@@ -90,7 +124,9 @@ if((Get-Content $personal -Raw) -ne 'keep'){throw 'Uninstall deleted personal da
 Confirm-Stock
 Invoke-Checked $Setup @('--install','--quiet')
 Confirm-Stock
+if($Launch -or $TestPC) { Confirm-Launch 'HaloCord' "$folder\HaloCordPhoenix.exe" "$phoenix\app" }
 Invoke-Checked $Setup @('--remove')
 if((Test-Path $loader) -or (Test-Path $apps)){throw 'Removal failed'}
 Confirm-Stock
 'Lifecycle checks passed'
+if($Launch) { Confirm-Launch 'Discord' $stockExe $exe.DirectoryName }

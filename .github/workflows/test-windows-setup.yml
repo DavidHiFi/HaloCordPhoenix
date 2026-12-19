@@ -58,4 +58,4 @@ jobs:
         run: |
           curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o package/DiscordSetup.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe"
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -Launch
