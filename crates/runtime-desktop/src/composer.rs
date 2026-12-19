@@ -325,6 +325,8 @@ pub mod buttons {
       layout_owners(text, "order=").unwrap_or_default()
    }
 
+   /// An empty `inline=` explicitly puts every extra button above the row
+   /// when that layout is selected.
    fn parse_inline(text: &str) -> Vec<String> {
       layout_owners(text, "inline=").unwrap_or_else(|| vec!["hc-fake-voice".to_owned()])
    }
@@ -390,8 +392,12 @@ pub mod buttons {
          split: bool,
          inline: &[String],
       ) -> bool {
-         !layout.hidden.iter().any(|name| name == owner)
-            && (self == Self::Above) == (split && !inline.iter().any(|name| name == owner))
+         let row = if split && !inline.iter().any(|name| name == owner) {
+            Self::Above
+         } else {
+            Self::Inline
+         };
+         self == row && !layout.hidden.iter().any(|name| name == owner)
       }
 
       fn trailing_gap(self, sizes: &AccountSizes) -> Option<u64> {
@@ -1320,9 +1326,12 @@ pub mod buttons {
 
       #[test]
       fn one_inline_icon_uses_the_voice_gap_even_without_a_sibling() {
-         let sizes = AccountSizes::of(&AccountLayoutSpec::default());
+         let sizes = AccountSizes::of(&AccountLayoutSpec {
+            gap: Some(6.0),
+            ..Default::default()
+         });
          assert_eq!(sizes.native_side_length(), Some(gpui_rems(2.0)));
-         assert_eq!(sizes.gap_length(), gpui_rems(0.5));
+         assert_eq!(sizes.gap_length(), gpui_rems(0.375));
          assert_eq!(
             AccountRow::Inline.trailing_gap(&sizes),
             Some(sizes.gap_length())
