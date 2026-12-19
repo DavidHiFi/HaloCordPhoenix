@@ -1,0 +1,130 @@
+name: Windows channels
+on:
+  schedule:
+    - cron: '23 16 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        description: Windows release channel
+        options: [nightly, stable]
+        default: nightly
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: halocord-windows-channels
+  cancel-in-progress: false
+jobs:
+  source:
+    if: github.repository == 'DavidHiFi/HaloCordPhoenix' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      channel: ${{ steps.pick.outputs.channel }}
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel || 'nightly' }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          sha=$(gh api "$api/branches/live/all" --jq .commit.sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$CHANNEL" == stable ]]; then
+            prefix=halocord
+            prior=$(gh api "$api/releases/latest" --jq .tag_name)
+          else
+            prefix=nightly
+            prior=$(gh api "$api/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease and (.tag_name|startswith("nightly-")))] | max_by(.published_at).tag_name // ""')
+          fi
+          tag="$prefix-${sha:0:12}"
+          if [[ "$prior" == "$tag" ]]; then echo "Already published $tag"; exit 0; fi
+          if [[ -n "$prior" ]]; then
+            gh api "$api/compare/$prior...$sha" > diff.json
+            jq -e '.status == "ahead"' diff.json >/dev/null
+            if ! jq -e '(.files|length)>=300 or any(.files[]; .filename | test("^(crates/|plugins/|wit/|web/|scripts/|Cargo[.]|[.]cargo/|rust-toolchain)"))' diff.json >/dev/null; then
+              echo "No Windows source changes."
+              exit 0
+            fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  loader:
+    needs: source
+    if: needs.source.outputs.sha != ''
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.sha }}
+      - name: Stamp Setup and loader together
+        id: stamp
+        env:
+          CHANNEL: ${{ needs.source.outputs.channel }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version="$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y.%m.%d.%H%M)-${sha:0:12}"
+          if [[ "$CHANNEL" == nightly ]]; then version="$version-pre.$GITHUB_RUN_NUMBER"; fi
+          echo "SUNBIRD_VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --locked --release -p phoenix-loader -p phoenix-inject
+      - name: Build HaloCordPhoenix-Setup.exe around the launcher and loader
+        run: |
+          mkdir -p payload
+          cp target/release/phoenix.dll target/release/HaloCordPhoenix.exe payload/
+          HCP_PAYLOAD_DIR="$PWD/payload" cargo build --locked --release -p halocord-setup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: setup
+          path: target/release/HaloCordPhoenix-Setup.exe
+          if-no-files-found: error
+      - run: cargo test --locked --release -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop
+  publish:
+    needs: [source, loader]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish tested Setup and verify the public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ needs.source.outputs.channel }}
+          TAG: ${{ needs.source.outputs.tag }}
+          SHA: ${{ needs.source.outputs.sha }}
+          VERSION: ${{ needs.loader.outputs.version }}
+        run: |
+          set -euo pipefail
+          asset=HaloCordPhoenix-Setup.exe
+          gh run download "$GITHUB_RUN_ID" --name setup --dir package
+          test -s "package/$asset"
+          hash=$(sha256sum "package/$asset" | cut -d' ' -f1)
+          if [[ "$(gh api "repos/$GH_REPO/branches/live/all" --jq .commit.sha)" != "$SHA" ]]; then
+            echo "Source moved. Skipping the stale build."
+            exit 0
+          fi
+          options=(--prerelease --latest=false)
+          if [[ "$CHANNEL" == stable ]]; then options=(--latest); fi
+          printf 'Run %s, then restart Discord. Open HaloCord Phoenix Updates from Start to switch between Stable and Nightly. Your settings and plugins stay in place.\n\nSHA-256  %s\n' "$asset" "$hash" > notes.md
+          gh release create "$TAG" "package/$asset" --target "$SHA" --title "HaloCord Phoenix · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
+          curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$asset" -o public.exe
+          cmp "package/$asset" public.exe
+          if [[ "$CHANNEL" == stable ]]; then
+            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
+          fi
