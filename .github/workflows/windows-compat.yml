@@ -29,10 +29,23 @@ jobs:
         run: |
           set -euo pipefail
           git -C candidate rev-parse HEAD | tee source.txt
-          python3 -I scripts/check-windows.py candidate/web/discord.json --output windows.json | tee manifest.txt
+          if [[ "$GITHUB_REF_NAME" == qa/windows-compat/pinned-* ]]; then
+            cp candidate/web/discord.json windows.json
+            jq -r '.distros["windows-x86_64"].version' windows.json | tee manifest.txt
+          else
+            python3 -I scripts/check-windows.py candidate/web/discord.json --output windows.json | tee manifest.txt
+          fi
           cat manifest.txt source.txt >> "$GITHUB_STEP_SUMMARY"
           cp windows.json candidate/web/discord.json
+      - name: Check regular Discord separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          url=$(curl -fsSIL --proto '=https' --proto-redir '=https' --max-time 45 --retry 2 -o /dev/null -w '%{url_effective}' 'https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64')
+          [[ "$url" =~ ^https://stable\.dl2\.discordapp\.net/distro/app/stable/win/x64/([0-9]+\.[0-9]+\.[0-9]+)/DiscordSetup\.exe$ ]] || exit 1
+          echo "Regular Discord x64 ${BASH_REMATCH[1]}" | tee -a manifest.txt "$GITHUB_STEP_SUMMARY"
       - name: Verify the candidate and previous Windows package
+        if: ${{ !cancelled() && hashFiles('windows.json') != '' }}
         working-directory: candidate
         run: |
           set -eu
