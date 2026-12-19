@@ -1,0 +1,40 @@
+name: Test Windows Setup
+on:
+  push:
+    branches: ['qa/windows-setup/**']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'DavidHiFi/HaloCordPhoenix'
+    runs-on: windows-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Get the tested build for this exact source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = ($env:GITHUB_REF_NAME -split '/')[-1]
+          if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'Use the full candidate SHA' }
+          $run = gh run list --workflow temp-build.yml --commit $sha --status success --limit 1 --json databaseId --jq '.[0].databaseId'
+          if (!$run) { throw 'No successful candidate build' }
+          gh run download $run --name setup --dir package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Check the portable CLI offline
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/test-HaloCord.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -File scripts/test-HaloCord.ps1
+      - name: Test a clean install, repair, removal and reinstall
+        shell: pwsh
+        run: |
+          curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o package/DiscordSetup.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe"
