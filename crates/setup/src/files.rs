@@ -37,37 +37,45 @@ impl Payload<'_> {
    }
 }
 
-/// Puts `bytes` at `dir/name`. A file already there is renamed aside first,
-/// so it may be in use, and put back when the new one can't take its place.
-/// The same bytes already there are left alone.
-pub fn place(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+// A scanner or a concurrent checksum can briefly hold an executable without
+// FILE_SHARE_DELETE. Wait for that reader, but never wait on unrelated errors.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+   for _ in 0..20 {
+      match fs::rename(from, to) {
+         Err(e) if e.raw_os_error() == Some(32) => std::thread::sleep(std::time::Duration::from_millis(100)),
+         result => return result,
+      }
+   }
+   fs::rename(from, to)
+}
+
+struct Replacement {
+   target: PathBuf,
+   previous: Option<PathBuf>,
+}
+
+fn place(dir: &Path, name: &str, bytes: &[u8], changes: &mut Vec<Replacement>) -> io::Result<()> {
    let target = dir.join(name);
    if fs::read(&target).is_ok_and(|old| old == bytes) {
       return Ok(());
    }
    let fresh = dir.join(format!("{name}{FRESH}"));
-   if let Err(err) = write_synced(&fresh, bytes) {
+   let result = (|| {
+      write_synced(&fresh, bytes)?;
+      let previous = if target.try_exists()? {
+         let old = free_aside(dir, name)?;
+         move_file(&target, &old)?;
+         Some(old)
+      } else {
+         None
+      };
+      changes.push(Replacement { target: target.clone(), previous });
+      move_file(&fresh, &target)
+   })();
+   if result.is_err() {
       let _ = fs::remove_file(&fresh);
-      return Err(err);
    }
-   if !target.exists() {
-      return fs::rename(&fresh, &target).inspect_err(|_| {
-         let _ = fs::remove_file(&fresh);
-      });
-   }
-   let aside = free_aside(dir, name)?;
-   if let Err(err) = fs::rename(&target, &aside) {
-      let _ = fs::remove_file(&fresh);
-      return Err(err);
-   }
-   if let Err(err) = fs::rename(&fresh, &target) {
-      let _ = fs::rename(&aside, &target);
-      let _ = fs::remove_file(&fresh);
-      return Err(err);
-   }
-   // Still mapped by a running Discord: `sweep` gets it on a later run.
-   let _ = fs::remove_file(&aside);
-   Ok(())
+   result
 }
 
 /// `name.old`, or `name.old2` and up while older ones are still in use.
@@ -119,14 +127,41 @@ pub fn install(dir: &Path, payload: &Payload<'_>, setup: &Path) -> io::Result<()
    }
    fs::create_dir_all(dir)?;
    sweep(dir);
-   place(dir, LOADER, payload.loader)?;
-   place(dir, halocord_paths::LAUNCHER, payload.launcher)?;
-   if !payload.version.is_empty() {
-      place(dir, VERSION, payload.version.as_bytes())?;
+   let mut changes = Vec::new();
+   let result: io::Result<()> = (|| {
+      place(dir, LOADER, payload.loader, &mut changes)?;
+      place(dir, halocord_paths::LAUNCHER, payload.launcher, &mut changes)?;
+      if !same_file(setup, &dir.join(SETUP)) {
+         place(dir, SETUP, &fs::read(setup)?, &mut changes)?;
+      }
+      // Only advertise the new channel after all three binaries are ready.
+      if !payload.version.is_empty() {
+         place(dir, VERSION, payload.version.as_bytes(), &mut changes)?;
+      }
+      Ok(())
+   })();
+   if let Err(error) = result {
+      let mut failed = Vec::new();
+      for change in changes.into_iter().rev() {
+         let restored = match change.previous {
+            Some(old) => move_file(&old, &change.target),
+            None => fs::remove_file(&change.target).or_else(|err| {
+               if err.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(err) }
+            }),
+         };
+         if restored.is_err() {
+            failed.push(change.target.display().to_string());
+         }
+      }
+      if !failed.is_empty() {
+         return Err(io::Error::other(format!("{error}. Could not restore {}", failed.join(", "))));
+      }
+      return Err(error);
    }
-   let copy = dir.join(SETUP);
-   if !same_file(setup, &copy) {
-      place(dir, SETUP, &fs::read(setup)?)?;
+   for change in changes {
+      if let Some(old) = change.previous {
+         let _ = fs::remove_file(old);
+      }
    }
    Ok(())
 }
@@ -280,11 +315,45 @@ mod tests {
    }
 
    #[test]
+   fn failed_setup_copy_restores_every_binary_and_version() {
+      let root = scratch("rollback");
+      let dir = root.join("app");
+      let old = Payload { launcher: b"original", loader: b"old", version: "stable" };
+      install(&dir, &old, &setup_exe(&root)).unwrap();
+      assert!(install(&dir, &payload(), &root.join("missing")).is_err());
+      assert_eq!(fs::read(dir.join(LOADER)).unwrap(), b"old");
+      assert_eq!(fs::read(dir.join(halocord_paths::LAUNCHER)).unwrap(), b"original");
+      assert_eq!(installed(&dir).as_deref(), Some("stable"));
+      assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[cfg(windows)]
+   #[test]
+   fn short_lived_checksum_reader_does_not_break_switching() {
+      use std::os::windows::fs::OpenOptionsExt;
+      let root = scratch("checksum");
+      let dir = root.join("app");
+      let setup = setup_exe(&root);
+      install(&dir, &payload(), &setup).unwrap();
+      fs::write(&setup, b"new setup").unwrap();
+      let handle = fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(SETUP)).unwrap();
+      let reader = std::thread::spawn(move || {
+         std::thread::sleep(std::time::Duration::from_millis(350));
+         drop(handle);
+      });
+      install(&dir, &payload(), &setup).unwrap();
+      reader.join().unwrap();
+      assert_eq!(fs::read(dir.join(SETUP)).unwrap(), b"new setup");
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
    fn same_bytes_are_left_alone() {
       let root = scratch("same");
       fs::write(root.join(LOADER), b"MZ loader").unwrap();
       let before = fs::metadata(root.join(LOADER)).unwrap().modified().unwrap();
-      place(&root, LOADER, b"MZ loader").unwrap();
+      place(&root, LOADER, b"MZ loader", &mut Vec::new()).unwrap();
       assert_eq!(fs::metadata(root.join(LOADER)).unwrap().modified().unwrap(), before);
       fs::remove_dir_all(root).unwrap();
    }
