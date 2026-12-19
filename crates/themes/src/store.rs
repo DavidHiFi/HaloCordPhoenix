@@ -143,8 +143,14 @@ pub fn list_themes(dir: &Path) -> Vec<InstalledTheme> {
          let stem = strip_theme_ext(&file)?.to_owned();
          let mut meta = fs::read_to_string(&canonical_file)
             .ok()
-            .and_then(|raw| ThemeSpec::parse_file(&file, &raw).ok())
-            .map_or_default(|spec| spec.meta);
+            .and_then(|raw| {
+               if file.to_ascii_lowercase().ends_with(".theme.css") {
+                  Some(crate::css::metadata(&raw))
+               } else {
+                  ThemeSpec::parse_file(&file, &raw).ok().map(|spec| spec.meta)
+               }
+            })
+            .unwrap_or_default();
          if meta.name.is_empty() {
             meta.name = stem;
          }

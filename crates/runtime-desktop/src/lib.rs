@@ -745,6 +745,9 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    safe_mode::begin(&home);
+   if let Err(error) = phoenix_themes::community::install(&home.join("themes")) {
+      log::warn!("could not install the included themes: {error}");
+   }
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
@@ -1488,11 +1491,15 @@ impl Platform for Desktop {
          .collect())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, plugin: &str, id: u64, look: &Look) -> Result<(), LookError> {
       let owner = looks::Owner::Wasm(id);
       match look {
          Look::ThemeFile(file) => looks::apply_file(owner, file).map_err(LookError::Failed),
          Look::ThemeCss(css) => {
+            // Retain the user's explicit selection across plugin startup.
+            if phoenix_themes::community::keep_selection(plugin, looks::active_file().as_deref()) {
+               return Ok(());
+            }
             if !gpui_theme::is_supported() {
                return Err(LookError::NotOnThisPlatform);
             }

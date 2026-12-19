@@ -335,6 +335,11 @@ pub fn has_background_shader(css: &str) -> bool {
    })
 }
 
+/// The picker needs header tags, never the declarations of all installed files.
+pub(crate) fn metadata(css: &str) -> ThemeMeta {
+   strip_comments_and_meta(css).1
+}
+
 /// Parses `.theme.css` into header metadata and scoped custom property maps.
 #[must_use]
 pub fn parse_css(css: &str) -> ParsedCss {

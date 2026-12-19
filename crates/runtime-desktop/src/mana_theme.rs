@@ -1991,7 +1991,12 @@ fn build_active_colors(
    }
    // The window's own surfaces take the glass's shade, so the titlebar and
    // body read as one sheet; floating ones stay opaque.
-   if let Some(shade) = glass {
+   // A light palette's dark text needs its opaque canvas over a dark window
+   // tint. Keep stock Discord, translucent themes and shaders unchanged.
+   let opaque_light = spec.is_some_and(|s| {
+      !s.shader && s.for_mode(base_mode).needs_opaque_canvas()
+   });
+   if let Some(shade) = glass.filter(|_| !opaque_light) {
       for name in phoenix_themes::glass::tokens() {
          if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {
             // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
