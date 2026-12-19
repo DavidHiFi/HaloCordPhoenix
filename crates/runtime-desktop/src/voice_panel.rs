@@ -306,7 +306,7 @@ unsafe extern "C" fn element_id_detour(
       .get()
       .expect("the detour only runs once ELEMENT_ID is set");
    let inside = INSIDE.with_borrow(Option::is_some);
-   let account = crate::composer::buttons::chevrons_hidden() && crate::user_panel::inside();
+   let account = crate::user_panel::inside() && crate::composer::buttons::chevrons_hidden();
    // SAFETY: the caller's `ElementId`, read before `Div::id` takes it.
    let name = ((inside || account) && !id.is_null()).then(|| unsafe { element_name(id) }).flatten();
    // SAFETY: forwards `Div::id`'s own arguments.
@@ -314,9 +314,14 @@ unsafe extern "C" fn element_id_detour(
    if let Some(name) = name
       && !out.is_null()
    {
-      if account && name.ends_with(CHEVRON) {
+      if account {
          // SAFETY: `out` holds the div `Div::id` just returned.
-         hide(unsafe { &mut *out });
+         let div = unsafe { &mut *out };
+         if name.ends_with(CHEVRON) {
+            hide(div);
+         } else {
+            crate::composer::buttons::fit_account_control(name.as_bytes(), div);
+         }
       }
       note(name.as_bytes(), out);
    }

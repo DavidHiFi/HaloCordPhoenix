@@ -111,33 +111,6 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
    Ok(output.stdout)
 }
 
-fn select(json: &Value, channel: Channel) -> Result<Release, String> {
-   let prerelease = channel != Channel::Stable;
-   let release = if prerelease {
-      json
-         .as_array()
-         .ok_or("Unexpected release list.")?
-         .iter()
-         .filter(|r| {
-            r["draft"] == false
-               && r["prerelease"] == true
-               && r["tag_name"]
-                  .as_str()
-                  .is_some_and(|t| t.starts_with(channel.prefix()))
-         })
-         .max_by_key(|r| r["published_at"].as_str())
-         .ok_or_else(|| {
-            format!(
-               "No {} build is available. You can still choose Stable.",
-               channel.name()
-            )
-         })?
-   } else {
-      json
-   };
-   verified_release(release, channel)
-}
-
 fn tag_channel(tag: &str) -> Option<Channel> {
    if tag.len() > 64
       || !tag
@@ -204,28 +177,38 @@ fn find_release(
    fetch: impl Fn(&str) -> Result<Value, String>,
 ) -> Result<Release, String> {
    if channel == Channel::Stable {
-      return select(&fetch("releases/latest")?, channel);
+      return verified_release(&fetch("releases/latest")?, channel);
    }
-   // A burst of developer builds can fill the first page. Stop on the first
-   // matching page even if its latest asset is broken: never silently
-   // downgrade.
+   // GitHub's list is not ordered by publication time. Check the whole
+   // recent window, then verify only the winner so a broken release cannot
+   // silently fall back to an older one.
+   let mut latest: Option<Value> = None;
    for page in 1..=MAX_PAGES {
-      let data = fetch(&release_page(page))?;
-      let entries = data.as_array().ok_or("Unexpected release list.")?;
-      if entries.len() < PAGE_SIZE
-         || entries.iter().any(|r| {
-            r["draft"] == false
-               && r["prerelease"] == true
-               && r["tag_name"]
-                  .as_str()
-                  .is_some_and(|s| s.starts_with(channel.prefix()))
-         })
-      {
-         return select(&data, channel);
+      let Value::Array(entries) = fetch(&release_page(page))? else {
+         return Err("Unexpected release list.".into());
+      };
+      let last_page = entries.len() < PAGE_SIZE;
+      for entry in entries.into_iter().filter(|r| {
+         r["draft"] == false
+            && r["prerelease"] == true
+            && r["tag_name"]
+               .as_str()
+               .is_some_and(|tag| tag.starts_with(channel.prefix()))
+      }) {
+         let published = entry["published_at"].as_str();
+         if latest.as_ref().is_none_or(|r| r["published_at"].as_str() < published) {
+            latest = Some(entry);
+         }
+      }
+      if last_page {
+         break;
       }
    }
+   if let Some(release) = latest {
+      return verified_release(&release, channel);
+   }
    Err(format!(
-      "No recent {} build was found. You can still choose Stable.",
+      "No {} build is available. You can still choose Stable.",
       channel.name()
    ))
 }
@@ -244,6 +227,10 @@ fn fetch_release_data(endpoint: &str) -> Result<Value, String> {
 
 pub fn check(channel: Channel) -> Result<Release, String> {
    find_release(channel, fetch_release_data)
+}
+
+fn release_sha(sha: &str) -> bool {
+   sha.len() == 12 && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Only the channel workflow stamps builds this way. A copied or private
@@ -273,7 +260,7 @@ fn identity(version: &str) -> Option<(Channel, String)> {
          })
       },
    };
-   if sha.len() != 12 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+   if !release_sha(sha) {
       return None;
    }
    Some((channel, format!("{}{sha}", channel.prefix())))
@@ -301,16 +288,29 @@ fn newer(installed: &Release, candidate: &Release) -> bool {
       && installed.published < candidate.published
 }
 
-pub fn available(version: &str) -> Result<Option<Release>, String> {
+fn available(
+   version: &str,
+   fetch: impl Fn(&str) -> Result<Value, String>,
+   current: impl FnOnce(&Release) -> bool,
+) -> Result<Option<Release>, String> {
    let Some((channel, tag)) = identity(version) else {
       return Ok(None);
    };
-   let candidate = check(channel)?;
-   if candidate.tag == tag {
+   let candidate = find_release(channel, &fetch)?;
+   let previous = (candidate.tag != tag).then(|| find_tag(&tag, fetch)).transpose()?;
+   let installed = previous.as_ref().unwrap_or(&candidate);
+   if !current(installed) {
+      return Err("Could not verify the installed build. Run Setup to repair it.".into());
+   }
+   if !newer(installed, &candidate) {
       return Ok(None);
    }
-   let installed = find_tag(&tag, fetch_release_data)?;
-   Ok((newer(&installed, &candidate) && installed.current()).then_some(candidate))
+   if !candidate.tag.strip_prefix(channel.prefix()).is_some_and(release_sha) {
+      return Err(
+         "This release has no desktop update identity. Open HaloCord Updates from Start.".into(),
+      );
+   }
+   Ok(Some(candidate))
 }
 
 /// The installed copy of Setup does both checks. No path or download URL
@@ -326,7 +326,7 @@ pub fn desktop(args: &[String]) -> Result<String, String> {
    {
       return Err("Setup and the running client differ.".into());
    }
-   let Some(release) = available(version)? else {
+   let Some(release) = available(version, fetch_release_data, Release::current)? else {
       return if args.len() == 1 {
          Ok("current".into())
       } else {
@@ -555,6 +555,50 @@ mod tests {
       "assets":[{"name":SETUP,"state":"uploaded","size":4,"digest":format!("sha256:{:x}",Sha256::digest(b"test"))},
                 {"name":"HaloCordPhoenix-Windows-x64.zip","state":"uploaded"}]})
    }
+
+   fn select(json: &Value, channel: Channel) -> Result<Release, String> {
+      find_release(channel, |_| Ok(json.clone()))
+   }
+
+   #[test]
+   fn desktop_checks_the_installed_payload_even_when_the_channel_is_current() {
+      let tag = "halocord-012345abcdef";
+      let version = "2026.12.20.1701-012345abcdef";
+      let fetch = |endpoint: &str| {
+         assert_eq!(endpoint, "releases/latest");
+         Ok(release(tag, false, "2026-12-20T12:00:00Z"))
+      };
+      assert!(
+         available(version, fetch, |installed| installed.tag == tag)
+            .unwrap()
+            .is_none()
+      );
+      assert!(available(version, fetch, |_| false).is_err());
+   }
+
+   #[test]
+   fn desktop_only_offers_a_newer_release_with_a_runtime_identity() {
+      let version = "2026.12.20.1701-012345abcdef";
+      let check = |tag: &str, date: &str| {
+         available(
+            version,
+            |endpoint| match endpoint {
+               "releases/latest" => Ok(release(tag, false, date)),
+               "releases/tags/halocord-012345abcdef" => {
+                  Ok(release("halocord-012345abcdef", false, "2026-12-20T12:00:00Z"))
+               },
+               _ => panic!("unexpected release lookup"),
+            },
+            |installed| installed.tag == "halocord-012345abcdef",
+         )
+      };
+      let tag = "halocord-abcdef012345";
+      assert!(check(tag, "2026-12-19T12:00:00Z").unwrap().is_none());
+      assert!(check(tag, "2026-12-20T12:00:00Z").unwrap().is_none());
+      assert_eq!(check(tag, "2026-12-21T12:00:00Z").unwrap().unwrap().tag, tag);
+      assert!(check("halocord-legacy", "2026-12-21T12:00:00Z").is_err());
+   }
+
    #[test]
    fn old_shortcut_installers_are_not_downgrade_targets() {
       let mut r = release("halocord-old", false, "2026");
@@ -577,6 +621,26 @@ mod tests {
       })
       .unwrap();
       assert_eq!(r.tag, "nightly-good");
+   }
+
+   #[test]
+   fn newest_nightly_can_be_on_a_later_page_and_blocks_fallback_if_broken() {
+      let old = release("nightly-old", true, "2026-12-19T12:00:00Z");
+      let mut newest = release("nightly-new", true, "2026-12-20T12:00:00Z");
+      let fetch = |newest: &Value| {
+         find_release(Channel::Nightly, |endpoint| match endpoint {
+            "releases?per_page=30&page=1" => {
+               let mut entries = vec![release("developer-other", true, "2027"); PAGE_SIZE - 1];
+               entries.push(old.clone());
+               Ok(Value::Array(entries))
+            },
+            "releases?per_page=30&page=2" => Ok(json!([newest])),
+            _ => panic!("unexpected release page"),
+         })
+      };
+      assert_eq!(fetch(&newest).unwrap().tag, "nightly-new");
+      newest["assets"][0]["digest"] = Value::Null;
+      assert!(fetch(&newest).is_err());
    }
 
    #[test]
