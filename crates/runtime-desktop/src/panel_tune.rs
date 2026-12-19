@@ -89,7 +89,8 @@ pub struct Tune {
 const DEFAULT: Tune = Tune {
    quest_room:    96.0,
    quest_top:     0.0,
-   quest_header:  16.0,
+   // The deadline ends 22 px from the top. Leave a gap before the progress ring.
+   quest_header:  32.0,
    quest_indent:  0.0,
    quest_shift:   0.0,
    quest_outer:   0.0,
@@ -256,7 +257,7 @@ mod tests {
    fn quest_header_is_bounded_and_resettable() {
       assert_eq!(Tune::parse("quest_header=0").quest_header, 0.0);
       assert_eq!(Tune::parse("quest_header=90").quest_header, 40.0);
-      assert_eq!(Tune::parse("quest_header=NaN").quest_header, 16.0);
+      assert_eq!(Tune::parse("quest_header=NaN").quest_header, 32.0);
    }
 
    #[test]

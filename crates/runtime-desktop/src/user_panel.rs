@@ -1406,7 +1406,7 @@ mod tests {
    fn deadline_room_is_applied_once_and_never_to_an_expansion() {
       use crate::{panel_fit::Quest, panel_tune::Tune};
       let mut tune = Tune::default();
-      assert_eq!(super::quest_insets(Quest::Shut, &tune), Some((96.0, 16.0)));
+      assert_eq!(super::quest_insets(Quest::Shut, &tune), Some((96.0, 32.0)));
       for part in [Quest::Open, Quest::Card, Quest::Bar, Quest::Container] {
          assert_eq!(super::quest_insets(part, &tune), None);
       }
