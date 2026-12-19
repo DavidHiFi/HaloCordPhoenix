@@ -44,6 +44,17 @@ function Confirm-Stock {
     if((Get-Content $prefs -Raw) -ne 'fixture'){throw 'Personal settings changed'}
     'Verified stock Discord and settings'
 }
+if($Launch -or $TestPC) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ClientProbe {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect bounds);
+}
+'@
+}
 function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
     # A returning launcher alone tells us nothing about the client it started.
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -65,7 +76,13 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         while ($clock.Elapsed.TotalSeconds -lt 120) {
             Start-Sleep -Milliseconds 500
             $clients=@(Get-TestClient)
-            $window=$clients | Where-Object { $_.MainWindowHandle -and $_.Responding } | Select-Object -First 1
+            $window=$clients | Where-Object {
+                $bounds=New-Object ClientProbe+Rect
+                $_.MainWindowHandle -and $_.Responding -and
+                    [ClientProbe]::GetClientRect($_.MainWindowHandle,[ref]$bounds) -and
+                    $bounds.Right -ge 600 -and $bounds.Bottom -ge 400 -and
+                    $_.MainWindowTitle -notmatch 'error|failed|crash'
+            } | Select-Object -First 1
             if (!$window) {
                 if($lastWindow) { "$Name window went away ($($clients.Count) processes left)" }
                 $lastWindow=''
@@ -75,7 +92,9 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
             if ($key -ne $lastWindow) {
                 $lastWindow=$key
                 $since=$clock.ElapsedMilliseconds
-                "$Name $($window.FileVersion) window found after $since ms"
+                $size=New-Object ClientProbe+Rect
+                [void][ClientProbe]::GetClientRect($window.MainWindowHandle,[ref]$size)
+                "$Name $($window.FileVersion) $($size.Right)x$($size.Bottom) window found after $since ms"
             } elseif (($clock.ElapsedMilliseconds - $since) -ge 20000) {
                 "$Name window responding after 20 seconds, working set $($window.WorkingSet64) bytes"
                 return
