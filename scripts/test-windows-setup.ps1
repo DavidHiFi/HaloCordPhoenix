@@ -50,26 +50,38 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
     $clientNames='Discord','DiscordDevelopment','DiscordCanary','DiscordPTB'
     function Get-TestClient {
         Get-Process -Name $clientNames -ErrorAction SilentlyContinue | Where-Object {
-            $_.Path -and (Split-Path $_.Path) -eq $ClientFolder
+            if (!$_.Path) { return $false }
+            $parent=Split-Path $_.Path
+            $parent -eq $ClientFolder -or ($Name -eq 'Discord' -and $_.Name -eq 'Discord' -and
+                (Split-Path $parent) -eq $stock -and (Split-Path $parent -Leaf) -match '^app-[0-9.]+$')
         }
     }
     try {
         if(!(Get-TestClient)) { Start-Process -FilePath $Program -WindowStyle Hidden }
-        do {
+        # Discord's splash may hand off to a different process after an update.
+        # Require a full uninterrupted interval on the final window. Don't relaunch.
+        $lastWindow=''
+        $since=0
+        while ($clock.Elapsed.TotalSeconds -lt 120) {
             Start-Sleep -Milliseconds 500
-            $window=Get-TestClient | Where-Object { $_.MainWindowHandle -and $_.Responding } | Select-Object -First 1
-        } while (!$window -and $clock.Elapsed.TotalSeconds -lt 60)
-        if(!$window) {
-            $count=@(Get-TestClient).Count
-            throw "$Name did not show a responding window in one minute ($count client processes)"
+            $clients=@(Get-TestClient)
+            $window=$clients | Where-Object { $_.MainWindowHandle -and $_.Responding } | Select-Object -First 1
+            if (!$window) {
+                if($lastWindow) { "$Name window went away ($($clients.Count) processes left)" }
+                $lastWindow=''
+                continue
+            }
+            $key="$($window.Id)/$($window.MainWindowHandle)"
+            if ($key -ne $lastWindow) {
+                $lastWindow=$key
+                $since=$clock.ElapsedMilliseconds
+                "$Name $($window.FileVersion) window found after $since ms"
+            } elseif (($clock.ElapsedMilliseconds - $since) -ge 20000) {
+                "$Name window responding after 20 seconds, working set $($window.WorkingSet64) bytes"
+                return
+            }
         }
-        "$Name window found after $($clock.ElapsedMilliseconds) ms"
-        Start-Sleep 20
-        $window.Refresh()
-        if($window.HasExited -or !$window.MainWindowHandle -or !$window.Responding) {
-            throw "$Name closed or stopped responding"
-        }
-        "$Name window responding after 20 seconds, working set $($window.WorkingSet64) bytes"
+        throw "$Name did not keep a responding window for 20 seconds ($($clients.Count) processes left)"
     } finally {
         # Disposable profile only. A tray client can remain after its last window closes.
         foreach($proc in Get-TestClient) { [void]$proc.CloseMainWindow() }
