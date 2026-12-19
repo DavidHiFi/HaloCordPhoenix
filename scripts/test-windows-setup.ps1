@@ -127,8 +127,22 @@ if((Get-FileHash $loader).Hash -ne $hash -or (Get-Content "$folder\version.txt" 
 Confirm-Stock
 $personal="$folder\personal.txt"
 [IO.File]::WriteAllText($personal,'keep')
+# Reproduce the old redirect in a separate shortcut. Keep the real Discord
+# links under the same byte-for-byte checks throughout.
+$legacyPath="$start\Discord recovery fixture.lnk"
+if(Test-Path $legacyPath){throw 'Unexpected pre-existing shortcut'}
+$legacyLink=$wsh.CreateShortcut($legacyPath)
+$legacyLink.TargetPath="$folder\HaloCordPhoenix.exe"
+$legacyLink.IconLocation="$stockExe,0"
+$legacyLink.Arguments='--start-minimized'
+$legacyLink.Save()
 Invoke-Checked $setupCopy @('--uninstall','--quiet')
 Start-Sleep 5
+$restored=$wsh.CreateShortcut($legacyPath)
+if($restored.TargetPath -ne $stockExe -or $restored.Arguments -ne '--start-minimized'){
+    throw 'Uninstall did not restore the redirected shortcut and arguments'
+}
+'Verified recovery of the redirected Discord shortcut'
 foreach($entry in $loader,$setupCopy,$apps,$shortcut,$updates){
     if(Test-Path $entry){throw "Uninstall left $entry behind"}
 }
