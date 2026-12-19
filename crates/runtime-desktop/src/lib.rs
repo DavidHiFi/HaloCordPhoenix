@@ -79,6 +79,8 @@ mod role_click;
 mod gif_favorites;
 #[cfg(all(windows, x86_desktop))]
 mod gif_quality;
+#[cfg(windows)]
+mod host_state;
 #[cfg(all(windows, x86_desktop))]
 mod image_size;
 #[cfg(all(windows, x86_desktop))]
@@ -1502,6 +1504,18 @@ impl Platform for Desktop {
 
    fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
       Os::speech_voices()
+   }
+
+   fn host_state(&self, name: &str) -> Option<String> {
+      #[cfg(windows)]
+      {
+         host_state::get(name)
+      }
+      #[cfg(not(windows))]
+      {
+         let _ = name;
+         None
+      }
    }
 
    fn save_file(&self, name: &str, bytes: &[u8]) -> Result<bool, UiRefusal> {

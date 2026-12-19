@@ -70,6 +70,7 @@ pub mod store;
 pub mod traffic;
 pub mod update;
 pub mod usage;
+pub mod sound;
 pub mod wasm;
 pub mod wav;
 pub mod websocket;

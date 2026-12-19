@@ -1430,6 +1430,12 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// The answer to the host state `name`, or `None` for a name this
+   /// platform doesn't answer.
+   fn host_state(&self, _name: &str) -> Option<String> {
+      None
+   }
+
    /// Whether pages can hold `control`, drawn by the client's own component.
    fn page_control(&self, _control: PageControl) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
