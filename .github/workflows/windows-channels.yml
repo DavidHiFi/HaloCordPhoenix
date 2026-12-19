@@ -7,9 +7,17 @@ on:
       channel:
         type: choice
         description: Windows release channel
-        options: [nightly, stable]
+        options: [nightly, stable, developer]
         default: nightly
         required: true
+      developer_branch:
+        type: choice
+        description: Source branch (Developer only)
+        options: [live/all, swarm/halo-brand1219]
+        default: live/all
+      reviewed_sha:
+        type: string
+        description: Full 40-character SHA of the reviewed branch tip (required for Developer)
 permissions:
   contents: read
 concurrency:
@@ -21,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.pick.outputs.sha }}
+      branch: ${{ steps.pick.outputs.branch }}
       channel: ${{ steps.pick.outputs.channel }}
       tag: ${{ steps.pick.outputs.tag }}
     steps:
@@ -28,19 +37,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel || 'nightly' }}
+          DEVELOPER_BRANCH: ${{ inputs.developer_branch }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY"
-          sha=$(gh api "$api/branches/live/all" --jq .commit.sha)
+          branch=live/all
+          case "$CHANNEL" in
+            stable|nightly) ;;
+            developer)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+              case "$DEVELOPER_BRANCH" in
+                live/all|swarm/halo-brand1219) branch="$DEVELOPER_BRANCH" ;;
+                *) echo 'Choose an approved Developer source branch.' >&2; exit 1 ;;
+              esac
+              if [[ ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                echo 'Enter the full 40-character SHA of the reviewed Developer commit.' >&2
+                exit 1
+              fi
+              ;;
+            *) echo 'Unknown release channel.' >&2; exit 1 ;;
+          esac
+          sha=$(gh api "$api/branches/$branch" --jq .commit.sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-          if [[ "$CHANNEL" == stable ]]; then
-            prefix=halocord
-            prior=$(gh api "$api/releases/latest" --jq .tag_name)
-          else
-            prefix=nightly
-            prior=$(gh api "$api/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease and (.tag_name|startswith("nightly-")))] | max_by(.published_at).tag_name // ""')
-          fi
+          prefix="$CHANNEL"
+          prior=
+          case "$CHANNEL" in
+            stable)
+              prefix=halocord
+              prior=$(gh api "$api/releases/latest" --jq .tag_name)
+              ;;
+            nightly)
+              prior=$(gh api "$api/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease and (.tag_name|startswith("nightly-")))] | max_by(.published_at).tag_name // ""')
+              ;;
+            developer)
+              if [[ "$sha" != "$REVIEWED_SHA" ]]; then
+                echo "The reviewed Developer commit is no longer the tip of $branch." >&2
+                exit 1
+              fi
+              ;;
+          esac
           tag="$prefix-${sha:0:12}"
+          if [[ "$CHANNEL" == developer ]]; then
+            existing=$(gh api "$api/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")
+            if [[ -n "$existing" ]]; then echo "Tag already exists: $tag"; exit 0; fi
+          fi
           if [[ "$prior" == "$tag" ]]; then echo "Already published $tag"; exit 0; fi
           if [[ -n "$prior" ]]; then
             gh api "$api/compare/$prior...$sha" > diff.json
@@ -51,6 +92,7 @@ jobs:
             fi
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
   loader:
@@ -77,7 +119,10 @@ jobs:
         run: |
           sha=$(git rev-parse HEAD)
           version="$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y.%m.%d.%H%M)-${sha:0:12}"
-          if [[ "$CHANNEL" == nightly ]]; then version="$version-pre.$GITHUB_RUN_NUMBER"; fi
+          case "$CHANNEL" in
+            nightly) version="$version-pre.$GITHUB_RUN_NUMBER" ;;
+            developer) version="$version-dev.$GITHUB_RUN_NUMBER" ;;
+          esac
           echo "SUNBIRD_VERSION=$version" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
@@ -105,26 +150,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.source.outputs.branch }}
           CHANNEL: ${{ needs.source.outputs.channel }}
           TAG: ${{ needs.source.outputs.tag }}
           SHA: ${{ needs.source.outputs.sha }}
           VERSION: ${{ needs.loader.outputs.version }}
         run: |
           set -euo pipefail
+          api="repos/$GH_REPO"
           asset=HaloCordPhoenix-Setup.exe
           gh run download "$GITHUB_RUN_ID" --name setup --dir package
           test -s "package/$asset"
           hash=$(sha256sum "package/$asset" | cut -d' ' -f1)
-          if [[ "$(gh api "repos/$GH_REPO/branches/live/all" --jq .commit.sha)" != "$SHA" ]]; then
+          current_sha=$(gh api "$api/branches/$BRANCH" --jq .commit.sha)
+          if [[ "$current_sha" != "$SHA" ]]; then
             echo "Source moved. Skipping the stale build."
             exit 0
           fi
           options=(--prerelease --latest=false)
-          if [[ "$CHANNEL" == stable ]]; then options=(--latest); fi
-          printf 'Run %s, then restart Discord. Open HaloCord Phoenix Updates from Start to switch between Stable and Nightly. Your settings and plugins stay in place.\n\nSHA-256  %s\n' "$asset" "$hash" > notes.md
+          switch_channels='between Stable and Nightly'
+          case "$CHANNEL" in
+            stable) options=(--latest) ;;
+            developer) switch_channels='between Stable, Nightly and Developer' ;;
+          esac
+          printf 'Run %s, then restart Discord. Open HaloCord Phoenix Updates from Start to switch %s. Your settings and plugins stay in place.\n\nSHA-256  %s\n' "$asset" "$switch_channels" "$hash" > notes.md
           gh release create "$TAG" "package/$asset" --target "$SHA" --title "HaloCord Phoenix · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
           curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$asset" -o public.exe
           cmp "package/$asset" public.exe
           if [[ "$CHANNEL" == stable ]]; then
-            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
+            test "$(gh api "$api/releases/latest" --jq .tag_name)" = "$TAG"
+          elif [[ "$CHANNEL" == developer ]]; then
+            digest=$(gh api "$api/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$asset\") | .digest")
+            test "$digest" = "sha256:$hash"
           fi
