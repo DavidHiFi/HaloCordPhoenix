@@ -102,9 +102,30 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-  loader:
+  compatibility:
     needs: source
     if: needs.source.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Verify both Windows packages from this release commit
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y brotli
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release -p sigscan
+          sh scripts/check-discord.sh windows-x86_64 target/release/sigscan
+  loader:
+    needs: [source, compatibility]
+    if: needs.source.outputs.sha != '' && needs.compatibility.result == 'success'
     outputs:
       version: ${{ steps.stamp.outputs.version }}
     runs-on: windows-latest
@@ -164,7 +185,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/test-windows-setup.ps1 -Setup "$PWD/target/release/HaloCordPhoenix-Setup.exe" -DiscordSetup $discord -Launch
   publish:
-    needs: [source, loader]
+    needs: [source, compatibility, loader]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
