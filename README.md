@@ -8,6 +8,8 @@ Add plugins, themes and voice controls to Discord Phoenix on Windows 10 or 11 (6
 
 **Please wait before installing.** People have reported that Discord closes or fails to start with older releases. The replacement below is being tested. We haven’t marked it Stable.
 
+The [Windows test](https://github.com/DavidHiFi/HaloCordPhoenix/actions/runs/50542829924) covers a second launch with an incompatible update waiting, a broken local plugin, portable mode after removal and reopening regular Discord. It runs without a Discord account. Sign-in and voice calls still need testing.
+
 **Already affected?** Quit HaloCord and open regular Discord from its original shortcut. If that shortcut also opens HaloCord, run the official [Discord installer](https://discord.com/download) to restore regular Discord. Keep your profile folders. When reporting a failed install, include the Windows version, the Setup version and the error text. Remove names, paths and account details from logs before sharing them.
 
 ![Preview of the Windows installer being tested, with Close, Check updates and Install](docs/images/halocord-setup.png)
@@ -55,7 +57,7 @@ Open **User Settings → HaloCord Settings → Plugins → Open user plugins fol
 
 - Use `name.wasm`, `name\index.wasm` or `name\name.wasm`. Give each plugin a unique name.
 - New local plugins start disabled. A local file cannot replace a managed plugin of the same name.
-- Source folders from TestCord need porting. Start with [Local Toast](https://github.com/DavidHiFi/HaloCordPhoenix/tree/085ecfa5e7c5045fb96cee7544797fb39614ebd7/examples/userplugins) for a working example.
+- Source folders from TestCord need porting. Start with [Local Toast](https://github.com/DavidHiFi/HaloCordPhoenix/tree/9e5fb2ce6079a7594d44299444acde451cdb6313/examples/userplugins) for a working example.
 
 
 
@@ -75,7 +77,7 @@ For stereo controls, open the cogwheel on **Stereo Loader**. For help with a des
 
 ## Development
 
-- [Windows source and build instructions](https://github.com/DavidHiFi/HaloCordPhoenix/tree/live/all#building-from-source)
+- [Windows source and build instructions for the tested installer](https://github.com/DavidHiFi/HaloCordPhoenix/tree/9e5fb2ce6079a7594d44299444acde451cdb6313#building-from-source)
 - [Runtime and plugin API](crates/runtime/phoenix.d.ts)
 - [Cross-platform implementation notes and bundled plugins](docs/platform-reference.md)
 - [Contributing](CONTRIBUTING.md) · [Windows issues](https://github.com/DavidHiFi/HaloCordPhoenix/issues)
