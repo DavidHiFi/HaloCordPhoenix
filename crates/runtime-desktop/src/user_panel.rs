@@ -486,12 +486,14 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
                log::info!("user panel: account buttons above the account row: {placed}");
             });
          }
+         let mut has_footer = false;
          // Under the account row, before the element the render adds after it.
          if !crate::sidebar::collapsed()
             && let Some(footer) =
                panic::catch_unwind(AssertUnwindSafe(crate::panel_footer::row)).unwrap_or_default()
          {
             let placed = insert_child(&mut div, footer, 1);
+            has_footer = placed;
             FOOTER_TOLD.call_once(|| log::info!("user panel: footer under the account row: {placed}"));
          }
          let quest = quest_holder(pad);
@@ -507,6 +509,14 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
             div = push_div(div, quest);
          }
          div = cards.into_iter().fold(div, push_div);
+         if !crate::sidebar::collapsed()
+            // On an unknown rail layout the avatar position is uncertain.
+            && pad == 0.0
+            && crate::composer::buttons::profile_mounted()
+            && let Some(target) = avatar_target(has_footer)
+         {
+            div = push_div(div, target);
+         }
          stack.cast::<RawDiv>().write_unaligned(div);
       }
    }
@@ -702,6 +712,23 @@ pub unsafe fn stash_quest(out: *mut RawAnyElement) -> bool {
    unsafe { ptr::write(out, empty) };
    QUEST_SEEN.set(true);
    true
+}
+
+/// The account row is 60 logical pixels high with a 32-pixel avatar
+/// centred vertically. Absolute positioning leaves the layout unchanged.
+/// GPUI hitboxes pass through by default. Only a handled secondary press
+/// stops propagation, leaving normal account clicks to Discord.
+fn avatar_target(footer: bool) -> Option<RawDiv> {
+   let mut target = raw_div()?;
+   let bottom = 14.0 + if footer { crate::panel_footer::CONTENT_HEIGHT } else { 0.0 };
+   style_div(&mut target, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[2], zoomed(bottom));
+      s.length(s.at.inset[3], zoomed(12.0));
+      s.length(s.at.size[0], zoomed(32.0));
+      s.length(s.at.size[1], zoomed(32.0));
+   });
+   crate::composer::buttons::listen_profile(&mut target).then_some(target)
 }
 
 /// The Quest bar held by [`stash_quest`], for [`wrap_detour`].

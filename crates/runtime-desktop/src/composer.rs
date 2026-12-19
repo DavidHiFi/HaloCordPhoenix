@@ -627,16 +627,6 @@ pub mod buttons {
          crate::user_panel::join(out);
       } else if in_panel && id == ACCOUNT_ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
-      } else if in_panel
-         && id == b"user-panel-avatar"
-         && ACCOUNT_PROFILE.load(Ordering::Acquire) != 0
-      {
-         // SAFETY: `out` is the live div returned by Discord's Div::id.
-         modal::listen_mouse_down(
-            unsafe { &mut *out },
-            ptr::dangling_mut::<u8>(),
-            &PROFILE_MOUSE_VTBL,
-         );
       }
       out
    }
@@ -1059,6 +1049,16 @@ pub mod buttons {
 
    static PROFILE_MOUSE_VTBL: RcFnVtbl = RcFnVtbl::zst(account_profile_press as *const c_void);
 
+   /// The account stack owns the hit target. The avatar itself is an image
+   /// on some builds and never reaches the named Div listener.
+   pub fn profile_mounted() -> bool {
+      ACCOUNT_PROFILE.load(Ordering::Acquire) != 0
+   }
+
+   pub fn listen_profile(target: &mut RawDiv) -> bool {
+      modal::listen_mouse_down(target, ptr::dangling_mut::<u8>(), &PROFILE_MOUSE_VTBL)
+   }
+
    /// Routes a right-click on Discord's own account avatar to the mounted
    /// Profiles action. If the mount disappeared after render, pass through.
    unsafe fn account_profile_press(
@@ -1070,7 +1070,7 @@ pub mod buttons {
       app: *mut u8,
    ) {
       let _ = panic::catch_unwind(|| {
-         if phase != modal::PHASE_BUBBLE || event.is_null() {
+         if phase != modal::PHASE_CAPTURE || event.is_null() || app.is_null() {
             return;
          }
          // SAFETY: GPUI passes the live MouseDownEvent.
