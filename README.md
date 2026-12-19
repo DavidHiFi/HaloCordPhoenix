@@ -18,6 +18,8 @@ https://raw.githubusercontent.com/DavidHiFi/HaloCordPhoenix/community-themes/the
 
 Importing the same filename updates that copy. Keep the previous file somewhere else if you want to undo the update. **Open Folder** lets you copy files yourself. Choose **Reload** after changing files there. Turn off a theme before deleting it. Deleting it from HaloCord also removes its saved options. Quick CSS can override palette colours, so switch it off temporarily to compare a theme with the preview.
 
+**An old theme comes back after restart** · Open the **Desktop Themes** plugin settings and set its **Theme** dropdown to **Off**. Leave the plugin enabled so you can still see the Themes tab. Pick your theme in the tab again. The dropdown can otherwise reapply its own file each time Discord starts.
+
 ## Make your own
 
 Open **HaloCord Themes.html** in a browser after extracting the pack. It works offline. Pick a starting palette, choose any of the eight colour swatches and give your copy a name. **Reset palette** discards edits. **Save theme** downloads a single file. Use the saved theme section to reopen a studio file or preview a palette from a submission. Save before changing the starting palette or closing the page.
