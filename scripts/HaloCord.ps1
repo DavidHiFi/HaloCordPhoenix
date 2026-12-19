@@ -53,6 +53,7 @@ function Get-CompleteBuild([string]$Tag) {
         $file = Join-Path $path $name
         Assert-LocalPath $file
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file. Install the build first." }
+        if ((Get-Item -Force -LiteralPath $file).Length -eq 0) { throw "Empty $file. Move $path aside and reinstall the build." }
     }
     return $path
 }
@@ -65,10 +66,24 @@ function Select-Build([string]$Tag) {
         Assert-LocalPath $current
         if ([IO.File]::Exists($current)) { [IO.File]::Replace($tmp, $current, [NullString]::Value) }
         else { [IO.File]::Move($tmp, $current) }
+    } catch [IO.IOException], [UnauthorizedAccessException] {
+        throw "Could not save the portable selection for $Tag. $($_.Exception.Message)"
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp }
     }
     "Selected $Tag. Close Discord and run .\HaloCord.ps1 run."
+}
+
+function Invoke-BuildChange([scriptblock]$Change) {
+    Assert-LocalPath $root
+    if (!(Test-Path -LiteralPath $root -PathType Container)) { throw 'Install a portable build first.' }
+    $lockPath = Join-Path $root 'changing.lock'
+    Assert-LocalPath $lockPath
+    try {
+        $lock = [IO.FileStream]::new($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch [IO.IOException] { throw 'Could not lock the portable builds. Wait for the other build change to finish and retry.' }
+    try { & $Change } finally { $lock.Dispose() }
 }
 
 function Get-Published([string]$Query) {
@@ -92,7 +107,6 @@ function Get-Published([string]$Query) {
 }
 
 function Install-Build($Release) {
-    $dest = Get-BuildPath $Release.Tag
     [void][IO.Directory]::CreateDirectory($root)
     $tmp = Join-Path $root ([guid]::NewGuid().ToString('N'))
     $archive = "$tmp.zip"
@@ -115,16 +129,26 @@ function Install-Build($Release) {
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $tmp $name))
             }
         } finally { $zip.Dispose() }
-        if (Test-Path -LiteralPath $dest) {
-            foreach ($name in $files) {
-                $target = Join-Path $dest $name
-                Assert-LocalPath $target
-                if ((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath (Join-Path $tmp $name)).Hash) {
-                    throw "Existing files differ. Move $dest aside and retry."
+        Invoke-BuildChange {
+            $dest = Get-BuildPath $Release.Tag
+            $newBuild = !(Test-Path -LiteralPath $dest)
+            if ($newBuild) { [IO.Directory]::Move($tmp, $dest) }
+            else {
+                foreach ($name in $files) {
+                    $target = Join-Path $dest $name
+                    Assert-LocalPath $target
+                    if (!(Test-Path -LiteralPath $target -PathType Leaf) -or
+                        (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath (Join-Path $tmp $name)).Hash) {
+                        throw "Existing files differ. Move $dest aside and retry."
+                    }
                 }
             }
-        } else { [IO.Directory]::Move($tmp, $dest) }
-        Select-Build $Release.Tag
+            try { Select-Build $Release.Tag }
+            catch {
+                if ($newBuild) { [IO.Directory]::Move($dest, $tmp) }
+                throw
+            }
+        }
     } finally {
         if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
         if (Test-Path -LiteralPath $tmp) {
@@ -202,7 +226,7 @@ switch ($Action) {
             Get-ChildItem -LiteralPath $root -Directory | Where-Object Name -CMatch $tagPattern | Select-Object -ExpandProperty Name
         }
     }
-    'use' { Select-Build $Build }
+    'use' { Invoke-BuildChange { Select-Build $Build } }
     'run' {
         $selected = Read-Selection
         if (!$selected) { throw 'Install or select a build first.' }
@@ -214,16 +238,18 @@ switch ($Action) {
         & $launcher (Join-Path $dir 'phoenix.dll')
     }
     'remove' {
-        $dir = Get-BuildPath $Build
-        if (!(Test-Path -LiteralPath $dir -PathType Container)) { throw 'This build is not installed.' }
-        $selected = Read-Selection
-        foreach ($name in $files) { Assert-LocalPath (Join-Path $dir $name) }
-        foreach ($name in $files) {
-            $file = Join-Path $dir $name
-            if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
+        Invoke-BuildChange {
+            $dir = Get-BuildPath $Build
+            if (!(Test-Path -LiteralPath $dir -PathType Container)) { throw 'This build is not installed.' }
+            $selected = Read-Selection
+            foreach ($name in $files) { Assert-LocalPath (Join-Path $dir $name) }
+            foreach ($name in $files) {
+                $file = Join-Path $dir $name
+                if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
+            }
+            if ($selected -eq $Build) { Remove-Item -LiteralPath $current }
+            if (!(Get-ChildItem -LiteralPath $dir -Force)) { [IO.Directory]::Delete($dir) }
+            "Removed $Build. Your Discord profile and other builds are unchanged."
         }
-        if ($selected -eq $Build) { Remove-Item -LiteralPath $current }
-        if (!(Get-ChildItem -LiteralPath $dir -Force)) { [IO.Directory]::Delete($dir) }
-        "Removed $Build. Your Discord profile and other builds are unchanged."
     }
 }

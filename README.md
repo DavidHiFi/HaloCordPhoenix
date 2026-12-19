@@ -24,6 +24,17 @@ Open Setup again for **Repair** or **Uninstall**. Repair installs the version in
 
 Open **HaloCord Updates** from Start to change builds. **Stable** is the tested release. **Nightly** is for trying recent changes. **Developer** is for testing a specific revision. Older installers that could change Discord shortcuts are excluded. If a channel has no compatible release yet, stay on your current build.
 
+### Update prompts in the Windows preview
+
+The [build under test](https://github.com/DavidHiFi/HaloCordPhoenix/actions/runs/50545802961) adds prompts for future releases installed through Setup. Older downloads won’t show them. With automatic checks on, HaloCord checks your channel in the background every four hours while it’s open.
+
+- **Update** downloads the offered version and checks it against GitHub before installing.
+- **Remind later** waits a day. Closing the prompt does the same thing.
+- **Skip version** hides that release. You’ll still hear about the next one.
+- After installation, choose **Restart now** or **Restart later**. If you’re on a call, reopen HaloCord when you’re finished.
+
+You can still check manually from Start. Portable builds use the command line below.
+
 ### Use the command line
 
 **Discord won’t open?** Download [HaloCord.ps1](scripts/HaloCord.ps1) and run `.\HaloCord.ps1 doctor` in PowerShell from the download folder. It checks the default install folders, shows the build number if available and flags missing files or a waiting update. It runs offline without launching Discord or changing anything. It can’t check sign-in or tell whether a plugin caused a crash.
@@ -49,7 +60,7 @@ Already have a supported Discord Phoenix installation? Use [HaloCord.ps1](script
 .\HaloCord.ps1 run
 ```
 
-Quit the client before switching. Use `.\HaloCord.ps1 use TAG` to select an installed version offline or `.\HaloCord.ps1 remove TAG` to remove it. Replace `TAG` with the full tag from `status`. Builds share the active Discord profile.
+Quit the client before switching. Use `.\HaloCord.ps1 use TAG` to select an installed version offline or `.\HaloCord.ps1 remove TAG` to remove it. Replace `TAG` with the full tag from `status`. Builds share the active Discord profile. If a download fails, run `.\HaloCord.ps1 status` to check which build is still selected. If the tool reports a damaged build, move its folder aside before downloading it again. Keep your personal files.
 
 ### Add your own plugin
 

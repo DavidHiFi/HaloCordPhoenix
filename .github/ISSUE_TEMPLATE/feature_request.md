@@ -1,7 +1,9 @@
 ---
 name: Feature request
-about: Suggest an improvement to Sunbird or a bundled plugin.
+about: Suggest an improvement to HaloCord for Windows.
 ---
+
+Search [existing issues](https://github.com/DavidHiFi/HaloCordPhoenix/issues?q=is%3Aissue) before opening a request. Use the [plugin issue tracker](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/issues) for plugin ideas.
 
 ## What would you like to do?
 
@@ -9,4 +11,4 @@ about: Suggest an improvement to Sunbird or a bundled plugin.
 
 ## What should change?
 
-<!-- Describe the behavior you want. Name any affected platforms or plugins if you know them. -->
+<!-- Describe what you would like HaloCord for Windows to do. -->
