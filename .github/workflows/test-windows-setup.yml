@@ -26,6 +26,27 @@ jobs:
           if (!$run) { throw 'No successful candidate build' }
           gh run download $run --name setup --dir package
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash package/HaloCordPhoenix-Setup.exe | Format-List
+      - name: Capture Setup at common Windows display scales
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          New-Item -Type Directory -Path screens
+          foreach ($dpi in 96,120,144,192) {
+            foreach ($screen in 'install','update','repair','busy','uninstall','removed','failed') {
+              $bmp = "$PWD/setup.bmp"
+              $app = Start-Process -FilePath "$PWD/package/HaloCordPhoenix-Setup.exe" -ArgumentList '--render',$bmp,$screen,$dpi -PassThru -Wait -WindowStyle Hidden
+              if ($app.ExitCode -ne 0) { throw "Render failed for $screen, $dpi" }
+              $image = [Drawing.Bitmap]::FromFile($bmp)
+              try { $image.Save("$PWD/screens/$screen-$dpi.png",[Drawing.Imaging.ImageFormat]::Png) } finally { $image.Dispose() }
+              Remove-Item -LiteralPath $bmp
+            }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: screens
+          path: screens/*.png
+          if-no-files-found: error
       - name: Check the portable CLI offline
         shell: pwsh
         run: |
