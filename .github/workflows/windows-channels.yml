@@ -12,7 +12,7 @@ on:
         required: true
       reviewed_sha:
         type: string
-        description: Full 40-character SHA of the reviewed branch tip (required for Developer)
+        description: Full 40-character SHA of the tested branch tip (required for Stable and Developer)
 permissions:
   contents: read
 concurrency:
@@ -38,7 +38,10 @@ jobs:
           api="repos/$GITHUB_REPOSITORY"
           branch=live/all
           case "$CHANNEL" in
-            stable|nightly) ;;
+            nightly) ;;
+            stable)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              ;;
             developer)
               [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
               if [[ ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -49,7 +52,21 @@ jobs:
             *) echo 'Unknown release channel.' >&2; exit 1 ;;
           esac
           sha=$(gh api "$api/branches/$branch" --jq .commit.sha)
+          if [[ "$CHANNEL" == stable && "$REVIEWED_SHA" != "$sha" ]]; then
+            echo 'Stable requires the exact tested commit on live/all.' >&2
+            exit 1
+          fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          # Older sources can overwrite Discord shortcuts. Never package those
+          # as a compatible ZIP, even if a scheduled build sees a source change.
+          gh api "$api/git/trees/$sha?recursive=1" --jq '.tree[].path' > paths.txt
+          for required in scripts/test-HaloCord.ps1 scripts/test-windows-setup.ps1 crates/setup/src/discord.rs; do
+            if ! grep -Fxq "$required" paths.txt; then
+              echo "This source predates the separate Windows install. Skipping $CHANNEL."
+              if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then exit 0; fi
+              exit 1
+            fi
+          done
           prefix="$CHANNEL"
           prior=
           case "$CHANNEL" in
@@ -122,12 +139,30 @@ jobs:
           mkdir -p payload
           cp target/release/phoenix.dll target/release/HaloCordPhoenix.exe payload/
           HCP_PAYLOAD_DIR="$PWD/payload" cargo build --locked --release -p halocord-setup
+          printf '%s' "$SUNBIRD_VERSION" > payload/version.txt
+      - name: Check the portable installer and package the same build
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/test-HaloCord.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -File scripts/test-HaloCord.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path payload/* -DestinationPath target/release/HaloCordPhoenix-Windows-x64.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: setup
-          path: target/release/HaloCordPhoenix-Setup.exe
+          path: |
+            target/release/HaloCordPhoenix-Setup.exe
+            target/release/HaloCordPhoenix-Windows-x64.zip
           if-no-files-found: error
       - run: cargo test --locked --release -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop
+      - name: Verify install, repair and removal alongside regular Discord
+        shell: pwsh
+        run: |
+          $discord = Join-Path $env:RUNNER_TEMP 'DiscordSetup.exe'
+          curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o $discord
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/target/release/HaloCordPhoenix-Setup.exe" -DiscordSetup $discord -Launch
   publish:
     needs: [source, loader]
     runs-on: ubuntu-latest
@@ -149,9 +184,12 @@ jobs:
           set -euo pipefail
           api="repos/$GH_REPO"
           asset=HaloCordPhoenix-Setup.exe
+          portable=HaloCordPhoenix-Windows-x64.zip
           gh run download "$GITHUB_RUN_ID" --name setup --dir package
           test -s "package/$asset"
           hash=$(sha256sum "package/$asset" | cut -d' ' -f1)
+          test -s "package/$portable"
+          ziphash=$(sha256sum "package/$portable" | cut -d' ' -f1)
           current_sha=$(gh api "$api/branches/$BRANCH" --jq .commit.sha)
           if [[ "$current_sha" != "$SHA" ]]; then
             echo "Source moved. Skipping the stale build."
@@ -162,8 +200,10 @@ jobs:
           case "$CHANNEL" in
             stable) options=(--latest) ;;
           esac
-          printf 'Run %s, then restart Discord. Open HaloCord Phoenix Updates from Start to switch %s. Your settings and plugins stay in place.\n\nSHA-256  %s\n' "$asset" "$switch_channels" "$hash" > notes.md
-          gh release create "$TAG" "package/$asset" --target "$SHA" --title "HaloCord Phoenix · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
+          printf 'Run %s and choose Install. Open HaloCord from Start. Discord controls access to Phoenix. Open HaloCord Updates to switch %s.\n\nSHA-256\n\n    %s  %s\n    %s  %s\n' "$asset" "$switch_channels" "$hash" "$asset" "$ziphash" "$portable" > notes.md
+          gh release create "$TAG" "package/$asset" "package/$portable" --target "$SHA" --title "HaloCord · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
+          curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$portable" -o public.zip
+          cmp "package/$portable" public.zip
           curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$asset" -o public.exe
           cmp "package/$asset" public.exe
           if [[ "$CHANNEL" == stable ]]; then
