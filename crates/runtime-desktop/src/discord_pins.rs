@@ -171,14 +171,22 @@ pub fn fetch() -> Result<Pins, String> {
    Ok(pins)
 }
 
-/// Reads `channel`'s `discord.json`, which [`last`] doesn't keep. Blocks on
-/// the network.
+/// Setup and the Windows launcher ship together. Only use a moving pin
+/// when the launcher can update with it, or a local test server was requested.
+#[cfg(windows)]
+fn bundled() -> Result<Pins, String> {
+   Pins::parse(include_bytes!("../../../web/discord.json"))
+}
+
+/// Reads the pins without changing [`last`]. May block on the network.
 pub fn fetch_for(channel: Channel) -> Result<Pins, String> {
    let body = match local_origin() {
       Some(_) => {
          let url = std::env::var(LOCAL_BUILDS).unwrap_or_default();
          phoenix_runtime::fetch::get(&local_url(&url, channel))
       },
+      #[cfg(windows)]
+      None if !halocord_paths::upstream_updates() => return bundled(),
       None => phoenix_runtime::update::discord_builds_of(channel),
    }
    .map_err(|err| err.to_string())?;
@@ -267,6 +275,17 @@ mod tests {
          }),
          supported: Some("2.0.100825".to_owned()),
       }
+   }
+
+   #[test]
+   #[cfg(windows)]
+   fn setup_pin_has_a_checked_package_for_this_platform() {
+      let pins = bundled().unwrap();
+      let pin = pins.pin.as_ref().unwrap();
+      assert_eq!(pins.supported.as_deref(), Some(pin.version.as_str()));
+      assert!(pin.url.starts_with("https://"));
+      assert_eq!(pin.sha256.len(), 64);
+      assert!(pin.size > 0);
    }
 
    #[test]

@@ -230,11 +230,12 @@ fn packaged(app: &Path) -> Option<PathBuf> {
 /// `manual` directory swaps in regardless of version or channel. A failed move
 /// puts every file back.
 pub fn apply(home: &Path, app: &Path, platform: &str) -> misstep::Result<()> {
-   apply_if(home, app, |staged| {
-      phoenix(staged).is_some_and(|exe| {
+   apply_if(home, app, |dir| {
+      phoenix(dir).is_some_and(|exe| {
          compatible(&exe, platform)
-            && (staged.ends_with(MANUAL)
-               || version(&exe).is_some_and(|build| staged.ends_with(build)))
+            && (dir == app
+               || dir.ends_with(MANUAL)
+               || version(&exe).is_some_and(|build| dir.ends_with(build)))
       })
    })
 }
@@ -271,6 +272,12 @@ fn apply_if(home: &Path, app: &Path, compatible: impl Fn(&Path) -> bool) -> miss
       .is_none_or(|exe| installed(exe).is_some_and(|installed| installed < version))
    {
       if !compatible(&staged) {
+         // Another channel may have downloaded a build for a newer launcher.
+         // Leave both copies untouched. A modal here would block every launch.
+         if compatible(app) {
+            eprintln!("Keeping the installed Discord. The pending update needs a different HaloCord build.");
+            return Ok(());
+         }
          misstep::bail!("The downloaded Discord version is unsupported. Open Setup to get a supported version.");
       }
       swap(&staged, app)?;
@@ -665,6 +672,8 @@ mod tests {
       fs::copy(&stand_in, staged.join("DiscordDevelopment.exe")).unwrap();
       fs::copy(&stand_in, app.join("Discord.exe")).unwrap();
       assert!(apply(&home, &app, "windows-x86_64").is_err());
+      // A working install starts even with a pending incompatible update.
+      apply_if(&home, &app, |dir| dir == app).unwrap();
       assert!(app.join("Discord.exe").is_file());
       assert!(staged.join("DiscordDevelopment.exe").is_file());
       apply_if(&home, &app, |_| true).unwrap();
@@ -710,6 +719,7 @@ mod tests {
       fs::write(home.join("discord").join(MANUAL_LABEL), "canary 2.0.100809").unwrap();
 
       assert!(apply(&home, &app, "windows-x86_64").is_err());
+      assert!(apply_if(&home, &app, |dir| dir == app).is_err());
       assert!(app.join("DiscordDevelopment.exe").is_file());
       assert!(staged.join("DiscordCanary.exe").is_file());
       apply_if(&home, &app, |_| true).unwrap();
