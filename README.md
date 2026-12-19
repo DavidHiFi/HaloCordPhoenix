@@ -88,6 +88,10 @@ For stereo controls, open the cogwheel on **Stereo Loader**. For help with a des
 
 ## Development
 
+The [daily Windows check](https://github.com/DavidHiFi/HaloCordPhoenix/actions/workflows/windows-compat.yml) checks the official x64 Phoenix package against the Windows code and records the regular Discord version separately. A failed check leaves installed copies alone. Passing this check alone doesn't establish that sign-in or calls work.
+
+The [development build](https://github.com/DavidHiFi/HaloCordPhoenix/tree/swarm/health20-baseline) adds **View health** in HaloCord settings. Refresh to see memory, CPU, uptime, plugin failures and patch results. If reporting a problem, share the failing checks and versions. Remove private information from any log excerpts.
+
 - [Windows source and build instructions for the tested installer](https://github.com/DavidHiFi/HaloCordPhoenix/tree/9e5fb2ce6079a7594d44299444acde451cdb6313#building-from-source)
 - [Runtime and plugin API](crates/runtime/phoenix.d.ts)
 - [Cross-platform implementation notes and bundled plugins](docs/platform-reference.md)
