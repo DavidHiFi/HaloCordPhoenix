@@ -211,6 +211,29 @@ if($wsh.CreateShortcut($shortcut).TargetPath -ne "$folder\HaloCordPhoenix.exe" -
 $loader="$folder\phoenix.dll"
 $hash=(Get-FileHash $loader).Hash
 $version=Get-Content "$folder\version.txt" -Raw
+# None of these desktop requests may reach GitHub or change the install.
+# Exercise the shipped GUI executable through its unattended entry points.
+$setupHash=(Get-FileHash $setupCopy).Hash
+Invoke-Checked $setupCopy @('--desktop-update','stale-build') 1
+Invoke-Checked $Setup @('--desktop-update',$version.Trim()) 1
+Invoke-Checked $setupCopy @('--desktop-update',$version.Trim(),'missing-digest') 1
+$previous=$env:HALOCORD_UPDATE_FROM
+try {
+    $env:HALOCORD_UPDATE_FROM='previous-build'
+    Invoke-Checked $Setup @('--install','--quiet') 1
+} finally {
+    $env:HALOCORD_UPDATE_FROM=$previous
+}
+$lock=[IO.File]::Open("$env:LOCALAPPDATA\HaloCordPhoenix-Setup.lock",'OpenOrCreate','ReadWrite','None')
+try {
+    Invoke-Checked $Setup @('--install','--quiet') 1
+} finally {
+    $lock.Dispose()
+}
+if ((Get-FileHash $setupCopy).Hash -ne $setupHash -or (Get-FileHash $loader).Hash -ne $hash -or
+    (Get-Content "$folder\version.txt" -Raw) -cne $version) { throw 'Rejected update changed installed files' }
+Confirm-Stock
+'Verified stale, incomplete, concurrent and wrong-location updates leave the installation intact'
 [IO.File]::WriteAllText($loader,'damaged')
 [IO.File]::WriteAllText("$folder\version.txt",'damaged')
 Invoke-Checked $setupCopy @('--repair')
