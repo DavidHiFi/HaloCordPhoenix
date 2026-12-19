@@ -657,9 +657,19 @@ fn note_quest_open(open: Option<QuestRoom>) {
       .spawn(redraw);
 }
 
-/// Notes a part of the Quest bar its render named, from [`crate::panel_fit`],
-/// and logs each kind of part's layout once.
-pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv) {
+/// Only the collapsed body gets header space. The expansion owns its animated
+/// height, and the outer container can remain mounted with no quest in it.
+fn quest_insets(part: crate::panel_fit::Quest, tune: &crate::panel_tune::Tune) -> Option<(f32, f32)> {
+   if part != crate::panel_fit::Quest::Shut || !tune.quest_card {
+      return None;
+   }
+   let room = (tune.quest_room - tune.quest_top).max(0.0);
+   Some((room, tune.quest_header.min((room - 60.0).max(0.0))))
+}
+
+/// The standalone QuestBar doesn't go through quest_holder. Paint behind
+/// its native children without clipping menus, progress or expansion.
+pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate::panel_tune::Tune) {
    use crate::panel_fit::Quest;
    if !IN_QUEST.get() {
       return;
@@ -667,12 +677,16 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv) {
    let bit = match part {
       Quest::Open => 1,
       Quest::Shut => 2,
-      Quest::Part => 4,
+      Quest::Bar => 4,
+      Quest::Container => 8,
+      Quest::Card => 16,
    };
    let mut height = None;
    style_div(div, |s| {
       height = s.px(s.at.size[1]);
-      if QUEST_LOGGED.fetch_or(bit, Ordering::AcqRel) & bit == 0 {
+      if QUEST_LOGGED.load(Ordering::Relaxed) & bit == 0
+         && QUEST_LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0
+      {
          log::info!(
             "user panel: Quest {part:?}: position {:?}, inset {:?} {:?} {:?} {:?}, size {:?} x {:?}",
             s.byte(s.at.position),
@@ -684,11 +698,21 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv) {
             height,
          );
       }
+      if let Some((room, header)) = quest_insets(part, tune) {
+         s.length(s.at.min_size[1], zoomed(room));
+         s.length(s.at.padding[0], zoomed(header));
+      }
+      if tune.quest_card && !IN_PANEL.get() && matches!(part, Quest::Bar | Quest::Container | Quest::Card | Quest::Shut) {
+         let palette = mana_theme::sunbird_palette();
+         let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
+         s.solid_background(fill);
+         s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+      }
    });
    match part {
       Quest::Open => QUEST_BODY.set(Some(height)),
       Quest::Shut => QUEST_SHUT.set(true),
-      Quest::Part => {},
+      Quest::Bar | Quest::Container | Quest::Card => {},
    }
 }
 
@@ -1272,6 +1296,20 @@ mod tests {
       fits,
       quest_room,
    };
+
+   #[test]
+   fn deadline_room_is_applied_once_and_never_to_an_expansion() {
+      use crate::{panel_fit::Quest, panel_tune::Tune};
+      let mut tune = Tune::default();
+      assert_eq!(super::quest_insets(Quest::Shut, &tune), Some((96.0, 16.0)));
+      for part in [Quest::Open, Quest::Card, Quest::Bar, Quest::Container] {
+         assert_eq!(super::quest_insets(part, &tune), None);
+      }
+      tune.quest_top = 32.0;
+      assert_eq!(super::quest_insets(Quest::Shut, &tune), Some((64.0, 4.0)));
+      tune.quest_card = false;
+      assert_eq!(super::quest_insets(Quest::Shut, &tune), None);
+   }
 
    #[test]
    fn runs_of_short_panels_share_a_line() {

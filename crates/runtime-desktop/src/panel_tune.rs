@@ -29,6 +29,8 @@ pub struct Tune {
    pub quest_room:     f32,
    /// How far down the room the Quest bar starts.
    pub quest_top:      f32,
+   /// Extra clearance for the expiry line above the collapsed card's body.
+   pub quest_header:   f32,
    /// Draws an opaque card behind the Quest bar, so nothing reads through.
    pub quest_card:     bool,
    /// The card's corner radius.
@@ -83,6 +85,7 @@ pub struct Tune {
 const DEFAULT: Tune = Tune {
    quest_room:    96.0,
    quest_top:     0.0,
+   quest_header:  16.0,
    quest_card:    true,
    quest_radius:  8.0,
    account_box:   36.0,
@@ -146,6 +149,7 @@ impl Tune {
          match key.trim() {
             "quest_room" => set_px(&mut tune.quest_room),
             "quest_top" => set_px(&mut tune.quest_top),
+            "quest_header" => set_px(&mut tune.quest_header),
             "quest_card" => set_on(&mut tune.quest_card),
             "quest_radius" => set_px(&mut tune.quest_radius),
             "account_box" | "pair_width" => set_px(&mut tune.account_box),
@@ -176,6 +180,7 @@ impl Tune {
          }
       }
       tune.ping_every = tune.ping_every.max(5.0);
+      tune.quest_header = tune.quest_header.min(40.0);
       tune.rail_blob = tune.rail_blob.max(24.0);
       tune
    }
@@ -227,6 +232,13 @@ pub fn get() -> Tune {
 #[cfg(test)]
 mod tests {
    use super::Tune;
+
+   #[test]
+   fn quest_header_is_bounded_and_resettable() {
+      assert_eq!(Tune::parse("quest_header=0").quest_header, 0.0);
+      assert_eq!(Tune::parse("quest_header=90").quest_header, 40.0);
+      assert_eq!(Tune::parse("quest_header=NaN").quest_header, 16.0);
+   }
 
    #[test]
    fn the_static_cache_starts_at_the_defaults() {
