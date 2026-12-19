@@ -24,6 +24,7 @@ use crate::{
       Task,
    },
    system::wide,
+   updates::{self, Channel, Release},
 };
 
 // --- Catppuccin Mocha -------------------------------------------------------
@@ -270,6 +271,12 @@ const PAD: i32 = 28;
 pub enum Screen {
    Install,
    Update,
+   Channels,
+   Checking,
+   Available,
+   Current,
+   Downloading,
+   UpdateError,
    Uninstall,
    Busy(Task),
    Done(Task),
@@ -279,6 +286,9 @@ pub enum Screen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
    Run(Task),
+   Go(Screen),
+   Check(Channel),
+   Download,
    Open,
    Close,
 }
@@ -293,6 +303,7 @@ enum Look {
 struct State {
    screen:    Screen,
    installed: Option<String>,
+   release:   Option<Release>,
    folder:    String,
    message:   String,
    hover:     Option<usize>,
@@ -303,6 +314,11 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static RESULT: Mutex<Option<(Task, Result<String, String>)>> = Mutex::new(None);
+enum Outcome {
+   Checked(Release, bool),
+   Applied(String),
+}
+static UPDATE_RESULT: Mutex<Option<Result<Outcome, String>>> = Mutex::new(None);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -311,19 +327,70 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 
 fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
    match screen {
-      Screen::Install => &[("Install", Action::Run(Task::Install), Look::Primary), ("Close", Action::Close, Look::Plain)],
-      Screen::Update => &[
-         ("Update", Action::Run(Task::Install), Look::Primary),
-         ("Uninstall", Action::Run(Task::Uninstall), Look::Plain),
-         ("Close", Action::Close, Look::Plain),
-      ],
-      Screen::Uninstall => &[("Uninstall", Action::Run(Task::Uninstall), Look::Danger), ("Cancel", Action::Close, Look::Plain)],
+      Screen::Install => {
+         &[
+            ("Install", Action::Run(Task::Install), Look::Primary),
+            ("Check updates", Action::Go(Screen::Channels), Look::Plain),
+            ("Close", Action::Close, Look::Plain),
+         ]
+      },
+      Screen::Update => {
+         &[
+            ("Check updates", Action::Go(Screen::Channels), Look::Primary),
+            ("Install this file", Action::Run(Task::Install), Look::Plain),
+            ("Uninstall", Action::Go(Screen::Uninstall), Look::Plain),
+         ]
+      },
+      Screen::Channels => {
+         &[
+            ("Stable", Action::Check(Channel::Stable), Look::Primary),
+            ("Nightly", Action::Check(Channel::Nightly), Look::Plain),
+            ("Close", Action::Close, Look::Plain),
+         ]
+      },
+      Screen::Checking | Screen::Downloading => &[],
+      Screen::Available => {
+         &[
+            ("Install build", Action::Download, Look::Primary),
+            ("Back", Action::Go(Screen::Channels), Look::Plain),
+            ("Cancel", Action::Close, Look::Plain),
+         ]
+      },
+      Screen::Current | Screen::UpdateError => {
+         &[
+            ("Channels", Action::Go(Screen::Channels), Look::Plain),
+            ("Close", Action::Close, Look::Primary),
+         ]
+      },
+      Screen::Uninstall => {
+         &[
+            ("Uninstall", Action::Run(Task::Uninstall), Look::Danger),
+            ("Cancel", Action::Close, Look::Plain),
+         ]
+      },
       Screen::Busy(_) => &[],
-      Screen::Done(Task::Install) => &[("Open Discord", Action::Open, Look::Primary), ("Close", Action::Close, Look::Plain)],
+      Screen::Done(Task::Install) => {
+         &[
+            ("Open Discord", Action::Open, Look::Primary),
+            ("Close", Action::Close, Look::Plain),
+         ]
+      },
       Screen::Done(Task::Uninstall) => &[("Close", Action::Close, Look::Primary)],
-      Screen::Failed(task) => match task {
-         Task::Install => &[("Try again", Action::Run(Task::Install), Look::Primary), ("Close", Action::Close, Look::Plain)],
-         Task::Uninstall => &[("Try again", Action::Run(Task::Uninstall), Look::Danger), ("Close", Action::Close, Look::Plain)],
+      Screen::Failed(task) => {
+         match task {
+            Task::Install => {
+               &[
+                  ("Try again", Action::Run(Task::Install), Look::Primary),
+                  ("Close", Action::Close, Look::Plain),
+               ]
+            },
+            Task::Uninstall => {
+               &[
+                  ("Try again", Action::Run(Task::Uninstall), Look::Danger),
+                  ("Close", Action::Close, Look::Plain),
+               ]
+            },
+         }
       },
    }
 }
@@ -332,32 +399,80 @@ fn words(state: &State) -> (String, String) {
    let folder = &state.folder;
    let mine = actions::version();
    match state.screen {
-      Screen::Install => (
-         "Install HaloCord Phoenix".into(),
-         format!(
-            "HaloCord's plugins and look for Discord Phoenix. It installs for you only, needs no admin \
-             rights, and goes in {folder}.\n\nSettings and plugins from Sunbird come across on the first start."
-         ),
-      ),
-      Screen::Update => (
-         "Update HaloCord Phoenix".into(),
-         format!(
-            "Installed: {}\nThis Setup: {mine}\n\nYour plugins, settings and Discord login stay as they are. If \
-             Discord is open, restart it afterwards to load the update.",
-            state.installed.as_deref().filter(|v| !v.is_empty()).unwrap_or("unknown version"),
-         ),
-      ),
-      Screen::Uninstall => (
-         "Uninstall HaloCord Phoenix".into(),
-         format!(
-            "Removes the launcher, the loader, the shortcuts and the Apps entry from {folder}.\n\nDiscord \
-             Phoenix, your login, and your plugins and their settings stay."
-         ),
-      ),
-      Screen::Busy(Task::Install) => ("Installing".into(), format!("Putting HaloCord Phoenix in {folder}.")),
+      Screen::Install => {
+         (
+            "Install HaloCord Phoenix".into(),
+            format!(
+               "HaloCord's plugins and look for Discord Phoenix. It installs for you only, needs \
+                no admin rights, and goes in {folder}.\n\nSettings and plugins from Sunbird come \
+                across on the first start."
+            ),
+         )
+      },
+      Screen::Update => {
+         (
+            "Update HaloCord Phoenix".into(),
+            format!(
+               "Installed: {}\nThis Setup: {mine}\n\nYour plugins, settings and Discord login \
+                stay as they are. If Discord is open, restart it afterwards to load the update.",
+               state
+                  .installed
+                  .as_deref()
+                  .filter(|v| !v.is_empty())
+                  .unwrap_or("unknown version"),
+            ),
+         )
+      },
+      Screen::Channels => {
+         (
+            "Check for updates".into(),
+            format!(
+               "Installed build   {}\n\nStable is recommended for daily use. Nightly includes \
+                recent changes and may have bugs. You can return to Stable here.\n\nChoose a \
+                channel to check. Nothing installs until you confirm.",
+               state.installed.as_deref().map_or_else(||"None".to_owned(), updates::describe)
+            ),
+         )
+      },
+      Screen::Checking => {
+         (
+            "Checking for updates".into(),
+            "Looking up the latest release on GitHub.".into(),
+         )
+      },
+      Screen::Downloading => {
+         (
+            "Updating HaloCord Phoenix".into(),
+            "Downloading and verifying Setup before installation.".into(),
+         )
+      },
+      Screen::Available => ("Choose this build?".into(), state.message.clone()),
+      Screen::Current => ("You're up to date".into(), state.message.clone()),
+      Screen::UpdateError => ("Update unavailable".into(), state.message.clone()),
+      Screen::Uninstall => {
+         (
+            "Uninstall HaloCord Phoenix".into(),
+            format!(
+               "Removes the launcher, the loader, the shortcuts and the Apps entry from \
+                {folder}.\n\nDiscord Phoenix, your login, and your plugins and their settings \
+                stay."
+            ),
+         )
+      },
+      Screen::Busy(Task::Install) => {
+         (
+            "Installing".into(),
+            format!("Putting HaloCord Phoenix in {folder}."),
+         )
+      },
       Screen::Busy(Task::Uninstall) => ("Uninstalling".into(), "Removing HaloCord Phoenix.".into()),
       Screen::Done(Task::Install) => ("HaloCord Phoenix is ready".into(), state.message.clone()),
-      Screen::Done(Task::Uninstall) => ("HaloCord Phoenix is uninstalled".into(), state.message.clone()),
+      Screen::Done(Task::Uninstall) => {
+         (
+            "HaloCord Phoenix is uninstalled".into(),
+            state.message.clone(),
+         )
+      },
       Screen::Failed(_) => ("That didn't work".into(), state.message.clone()),
    }
 }
@@ -484,7 +599,7 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
       let mark = Rect { left: s(PAD), top: s(PAD), right: s(PAD + 44), bottom: s(PAD + 44) };
       g.rounded(mark, s(12) as f32, Some(accent), None);
       // A busy bar under the body while the work runs.
-      if matches!(state.screen, Screen::Busy(_)) {
+      if matches!(state.screen, Screen::Busy(_) | Screen::Checking | Screen::Downloading) {
          let track = Rect { left: s(PAD), top: s(196), right: width - s(PAD), bottom: s(202) };
          g.rounded(track, s(3) as f32, Some(SURFACE0), None);
          let fill = Rect { right: track.left + (track.right - track.left) * 2 / 3, ..track };
@@ -539,7 +654,7 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
       OVERLAY1,
       DT_SINGLELINE | DT_END_ELLIPSIS,
    );
-   let color = if matches!(state.screen, Screen::Failed(_)) { RED } else { SUBTEXT1 };
+   let color = if matches!(state.screen, Screen::Failed(_) | Screen::UpdateError) { RED } else { SUBTEXT1 };
    text(
       dc,
       &body,
@@ -574,10 +689,54 @@ fn redraw(hwnd: Hwnd) {
 }
 
 fn act(hwnd: Hwnd, index: usize) {
-   let Some(Some(action)) = with_state(|state| buttons(state.screen).get(index).map(|b| b.1)) else {
+   let Some(Some(action)) = with_state(|state| buttons(state.screen).get(index).map(|b| b.1))
+   else {
       return;
    };
    match action {
+      Action::Go(screen) => {
+         with_state(|state| {
+            state.screen = screen;
+            state.release = None;
+            state.focus = 0;
+            state.hover = None;
+            state.pressed = None;
+         });
+         redraw(hwnd);
+      },
+      Action::Check(_) | Action::Download => {
+         let release = with_state(|state| {
+            state.screen = if action == Action::Download {
+               Screen::Downloading
+            } else {
+               Screen::Checking
+            };
+            state.focus = 0;
+            state.hover = None;
+            state.pressed = None;
+            state.release.take()
+         })
+         .flatten();
+         redraw(hwnd);
+         thread::spawn(move || {
+            let result = if let Action::Check(channel) = action {
+               updates::check(channel).map(|r| {
+                  let current = r.current();
+                  Outcome::Checked(r, current)
+               })
+            } else {
+               release
+                  .ok_or_else(|| "Select a release first.".to_owned())
+                  .and_then(|r| r.install())
+                  .map(Outcome::Applied)
+            };
+            if let Ok(mut slot) = UPDATE_RESULT.lock() {
+               *slot = Some(result);
+            }
+            // SAFETY: only a notification, no borrowed data crosses threads.
+            unsafe { PostMessageW(WINDOW.load(Ordering::Relaxed), WM_APP, 0, 0) };
+         });
+      },
       Action::Close => {
          // SAFETY: `hwnd` is our window.
          unsafe { DestroyWindow(hwnd) };
@@ -687,7 +846,7 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
       WM_KEYDOWN => {
          match wparam {
             VK_ESCAPE => {
-               let busy = with_state(|state| matches!(state.screen, Screen::Busy(_))).unwrap_or(false);
+               let busy = with_state(|state| matches!(state.screen, Screen::Busy(_) | Screen::Checking | Screen::Downloading)).unwrap_or(false);
                if !busy {
                   // SAFETY: `hwnd` is our window.
                   unsafe { DestroyWindow(hwnd) };
@@ -715,17 +874,54 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
          0
       },
       WM_APP => {
+         if let Some(result) = UPDATE_RESULT.lock().ok().and_then(|mut slot| slot.take()) {
+            with_state(|state| {
+               match result {
+                  Ok(Outcome::Checked(r, true)) => {
+                     state.message = format!(
+                        "You're running the current {} build ({}).",
+                        r.channel.name(),
+                        r.tag
+                     );
+                     state.screen = Screen::Current;
+                  },
+                  Ok(Outcome::Checked(r, false)) => {
+                     state.message = format!(
+                        "Installed   {}\n{}   {}\n\nThis replaces your current build, even if it \
+                         is newer. Your plugins and settings stay in place. Restart Discord after \
+                         installing.",
+                        state.installed.as_deref().unwrap_or("None"),
+                        r.channel.name(),
+                        r.tag
+                     );
+                     state.release = Some(r);
+                     state.screen = Screen::Available;
+                  },
+                  Ok(Outcome::Applied(message)) => {
+                     state.message = message;
+                     state.screen = Screen::Done(Task::Install);
+                  },
+                  Err(message) => {
+                     state.message = message;
+                     state.screen = Screen::UpdateError;
+                  },
+               }
+            });
+            redraw(hwnd);
+         }
          let result = RESULT.lock().ok().and_then(|mut slot| slot.take());
          if let Some((task, result)) = result {
-            with_state(|state| match result {
-               Ok(message) => {
-                  state.message = message;
-                  state.screen = Screen::Done(task);
-               },
-               Err(message) => {
-                  state.message = message;
-                  state.screen = Screen::Failed(task);
-               },
+            with_state(|state| {
+               match result {
+                  Ok(message) => {
+                     state.message = message;
+                     state.screen = Screen::Done(task);
+                  },
+                  Err(message) => {
+                     state.message = message;
+                     state.screen = Screen::Failed(task);
+                  },
+               }
             });
             redraw(hwnd);
          }
@@ -742,7 +938,7 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
          0
       },
       WM_CLOSE => {
-         let busy = with_state(|state| matches!(state.screen, Screen::Busy(_))).unwrap_or(false);
+         let busy = with_state(|state| matches!(state.screen, Screen::Busy(_) | Screen::Checking | Screen::Downloading)).unwrap_or(false);
          if !busy {
             // SAFETY: `hwnd` is our window.
             unsafe { DestroyWindow(hwnd) };
@@ -770,6 +966,7 @@ fn new_state(screen: Screen, dpi: u32) -> State {
    State {
       screen,
       installed: actions::installed(),
+      release: None,
       folder: actions::folder().display().to_string(),
       message: String::new(),
       hover: None,
@@ -905,6 +1102,7 @@ mod tests {
       for screen in [
          Screen::Install,
          Screen::Update,
+         Screen::Channels, Screen::Available, Screen::Current, Screen::Checking, Screen::Downloading, Screen::UpdateError,
          Screen::Uninstall,
          Screen::Busy(Task::Install),
          Screen::Done(Task::Install),

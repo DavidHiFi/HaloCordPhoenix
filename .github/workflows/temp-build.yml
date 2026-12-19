@@ -9,7 +9,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
-      SUNBIRD_VERSION: 2026.12.14.1351-3317fb429-pre.1797256318
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     defaults:
       run:
@@ -18,6 +17,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Stamp the loader and Setup with the same commit
+        run: |
+          version="$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y.%m.%d.%H%M)-${GITHUB_SHA:0:12}"
+          echo "SUNBIRD_VERSION=$version" >> "$GITHUB_ENV"
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --locked --release -p phoenix-loader -p phoenix-inject
       - name: Build HaloCordPhoenix-Setup.exe around the launcher and loader
@@ -41,49 +44,3 @@ jobs:
           path: target/release/HaloCordPhoenix-Setup.exe
           if-no-files-found: error
       - run: cargo test --locked --release -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop
-  publish-windows:
-    name: Publish tested Windows installer
-    needs: loader
-    if: github.repository == 'DavidHiFi/HaloCordPhoenix' && github.ref == 'refs/heads/live/all' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: write
-    concurrency:
-      group: halocord-windows-release
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Publish new client builds only
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="repos/$GH_REPO"
-          tag="halocord-${GITHUB_SHA:0:12}"
-          latest=$(gh api "$api/releases/latest" --jq '.tag_name')
-          if [[ "$latest" == "$tag" ]]; then exit 0; fi
-          gh api "$api/compare/$latest...$GITHUB_SHA" > diff.json
-          if ! jq -e '.status == "ahead"' diff.json >/dev/null; then
-            echo "No new client commit after the published build."
-            exit 0
-          fi
-          if ! jq -e '(.files | length) >= 300 or any(.files[]; .filename | test("^(crates/|plugins/|wit/|web/|scripts/|Cargo[.]|[.]cargo/|rust-toolchain)"))' diff.json >/dev/null; then
-            echo "No client files changed."
-            exit 0
-          fi
-          asset=HaloCordPhoenix-Setup.exe
-          gh run download "$GITHUB_RUN_ID" --name setup --dir package
-          test -s "package/$asset"
-          hash=$(sha256sum "package/$asset" | cut -d' ' -f1)
-          prior=$(gh api "$api/releases/latest" --jq '.assets[] | select(.name=="HaloCordPhoenix-Setup.exe") | .digest')
-          if [[ "$prior" == "sha256:$hash" ]]; then exit 0; fi
-          if [[ "$(gh api "$api/branches/live/all" --jq .commit.sha)" != "$GITHUB_SHA" ]]; then
-            echo "A newer build is in progress."
-            exit 0
-          fi
-          printf 'Close Discord Phoenix, then run %s to install or update HaloCord. Start Discord from the HaloCord Phoenix shortcut. Run Setup again to uninstall.\n\nCommunity modification based on Sunbird. Requires a compatible Discord Phoenix build.\n\nSHA-256: %s\n' "$asset" "$hash" > notes.md
-          gh release create "$tag" "package/$asset" --target "$GITHUB_SHA" --title "HaloCord for Windows · $(date -u +%F)" --notes-file notes.md --generate-notes --latest
-

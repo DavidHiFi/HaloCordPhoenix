@@ -12,6 +12,7 @@
 
 #[cfg(windows)] mod actions;
 mod files;
+#[cfg(windows)] mod updates;
 #[cfg(windows)] mod system;
 #[cfg(windows)] mod ui;
 
@@ -85,6 +86,7 @@ fn main() {
 
    let screen = match task {
       Task::Uninstall => Screen::Uninstall,
+      Task::Install if has("--check-updates") => Screen::Channels,
       Task::Install if actions::installed().is_some() => Screen::Update,
       Task::Install => Screen::Install,
    };

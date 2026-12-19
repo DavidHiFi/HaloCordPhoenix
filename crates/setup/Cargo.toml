@@ -10,6 +10,8 @@ name = "HaloCordPhoenix-Setup"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
+sha2 = '0.10.9'
 halocord-paths = { workspace = true }
 
 [lints]

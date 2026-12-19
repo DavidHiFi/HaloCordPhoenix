@@ -241,7 +241,9 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
       let _ = fs::remove_file(lnk);
    }
    let icon = crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe"));
+   let updates = programs.join("HaloCord Phoenix Updates.lnk");
    if remove {
+      let _ = fs::remove_file(&updates);
       for (lnk, ..) in &links {
          let _ = fs::remove_file(lnk);
       }
@@ -253,6 +255,10 @@ pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
       return Ok(());
    }
    init_com()?;
+   let setup = launcher.with_file_name("HaloCordPhoenix-Setup.exe");
+   if setup.is_file() && !updates.exists() {
+      create(&updates, &setup, "--check-updates", "Check for Stable or Nightly releases", launcher)?;
+   }
    for (lnk, args, description) in &links {
       if !lnk.exists() {
          create(lnk, launcher, args, description, &icon)?;
