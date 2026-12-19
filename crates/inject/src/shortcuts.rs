@@ -1,10 +1,7 @@
 //! The Start Menu and Desktop shortcuts, through the shell's `IShellLinkW`.
 //! A hidden PowerShell child is one of the dropper patterns Defender flags.
 //!
-//! Discord's own shortcuts are pointed at the launcher too. Pinning Discord's
-//! window copies its Start Menu shortcut, so once Discord crashed or quit,
-//! that pin and the Start Menu entry would start it without HaloCord Phoenix,
-//! at the access gate.
+//! HaloCord uses its own shortcuts. Older versions' redirects are repaired on removal.
 
 use std::{
    ffi::{
@@ -217,76 +214,78 @@ fn create(
    )
 }
 
-/// The Start Menu and Desktop shortcuts, and a Start Menu one for access gate
-/// only, for when the runtime crashes on a Discord build it doesn't know yet.
-/// Adds them when missing, or removes them.
-pub fn sync(app: &Path, launcher: &Path, remove: bool) -> misstep::Result<()> {
+/// Adds missing HaloCord shortcuts or removes HaloCord-owned links.
+pub fn sync(launcher: &Path, legacy: &Path, remove: bool) -> misstep::Result<()> {
    let programs = known_folder(&FOLDER_PROGRAMS)?;
    let desktop = known_folder(&FOLDER_DESKTOP)?;
+   let setup = launcher.with_file_name("HaloCordPhoenix-Setup.exe");
    let links = [
-      (programs.join("HaloCord Phoenix.lnk"), "", "Discord with HaloCord Phoenix"),
-      (desktop.join("HaloCord Phoenix.lnk"), "", "Discord with HaloCord Phoenix"),
+      (programs.join("HaloCord.lnk"), launcher, "", "Open HaloCord"),
+      (desktop.join("HaloCord.lnk"), launcher, "", "Open HaloCord"),
       (
-         programs.join("HaloCord Phoenix (access gate only).lnk"),
-         "--no-runtime",
-         "Discord past the access gate, without plugins",
+         programs.join("HaloCord Updates.lnk"),
+         setup.as_path(),
+         "--check-updates",
+         "Check for Stable or Nightly releases",
       ),
    ];
-   // Sunbird's shortcuts start its old launcher, which stays only as a backup.
+   init_com()?;
    for lnk in [
+      programs.join("HaloCord Phoenix.lnk"),
+      desktop.join("HaloCord Phoenix.lnk"),
+      programs.join("HaloCord Phoenix Updates.lnk"),
+      programs.join("HaloCord Phoenix (access gate only).lnk"),
       programs.join("Sunbird.lnk"),
       desktop.join("Sunbird.lnk"),
       programs.join("Sunbird (access gate only).lnk"),
    ] {
-      let _ = fs::remove_file(lnk);
+      remove_owned(&lnk, &[launcher, &setup, legacy])?;
    }
-   let icon = crate::discord::client(app).unwrap_or_else(|| app.join("Discord.exe"));
-   let updates = programs.join("HaloCord Phoenix Updates.lnk");
-   if remove {
-      let _ = fs::remove_file(&updates);
-      for (lnk, ..) in &links {
-         let _ = fs::remove_file(lnk);
-      }
-      init_com()?;
-      // Back to Discord, since the launcher they start is about to go.
-      for lnk in discord_links()? {
-         let _ = retarget(&lnk, |path| same_path(path, launcher), &icon);
-      }
-      return Ok(());
-   }
-   init_com()?;
-   let setup = launcher.with_file_name("HaloCordPhoenix-Setup.exe");
-   if setup.is_file() && !updates.exists() {
-      create(&updates, &setup, "--check-updates", "Check for Stable or Nightly releases", launcher)?;
-   }
-   for (lnk, args, description) in &links {
-      if !lnk.exists() {
-         create(lnk, launcher, args, description, &icon)?;
+   for (lnk, target, args, description) in &links {
+      if remove {
+         remove_owned(lnk, &[*target])?;
+      } else if target.is_file() && !lnk.exists() {
+         create(lnk, target, args, description, launcher)?;
       }
    }
    Ok(())
 }
 
-/// Points Discord's own shortcuts, and pins of Sunbird's `legacy` launcher,
-/// at `launcher`. Runs on every start, since Discord's setup and a new pin
-/// write them again.
-pub fn route(app: &Path, launcher: &Path, legacy: &Path) -> misstep::Result<()> {
-   init_com()?;
-   // Every shortcut in these folders is read, so one that fails to load
-   // leaves the rest to be routed.
-   for lnk in discord_links()? {
-      let _ = retarget(
-         &lnk,
-         |path| crate::discord::is_client(app, path) || same_path(path, legacy),
-         launcher,
-      );
+fn remove_owned(link: &Path, targets: &[&Path]) -> misstep::Result<()> {
+   if let Ok(shortcut) = Shortcut::load(link)
+      && is_owned_target(&shortcut.target, targets)
+   {
+      fs::remove_file(link)?;
    }
-   // A Discord update that renames its executable deletes the old one, which
-   // these shortcuts took their icon from.
-   if let Some(client) = crate::discord::client(app) {
-      for lnk in links()? {
-         let _ = repair_icon(&lnk, launcher, &client);
+   Ok(())
+}
+
+/// Only shortcuts that actually point at one of our launchers need repair.
+pub fn restore(launchers: &[&Path], fallback: Option<&Path>) -> misstep::Result<()> {
+   init_com()?;
+   let mut result = Ok(());
+   for lnk in links()? {
+      if let Err(err) = restore_link(&lnk, launchers, fallback) {
+         result = Err(err);
       }
+   }
+   result
+}
+
+fn restore_link(link: &Path, launchers: &[&Path], fallback: Option<&Path>) -> misstep::Result<()> {
+   let Ok(shortcut) = Shortcut::load(link) else { return Ok(()) };
+   if !is_owned_target(&shortcut.target, launchers) {
+      return Ok(());
+   }
+   let original = shortcut.icon.parent().filter(|app| {
+      shortcut.icon.is_file() && crate::discord::is_client(app, &shortcut.icon)
+   });
+   if let Some(target) = original.map(|_| shortcut.icon.as_path()).or(fallback) {
+      shortcut.set_target(target)?;
+      if !shortcut.icon.is_file() || is_owned_target(&shortcut.icon, launchers) {
+         shortcut.set_icon(target)?;
+      }
+      shortcut.save()?;
    }
    Ok(())
 }
@@ -304,12 +303,13 @@ fn init_com() -> misstep::Result<()> {
 /// Every shortcut in the Start Menu, on the Desktop and pinned to the taskbar.
 fn links() -> misstep::Result<Vec<PathBuf>> {
    let folders = [
-      known_folder(&FOLDER_PROGRAMS)?,
-      known_folder(&FOLDER_DESKTOP)?,
-      known_folder(&FOLDER_USER_PINNED)?.join("TaskBar"),
+      Some(known_folder(&FOLDER_PROGRAMS)?),
+      Some(known_folder(&FOLDER_DESKTOP)?),
+      known_folder(&FOLDER_USER_PINNED).ok().map(|root| root.join("TaskBar")),
    ];
    Ok(folders
       .iter()
+      .flatten()
       .filter_map(|folder| fs::read_dir(folder).ok())
       .flatten()
       .filter_map(Result::ok)
@@ -318,22 +318,8 @@ fn links() -> misstep::Result<Vec<PathBuf>> {
       .collect())
 }
 
-/// Shortcuts that may start Discord. HaloCord Phoenix's own are left out, and
-/// Sunbird's, which `sync` deletes.
-fn discord_links() -> misstep::Result<Vec<PathBuf>> {
-   Ok(links()?
-      .into_iter()
-      .filter(|path| {
-         !path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .is_some_and(|name| name.starts_with("HaloCord Phoenix") || name.starts_with("Sunbird"))
-      })
-      .collect())
-}
-
-fn same_path(left: &Path, right: &Path) -> bool {
-   left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
+fn is_owned_target(target: &Path, launchers: &[&Path]) -> bool {
+   launchers.iter().any(|launcher| crate::discord::same_path(target, launcher))
 }
 
 /// A saved shortcut, loaded with its target and icon file.
@@ -419,39 +405,33 @@ impl Shortcut {
    }
 }
 
-/// Points `shortcut` at `target` when `matches` its target, keeping the icon
-/// it showed.
-fn retarget(
-   shortcut: &Path,
-   matches: impl Fn(&Path) -> bool,
-   target: &Path,
-) -> misstep::Result<()> {
-   let shortcut = Shortcut::load(shortcut)?;
-   if !matches(&shortcut.target) {
-      return Ok(());
-   }
-   shortcut.set_target(target)?;
-   // Without an icon of its own a shortcut shows its target's.
-   if shortcut.icon.as_os_str().is_empty() {
-      shortcut.set_icon(&shortcut.target)?;
-   }
-   shortcut.save()
-}
-
-/// Points the icon of `shortcut` at `icon` when it starts `launcher` and its
-/// icon file is gone.
-fn repair_icon(shortcut: &Path, launcher: &Path, icon: &Path) -> misstep::Result<()> {
-   let shortcut = Shortcut::load(shortcut)?;
-   if !same_path(&shortcut.target, launcher)
-      || shortcut.icon.as_os_str().is_empty()
-      || shortcut.icon.exists()
-   {
-      return Ok(());
-   }
-   shortcut.set_icon(icon)?;
-   shortcut.save()
-}
-
 fn until_nul(units: &[u16]) -> &[u16] {
    &units[..units.iter().position(|&unit| unit == 0).unwrap_or(units.len())]
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn preserves_ordinary_shortcuts_and_repairs_only_legacy_redirects() {
+      let dir = std::env::temp_dir().join(format!("halocord-shortcuts-{}", std::process::id()));
+      fs::create_dir_all(&dir).unwrap();
+      init_com().unwrap();
+      let stock = dir.join("Discord.exe");
+      let launcher = dir.join("HaloCordPhoenix.exe");
+      fs::write(&stock, "stock executable").unwrap();
+      fs::write(&launcher, "old launcher").unwrap();
+      let ordinary = dir.join("Discord.lnk");
+      let redirected = dir.join("Discord Legacy.lnk");
+      create(&ordinary, &stock, "--start-minimized", "Discord", &stock).unwrap();
+      create(&redirected, &launcher, "", "Discord", &stock).unwrap();
+      let ordinary_before = fs::read(&ordinary).unwrap();
+      remove_owned(&ordinary, &[&launcher]).unwrap();
+      restore_link(&ordinary, &[&launcher], Some(&stock)).unwrap();
+      restore_link(&redirected, &[&launcher], Some(&stock)).unwrap();
+      assert_eq!(fs::read(&ordinary).unwrap(), ordinary_before);
+      assert!(crate::discord::same_path(&Shortcut::load(&redirected).unwrap().target, &stock));
+      fs::remove_dir_all(dir).unwrap();
+   }
 }

@@ -74,6 +74,10 @@ fn install() -> Result<String, String> {
    let local = system::local().map_err(|err| err.to_string())?;
    let dir = halocord_paths::home(&local);
    let me = env::current_exe().map_err(|err| format!("Setup couldn't find itself: {err}"))?;
+   if payload().is_empty() {
+      return Err("This copy of Setup is incomplete. Download the Windows release again.".into());
+   }
+   crate::discord::ensure(&local, LAUNCHER)?;
    files::install(&dir, &payload(), &me).map_err(|err| {
       format!("Couldn't put the files in {}: {err}\n\nClose Discord and try again.", dir.display())
    })?;
@@ -87,9 +91,8 @@ fn install() -> Result<String, String> {
    let entry = system::entry(&dir, VERSION, files::size_kib(&dir));
    let apps = system::write_entry(system::UNINSTALL_KEY, &entry).err();
    let mut message = format!(
-      "Installed {} in {}.\n\nStart Discord from the HaloCord Phoenix shortcut in the Start menu.",
-      version(),
-      dir.display()
+      "Installed {}.\n\nOpen HaloCord from Start. Your regular Discord shortcut still opens Discord.",
+      version()
    );
    if let Some(err) = shortcuts {
       message = format!("The files are in place, but the shortcuts weren't made ({err}). Try again.");
@@ -104,11 +107,15 @@ fn install() -> Result<String, String> {
 fn uninstall() -> Result<String, String> {
    let local = system::local().map_err(|err| err.to_string())?;
    let dir = halocord_paths::home(&local);
-   if dir.join(halocord_paths::LAUNCHER).is_file() {
-      // Removes the shortcuts, the start-at-login value and the discord://
-      // link the launcher made. It can't delete itself, so Setup finishes.
-      let _ = system::run_launcher(&dir, &["--uninstall", "--quiet"]);
-   }
+   // Use the clean bundled launcher even when repairing a damaged install.
+   // Older launchers recursively removed the entire folder.
+   if payload().is_empty() { return Err("Download a complete copy of Setup to remove HaloCord.".into()); }
+   crate::discord::with_launcher(&local, LAUNCHER, |work| {
+      match system::run_launcher(work, &["--uninstall", "--quiet"]) {
+         Ok(0) => Ok(()),
+         _ => Err("Could not remove HaloCord shortcuts. Close Discord and try again.".into()),
+      }
+   })?;
    let mut left = files::remove(&dir);
    // The installed Setup, run from the Apps list without --uninstall, can't
    // delete itself while it runs: it goes a moment after this window closes.
@@ -130,7 +137,6 @@ fn uninstall() -> Result<String, String> {
    }
    system::delete_entry(system::UNINSTALL_KEY)
       .map_err(|err| format!("The files are gone, but the Settings > Apps entry stayed ({err})."))?;
-   Ok("HaloCord Phoenix is removed. Discord Phoenix, your login, and your plugins and their settings are \
-       untouched."
+   Ok("HaloCord is removed. Discord, your login, plugins and settings are still in place."
       .into())
 }

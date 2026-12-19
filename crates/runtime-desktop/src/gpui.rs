@@ -666,6 +666,8 @@ enum Action {
    ThemeCode(String),
    OpenThemesFolder,
    OpenPluginsFolder,
+   #[cfg(windows)]
+   OpenUserPluginsFolder,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
 }
@@ -953,6 +955,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ThemeCode(file) => themes::open_theme_code(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
+         #[cfg(windows)]
+         Action::OpenUserPluginsFolder => plugins::open_user_folder(),
          Action::InstallCatalog(name) => {
             std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
          },

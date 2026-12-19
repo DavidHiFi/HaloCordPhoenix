@@ -81,7 +81,7 @@ pub fn entry(dir: &Path, version: &str, size_kib: u64) -> Vec<(&'static str, Val
    let launcher = dir.join(halocord_paths::LAUNCHER);
    let version = if version.is_empty() { env!("CARGO_PKG_VERSION") } else { version };
    vec![
-      ("DisplayName", Value::Text("HaloCord Phoenix".into())),
+      ("DisplayName", Value::Text("HaloCord".into())),
       ("DisplayVersion", Value::Text(version.into())),
       ("Publisher", Value::Text("HaloCord".into())),
       ("DisplayIcon", Value::Text(format!("{},0", launcher.display()))),
@@ -90,7 +90,8 @@ pub fn entry(dir: &Path, version: &str, size_kib: u64) -> Vec<(&'static str, Val
       ("QuietUninstallString", Value::Text(format!("\"{}\" --uninstall --quiet", setup.display()))),
       ("URLInfoAbout", Value::Text("https://github.com/DavidHiFi/HaloCordPhoenix".into())),
       ("HelpLink", Value::Text("https://github.com/DavidHiFi/HaloCordPhoenix/issues".into())),
-      ("NoModify", Value::Number(1)),
+      ("ModifyPath", Value::Text(format!("\"{}\"", setup.display()))),
+      ("NoModify", Value::Number(0)),
       ("NoRepair", Value::Number(1)),
       ("EstimatedSize", Value::Number(u32::try_from(size_kib).unwrap_or(u32::MAX))),
    ]
@@ -243,6 +244,8 @@ mod tests {
          r#""C:\Users\me\AppData\Local\HaloCordPhoenix\HaloCordPhoenix-Setup.exe" --uninstall"#
       );
       assert!(text("QuietUninstallString").unwrap().ends_with("--uninstall --quiet"));
+      assert_eq!(text("DisplayName").as_deref(), Some("HaloCord"));
+      assert_eq!(text("ModifyPath").unwrap(), format!("\"{}\"", dir.join(files::SETUP).display()));
       assert_eq!(text("DisplayVersion").unwrap(), env!("CARGO_PKG_VERSION"));
       assert!(text("DisplayIcon").unwrap().ends_with(r"HaloCordPhoenix.exe,0"));
       assert!(values.iter().any(|(key, value)| *key == "EstimatedSize" && matches!(value, Value::Number(2048))));

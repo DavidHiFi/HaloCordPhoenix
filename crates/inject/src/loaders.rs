@@ -57,6 +57,15 @@ pub fn pinned<'a>(pins: &'a str, platform: &str) -> Option<&'a str> {
    parts(version).map(|_| version)
 }
 
+/// The previous tested build for the same platform.
+pub fn previous<'a>(pins: &'a str, platform: &str) -> Option<&'a str> {
+   let distros = object_after(pins, "\"distros\"")?;
+   let entry = object_after(distros, &format!("\"{platform}\""))?;
+   let entry = object_after(entry, "\"previous\"")?;
+   let version = own_string(entry, "\"version\"")?;
+   parts(version).map(|_| version)
+}
+
 /// Whether Discord `build` is older than `pin`. Unreadable versions never
 /// are.
 pub fn older(build: &str, pin: &str) -> bool {
@@ -220,6 +229,8 @@ mod tests {
    fn reads_a_platforms_pin() {
       // Its own version, after `previous` and a value that reads like the key.
       assert_eq!(pinned(PINS, "windows-x86_64"), Some("2.0.100825"));
+      assert_eq!(previous(PINS, "windows-x86_64"), Some("0.1.0.2498"));
+      assert_eq!(previous(PINS, "windows-aarch64"), None);
       assert_eq!(pinned(PINS, "windows-aarch64"), None);
       assert_eq!(pinned(PINS, "linux-x86_64"), None);
       assert_eq!(pinned(&PINS[..PINS.len() / 2], "windows-x86_64"), None);

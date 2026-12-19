@@ -8,7 +8,7 @@
 use std::{
    ffi::c_void,
    fs,
-   io,
+   io::{self, Read as _, Seek as _, SeekFrom},
    path::{
       Path,
       PathBuf,
@@ -26,6 +26,23 @@ const CLIENTS: [&str; 4] = [
    "DiscordCanary.exe",
    "DiscordPTB.exe",
 ];
+
+/// Compare registered Windows paths, including expanded 8.3 directory names.
+pub fn same_path(left: &Path, right: &Path) -> bool {
+   if left.as_os_str().eq_ignore_ascii_case(right.as_os_str()) {
+      return true;
+   }
+   let (Some(left_name), Some(right_name)) = (left.file_name(), right.file_name()) else {
+      return false;
+   };
+   if !left.is_absolute() || !right.is_absolute() || !left_name.eq_ignore_ascii_case(right_name) {
+      return false;
+   }
+   let directories = left.parent().zip(right.parent());
+   directories.is_some_and(|(a, b)| {
+      matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+   })
+}
 
 /// Whether `path` is Phoenix's executable in `app`, by any of its names.
 pub fn is_client(app: &Path, path: &Path) -> bool {
@@ -65,10 +82,63 @@ pub fn client(app: &Path) -> Option<PathBuf> {
 pub fn phoenix(app: &Path) -> Option<PathBuf> {
    let marked = app.join("discord_media.exe").is_file()
       || app.join("discord-packaging.json").is_file();
-   if !marked || app.join("Update.exe").exists() {
+   if !marked || app.join("Update.exe").exists() || is_electron_build(app) {
       return None;
    }
    client(app)
+}
+
+fn is_electron_build(app: &Path) -> bool {
+   app.file_name()
+      .and_then(|name| name.to_str())
+      .and_then(|name| name.strip_prefix("app-"))
+      .and_then(parts)
+      .is_some()
+}
+
+const PINS: &str = include_str!("../../../web/discord.json");
+
+pub fn supported_version(version: &str, platform: &str) -> bool {
+   crate::loaders::pinned(PINS, platform) == Some(version)
+      || crate::loaders::previous(PINS, platform) == Some(version)
+}
+
+pub fn compatible(exe: &Path, platform: &str) -> bool {
+   let expected = if platform == "windows-aarch64" { 0xaa64 } else { 0x8664 };
+   version(exe).is_some_and(|version| supported_version(&version, platform))
+      && machine(exe) == Some(expected)
+}
+
+fn machine(exe: &Path) -> Option<u16> {
+   let mut file = fs::File::open(exe).ok()?;
+   let mut dos = [0; 64];
+   file.read_exact(&mut dos).ok()?;
+   if &dos[..2] != b"MZ" {
+      return None;
+   }
+   let offset = u32::from_le_bytes(dos[60..64].try_into().ok()?);
+   file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+   let mut pe = [0; 6];
+   file.read_exact(&mut pe).ok()?;
+   (&pe[..4] == b"PE\0\0").then(|| u16::from_le_bytes([pe[4], pe[5]]))
+}
+
+/// The latest ordinary Stable Discord executable, for repairing an old route.
+pub fn stock(local: &Path, channel: &str) -> Option<PathBuf> {
+   let root = local.join(channel);
+   if !root.join("Update.exe").is_file() {
+      return None;
+   }
+   fs::read_dir(root)
+      .ok()?
+      .flatten()
+      .filter_map(|entry| {
+         let version = parts(entry.file_name().to_str()?.strip_prefix("app-")?)?;
+         let exe = entry.path().join(format!("{channel}.exe"));
+         exe.is_file().then_some((version, exe))
+      })
+      .max_by(|a, b| a.0.cmp(&b.0))
+      .map(|(_, exe)| exe)
 }
 
 /// The folder holding Phoenix's executable in `dir`: its `app` for an install
@@ -124,19 +194,10 @@ pub fn installs(local: &Path) -> Vec<PathBuf> {
       };
       for entry in entries.flatten() {
          let dir = entry.path();
-         let versioned = fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| {
-               let entry = entry.ok()?;
-               crate::channel::build_version(entry.file_name().to_str()?)?;
-               let app = entry.path();
-               phoenix(&app).map(|_| app)
-            });
-         for app in app_in(&dir).into_iter().chain(versioned) {
-            if !found.contains(&app) {
-               found.push(app);
-            }
+         if let Some(app) = app_in(&dir)
+            && !found.contains(&app)
+         {
+            found.push(app);
          }
       }
    }
@@ -168,7 +229,17 @@ fn packaged(app: &Path) -> Option<PathBuf> {
 /// installed Discord, which must be closed. An explicit developer-staged
 /// `manual` directory swaps in regardless of version or channel. A failed move
 /// puts every file back.
-pub fn apply(home: &Path, app: &Path) -> misstep::Result<()> {
+pub fn apply(home: &Path, app: &Path, platform: &str) -> misstep::Result<()> {
+   apply_if(home, app, |staged| {
+      phoenix(staged).is_some_and(|exe| {
+         compatible(&exe, platform)
+            && (staged.ends_with(MANUAL)
+               || version(&exe).is_some_and(|build| staged.ends_with(build)))
+      })
+   })
+}
+
+fn apply_if(home: &Path, app: &Path, compatible: impl Fn(&Path) -> bool) -> misstep::Result<()> {
    // Discord's own updater owns a channel install's builds.
    if crate::channel::root(app).is_some() {
       return Ok(());
@@ -176,6 +247,9 @@ pub fn apply(home: &Path, app: &Path) -> misstep::Result<()> {
    let dir = home.join("discord");
    let manual = dir.join(MANUAL);
    if manual.is_dir() {
+      if !compatible(&manual) {
+         misstep::bail!("The downloaded Discord version is unsupported. Open Setup to get a supported version.");
+      }
       let old = client(app);
       swap(&manual, app)?;
       if let Some(old) = old
@@ -196,6 +270,9 @@ pub fn apply(home: &Path, app: &Path) -> misstep::Result<()> {
       .as_ref()
       .is_none_or(|exe| installed(exe).is_some_and(|installed| installed < version))
    {
+      if !compatible(&staged) {
+         misstep::bail!("The downloaded Discord version is unsupported. Open Setup to get a supported version.");
+      }
       swap(&staged, app)?;
       // A renamed executable leaves the old one, which nothing updates.
       if let Some(old) = old
@@ -495,7 +572,6 @@ mod tests {
          official,
          script,
          canary,
-         older_canary,
          development,
          stable,
          ptb,
@@ -588,7 +664,10 @@ mod tests {
          .join("kernel32.dll");
       fs::copy(&stand_in, staged.join("DiscordDevelopment.exe")).unwrap();
       fs::copy(&stand_in, app.join("Discord.exe")).unwrap();
-      apply(&home, &app).unwrap();
+      assert!(apply(&home, &app, "windows-x86_64").is_err());
+      assert!(app.join("Discord.exe").is_file());
+      assert!(staged.join("DiscordDevelopment.exe").is_file());
+      apply_if(&home, &app, |_| true).unwrap();
       assert!(!app.join("Discord.exe").exists());
       assert_eq!(client(&app), Some(app.join("DiscordDevelopment.exe")));
       // A later build names its executable.
@@ -630,7 +709,10 @@ mod tests {
       .unwrap();
       fs::write(home.join("discord").join(MANUAL_LABEL), "canary 2.0.100809").unwrap();
 
-      apply(&home, &app).unwrap();
+      assert!(apply(&home, &app, "windows-x86_64").is_err());
+      assert!(app.join("DiscordDevelopment.exe").is_file());
+      assert!(staged.join("DiscordCanary.exe").is_file());
+      apply_if(&home, &app, |_| true).unwrap();
 
       assert!(!app.join("DiscordDevelopment.exe").exists());
       assert_eq!(client(&app), Some(app.join("DiscordCanary.exe")));

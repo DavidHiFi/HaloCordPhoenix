@@ -4,7 +4,10 @@ use std::{
    fs,
    io::Write,
    os::windows::process::CommandExt,
-   process::Command,
+   process::{
+      Command,
+      Stdio,
+   },
    time::SystemTime,
 };
 
@@ -36,6 +39,8 @@ pub fn describe(version: &str) -> String {
 
 const REPO: &str = "DavidHiFi/HaloCordPhoenix";
 const LIMIT: u64 = 128 * 1024 * 1024;
+const PAGE_SIZE: usize = 30;
+const MAX_PAGES: usize = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
    Stable,
@@ -43,11 +48,21 @@ pub enum Channel {
    Developer,
 }
 impl Channel {
+   const ALL: [Self; 3] = [Self::Stable, Self::Nightly, Self::Developer];
+
    pub fn name(self) -> &'static str {
       match self {
          Self::Stable => "Stable",
          Self::Nightly => "Nightly",
          Self::Developer => "Developer",
+      }
+   }
+
+   const fn prefix(self) -> &'static str {
+      match self {
+         Self::Stable => "halocord-",
+         Self::Nightly => "nightly-",
+         Self::Developer => "developer-",
       }
    }
 }
@@ -96,11 +111,6 @@ fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 fn select(json: &Value, channel: Channel) -> Result<Release, String> {
    let prerelease = channel != Channel::Stable;
-   let prefix = match channel {
-      Channel::Stable => "halocord-",
-      Channel::Nightly => "nightly-",
-      Channel::Developer => "developer-",
-   };
    let release = if prerelease {
       json
          .as_array()
@@ -111,28 +121,51 @@ fn select(json: &Value, channel: Channel) -> Result<Release, String> {
                && r["prerelease"] == true
                && r["tag_name"]
                   .as_str()
-                  .is_some_and(|t| t.starts_with(prefix))
+                  .is_some_and(|t| t.starts_with(channel.prefix()))
          })
          .max_by_key(|r| r["published_at"].as_str())
          .ok_or_else(|| {
-            format!("No {} build is available. You can still choose Stable.", channel.name())
+            format!(
+               "No {} build is available. You can still choose Stable.",
+               channel.name()
+            )
          })?
    } else {
       json
    };
-   let tag = release["tag_name"]
-      .as_str()
-      .ok_or("Missing release name.")?;
-   if release["draft"] != false
-      || release["prerelease"] != prerelease
-      || !tag.starts_with(prefix)
-      || tag.len() <= prefix.len()
-      || tag.len() > 64
+   verified_release(release, channel)
+}
+
+fn tag_channel(tag: &str) -> Option<Channel> {
+   if tag.len() > 64
       || !tag
          .bytes()
          .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
    {
+      return None;
+   }
+   Channel::ALL.into_iter().find(|channel| {
+      tag.strip_prefix(channel.prefix())
+         .is_some_and(|suffix| !suffix.is_empty())
+   })
+}
+
+fn verified_release(release: &Value, channel: Channel) -> Result<Release, String> {
+   let tag = release["tag_name"]
+      .as_str()
+      .ok_or("Missing release name.")?;
+   if release["draft"] != false
+      || release["prerelease"] != (channel != Channel::Stable)
+      || tag_channel(tag) != Some(channel)
+   {
       return Err("Unexpected release channel or tag.".into());
+   }
+   // The side-by-side package was introduced with the first Setup that
+   // keeps Discord's own shortcuts and protocol registration intact.
+   if !release["assets"].as_array().is_some_and(|items| items.iter().any(|a|
+      a["name"] == "HaloCordPhoenix-Windows-x64.zip" && a["state"] == "uploaded"
+   )) {
+      return Err("This build predates the Discord shortcut fix. Choose a newer release.".into());
    }
    let asset = release["assets"]
       .as_array()
@@ -158,40 +191,125 @@ fn select(json: &Value, channel: Channel) -> Result<Release, String> {
    })
 }
 
-fn find_release(channel: Channel, fetch: impl Fn(&str) -> Result<Value, String>) -> Result<Release, String> {
+fn find_release(
+   channel: Channel,
+   fetch: impl Fn(&str) -> Result<Value, String>,
+) -> Result<Release, String> {
    if channel == Channel::Stable {
       return select(&fetch("releases/latest")?, channel);
    }
-   let prefix = if channel == Channel::Developer { "developer-" } else { "nightly-" };
    // A burst of developer builds can fill the first page. Stop on the first
-   // matching page even if its latest asset is broken: never silently downgrade.
-   for page in 1..=10 {
-      let data = fetch(&format!("releases?per_page=30&page={page}"))?;
+   // matching page even if its latest asset is broken: never silently
+   // downgrade.
+   for page in 1..=MAX_PAGES {
+      let data = fetch(&release_page(page))?;
       let entries = data.as_array().ok_or("Unexpected release list.")?;
-      if entries.len() < 30 || entries.iter().any(|r| {
-         r["draft"] == false && r["prerelease"] == true
-            && r["tag_name"].as_str().is_some_and(|s| s.starts_with(prefix))
-      }) {
+      if entries.len() < PAGE_SIZE
+         || entries.iter().any(|r| {
+            r["draft"] == false
+               && r["prerelease"] == true
+               && r["tag_name"]
+                  .as_str()
+                  .is_some_and(|s| s.starts_with(channel.prefix()))
+         })
+      {
          return select(&data, channel);
       }
    }
-   Err(format!("No recent {} build was found. You can still choose Stable.", channel.name()))
+   Err(format!(
+      "No recent {} build was found. You can still choose Stable.",
+      channel.name()
+   ))
+}
+
+fn release_page(page: usize) -> String {
+   format!("releases?per_page={PAGE_SIZE}&page={page}")
+}
+
+fn fetch_release_data(endpoint: &str) -> Result<Value, String> {
+   let data = get(
+      &format!("https://api.github.com/repos/{REPO}/{endpoint}"),
+      4 * 1024 * 1024,
+   )?;
+   serde_json::from_slice(&data).map_err(|_| "Could not read the GitHub response.".into())
 }
 
 pub fn check(channel: Channel) -> Result<Release, String> {
-   find_release(channel, |endpoint| {
-      let data = get(&format!("https://api.github.com/repos/{REPO}/{endpoint}"), 4 * 1024 * 1024)?;
-      serde_json::from_slice(&data).map_err(|_| "Could not read the GitHub response.".into())
-   })
+   find_release(channel, fetch_release_data)
+}
+
+fn find_tag(
+   tag: &str,
+   fetch: impl FnOnce(&str) -> Result<Value, String>,
+) -> Result<Release, String> {
+   let channel =
+      tag_channel(tag).ok_or("Use Stable, Nightly, Developer, or a release tag from --list.")?;
+   let release = fetch(&format!("releases/tags/{tag}"))
+      .map_err(|error| format!("Could not look up release {tag}. {error}"))?;
+   if release["tag_name"] != tag {
+      return Err("GitHub returned a different release tag.".into());
+   }
+   verified_release(&release, channel)
+}
+
+fn named_channel(target: &str) -> Option<Channel> {
+   Channel::ALL
+      .into_iter()
+      .find(|channel| channel.name().eq_ignore_ascii_case(target))
+}
+
+pub fn valid_target(target: &str) -> bool {
+   named_channel(target)
+      .or_else(|| tag_channel(target))
+      .is_some()
+}
+
+pub fn resolve(target: &str) -> Result<Release, String> {
+   match named_channel(target) {
+      Some(channel) => check(channel),
+      None => find_tag(target, fetch_release_data),
+   }
+}
+
+fn collect_releases(
+   fetch: impl Fn(&str) -> Result<Value, String>,
+) -> Result<(Vec<Release>, bool), String> {
+   let mut releases = Vec::new();
+   for page in 1..=MAX_PAGES {
+      let data = fetch(&release_page(page))?;
+      let entries = data.as_array().ok_or("Unexpected release list.")?;
+      releases.extend(entries.iter().filter_map(|entry| {
+         let channel = tag_channel(entry["tag_name"].as_str()?)?;
+         verified_release(entry, channel).ok()
+      }));
+      if entries.len() < PAGE_SIZE {
+         return Ok((releases, false));
+      }
+   }
+   Ok((releases, true))
+}
+
+pub fn list() -> Result<(Vec<Release>, bool), String> {
+   collect_releases(fetch_release_data)
 }
 
 impl Release {
+   pub const fn size(&self) -> u64 {
+      self.size
+   }
+
+   pub fn digest(&self) -> &str {
+      &self.digest
+   }
+
    fn matches(&self, data: &[u8]) -> bool {
       data.len() as u64 == self.size && format!("{:x}", Sha256::digest(data)) == self.digest
    }
    pub fn current(&self) -> bool {
       actions::intact()
-         && env::current_exe().and_then(fs::read).is_ok_and(|bytes| self.matches(&bytes))
+         && env::current_exe()
+            .and_then(fs::read)
+            .is_ok_and(|bytes| self.matches(&bytes))
          && fs::read(actions::folder().join(SETUP)).is_ok_and(|bytes| self.matches(&bytes))
    }
    pub fn install(&self) -> Result<String, String> {
@@ -221,12 +339,16 @@ impl Release {
             .args(["--install", "--quiet"])
             .current_dir(&dir)
             .creation_flags(CREATE_NO_WINDOW)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status()
             .map_err(|_| "Windows could not start Setup.")?;
          // The child checked its own payload before committing the install.
          // The parent still embeds the previous build after a channel switch.
-         if !status.success() || actions::installed().is_none()
-            || !fs::read(actions::folder().join(SETUP)).is_ok_and(|v| self.matches(&v)) {
+         if !status.success()
+            || actions::installed().is_none()
+            || !fs::read(actions::folder().join(SETUP)).is_ok_and(|v| self.matches(&v))
+         {
             return Err(
                "Could not verify the installation. Close Discord and run Setup again.".into(),
             );
@@ -251,16 +373,89 @@ mod tests {
    use super::*;
    fn release(tag: &str, prerelease: bool, date: &str) -> Value {
       json!({"tag_name":tag,"draft":false,"prerelease":prerelease,"published_at":date,
-      "assets":[{"name":SETUP,"state":"uploaded","size":4,"digest":format!("sha256:{:x}",Sha256::digest(b"test"))}]})
+      "assets":[{"name":SETUP,"state":"uploaded","size":4,"digest":format!("sha256:{:x}",Sha256::digest(b"test"))},
+                {"name":"HaloCordPhoenix-Windows-x64.zip","state":"uploaded"}]})
+   }
+   #[test]
+   fn old_shortcut_installers_are_not_downgrade_targets() {
+      let mut r = release("halocord-old",false,"2026");
+      r["assets"].as_array_mut().unwrap().pop();
+      assert!(select(&r,Channel::Stable).is_err());
    }
    #[test]
    fn developer_releases_cannot_hide_nightly() {
-      let r = find_release(Channel::Nightly, |endpoint| match endpoint {
-         "releases?per_page=30&page=1" => Ok(Value::Array(vec![release("developer-new", true, "2027"); 30])),
-         "releases?per_page=30&page=2" => Ok(json!([release("nightly-good", true, "2026")])),
-         _ => panic!("unexpected release page"),
-      }).unwrap();
+      let r = find_release(Channel::Nightly, |endpoint| {
+         match endpoint {
+            "releases?per_page=30&page=1" => {
+               Ok(Value::Array(vec![
+                  release("developer-new", true, "2027");
+                  30
+               ]))
+            },
+            "releases?per_page=30&page=2" => Ok(json!([release("nightly-good", true, "2026")])),
+            _ => panic!("unexpected release page"),
+         }
+      })
+      .unwrap();
       assert_eq!(r.tag, "nightly-good");
+   }
+
+   #[test]
+   fn exact_tag_requires_a_matching_published_release() {
+      for (tag, prerelease) in [
+         ("developer-abc", true),
+         ("nightly-abc", true),
+         ("halocord-abc", false),
+      ] {
+         let found = find_tag(tag, |endpoint| {
+            assert_eq!(endpoint, format!("releases/tags/{tag}"));
+            Ok(release(tag, prerelease, "2026"))
+         })
+         .unwrap();
+         assert_eq!(found.tag, tag);
+         assert!(found.matches(b"test"));
+      }
+      assert!(
+         find_tag("developer-../injected", |_| {
+            panic!("bad tags must not be fetched")
+         })
+         .is_err()
+      );
+      assert!(find_tag("nightly-abc", |_| Ok(release("nightly-ABC", true, "2026"))).is_err());
+      assert!(find_tag("nightly-abc", |_| Ok(release("nightly-abc", false, "2026"))).is_err());
+      let mut draft = release("nightly-abc", true, "2026");
+      draft["draft"] = json!(true);
+      assert!(find_tag("nightly-abc", |_| Ok(draft)).is_err());
+   }
+
+   #[test]
+   fn list_only_includes_installable_release_metadata_across_pages() {
+      let mut missing_digest = release("developer-no-digest", true, "2026");
+      missing_digest["assets"][0]["digest"] = Value::Null;
+      let (releases, capped) = collect_releases(|endpoint| {
+         match endpoint {
+            "releases?per_page=30&page=1" => {
+               let mut entries = vec![missing_digest.clone(); PAGE_SIZE - 1];
+               entries.push(release("developer-ready", true, "2026"));
+               Ok(Value::Array(entries))
+            },
+            "releases?per_page=30&page=2" => {
+               Ok(json!([
+                  release("nightly-ready", true, "2026"),
+                  release("halocord-ready", false, "2026"),
+                  release("nightly-wrong-channel", false, "2026"),
+                  release("v0.7.0", false, "2026"),
+               ]))
+            },
+            _ => panic!("unexpected release page"),
+         }
+      })
+      .unwrap();
+      assert!(!capped);
+      assert_eq!(
+         releases.iter().map(|r| r.tag.as_str()).collect::<Vec<_>>(),
+         ["developer-ready", "nightly-ready", "halocord-ready"]
+      );
    }
 
    #[test]
@@ -321,7 +516,10 @@ mod tests {
       assert!(developer.matches(b"test"));
       assert!(!developer.matches(b"fake"));
       assert!(!developer.matches(b"test2"));
-      assert_eq!(select(&list[0], Channel::Stable).unwrap().tag, "halocord-abc");
+      assert_eq!(
+         select(&list[0], Channel::Stable).unwrap().tag,
+         "halocord-abc"
+      );
       assert!(select(&list[3], Channel::Stable).is_err());
    }
    #[test]
@@ -338,7 +536,10 @@ mod tests {
       ] {
          let mut invalid = latest.clone();
          invalid["assets"][0][key] = value;
-         assert!(select(&json!([older, invalid]), Channel::Developer).is_err(), "{key}");
+         assert!(
+            select(&json!([older, invalid]), Channel::Developer).is_err(),
+            "{key}"
+         );
       }
       let mut invalid_tag = latest;
       invalid_tag["tag_name"] = json!("developer-../spoof");
@@ -348,8 +549,14 @@ mod tests {
    fn installed_version_identifies_its_channel() {
       for (version, expected) in [
          ("2026.12.20.1200-abc", "Stable   2026.12.20.1200-abc"),
-         ("2026.12.20.1200-abc-pre.42", "Nightly   2026.12.20.1200-abc-pre.42"),
-         ("2026.12.20.1200-abc-dev.42", "Developer   2026.12.20.1200-abc-dev.42"),
+         (
+            "2026.12.20.1200-abc-pre.42",
+            "Nightly   2026.12.20.1200-abc-pre.42",
+         ),
+         (
+            "2026.12.20.1200-abc-dev.42",
+            "Developer   2026.12.20.1200-abc-dev.42",
+         ),
          ("2026.12.14.1351-3317fb429-pre.1797256318", "Earlier build"),
          ("", "Earlier build"),
       ] {

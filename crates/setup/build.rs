@@ -38,7 +38,7 @@ fn main() {
    winres::embed(
       winres::Kind::App,
       "HaloCordPhoenix-Setup.exe",
-      "HaloCord Phoenix Setup",
+      "HaloCord Setup",
       Some(MANIFEST),
    );
    println!("cargo:rerun-if-env-changed=HCP_PAYLOAD_DIR");

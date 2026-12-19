@@ -235,6 +235,7 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
 /// it is not official.
 fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    let mut desc = item.description.clone();
+   let user_plugin = phoenix_runtime::is_user_plugin(&item.name);
    let meta = match (item.source.as_deref(), item.developer.as_deref()) {
       (Some(source), Some(developer)) => format!("{source} · by {developer}"),
       (Some(source), None) => source.to_owned(),
@@ -250,6 +251,12 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    if let Some(note) = item.warning.as_deref().filter(|note| !note.is_empty()) {
       desc.push_str(" · Note: ");
       desc.push_str(note);
+   }
+   if user_plugin {
+      if !desc.is_empty() {
+         desc.push_str(" · ");
+      }
+      desc.push_str("Managed in the user plugins folder");
    }
 
    let compat = b.compat_badge(DesktopCompat::of(&item.name, &item.platform));
@@ -282,9 +289,9 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    } else {
       BtnVariant::Primary
    };
-   // Nothing this platform cannot run offers an install.
+   // Keep a user plugin's file under the user's control.
    let mut controls = b.h_row(8.0, false);
-   if item.platform.supported() {
+   if item.platform.supported() && !user_plugin {
       controls = b.push_button(
          controls,
          &format!("sunbird-cat-{}", item.name),

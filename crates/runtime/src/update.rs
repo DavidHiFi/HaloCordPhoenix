@@ -667,6 +667,9 @@ fn query() -> Result<Option<Update>, String> {
    let sources = crate::repos::sources();
    let mut from_repos = Vec::new();
    for plugin in running {
+      if crate::is_user_plugin(&plugin.name) {
+         continue;
+      }
       if let Some(repo) = sources.get(&plugin.name) {
          from_repos.push((plugin.name, repo.clone()));
          continue;

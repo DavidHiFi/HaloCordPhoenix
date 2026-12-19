@@ -41,13 +41,12 @@ const MANTLE: u32 = 0x181825;
 const CRUST: u32 = 0x11111b;
 const SURFACE0: u32 = 0x313244;
 const SURFACE1: u32 = 0x45475a;
-const OVERLAY1: u32 = 0x7f849c;
+const SURFACE2: u32 = 0x585b70;
 const SUBTEXT1: u32 = 0xbac2de;
 const TEXT: u32 = 0xcdd6f4;
 const MAUVE: u32 = 0xcba6f7;
 const LAVENDER: u32 = 0xb4befe;
 const RED: u32 = 0xf38ba8;
-const MAROON: u32 = 0xeba0ac;
 const GREEN: u32 = 0xa6e3a1;
 const BLUE: u32 = 0x89b4fa;
 
@@ -133,9 +132,17 @@ struct GdiplusStartupInput {
    no_codecs:         i32,
 }
 
+#[repr(C)]
+struct HighContrast {
+   size:   u32,
+   flags:  u32,
+   scheme: *mut u16,
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
    fn RegisterClassExW(class: *const WndClassEx) -> u16;
+   fn UnregisterClassW(class: *const u16, instance: isize) -> i32;
    fn CreateWindowExW(
       ex: u32,
       class: *const u16,
@@ -168,6 +175,12 @@ unsafe extern "system" {
    fn SetProcessDpiAwarenessContext(context: isize) -> i32;
    fn GetDpiForWindow(hwnd: Hwnd) -> u32;
    fn GetDpiForSystem() -> u32;
+   fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+   fn GetKeyState(key: i32) -> i16;
+   fn GetSysColor(index: i32) -> u32;
+   fn CreateIconFromResourceEx(bits: *const u8, len: u32, icon: i32, version: u32, w: i32, h: i32, flags: u32) -> isize;
+   fn DestroyIcon(icon: isize) -> i32;
+   fn DrawIconEx(dc: Hdc, x: i32, y: i32, icon: isize, w: i32, h: i32, step: u32, brush: isize, flags: u32) -> i32;
    fn AdjustWindowRectExForDpi(rect: *mut Rect, style: u32, menu: i32, ex: u32, dpi: u32) -> i32;
    fn SystemParametersInfoW(action: u32, param: u32, out: *mut c_void, ini: u32) -> i32;
    fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
@@ -238,6 +251,10 @@ const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_SETCURSOR: u32 = 0x0020;
+const WM_SETFOCUS: u32 = 0x0007;
+const WM_KILLFOCUS: u32 = 0x0008;
+const WM_SETTINGCHANGE: u32 = 0x001A;
+const WM_SYSCOLORCHANGE: u32 = 0x0015;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -247,6 +264,7 @@ const WM_DPICHANGED: u32 = 0x02E0;
 const WM_APP: u32 = 0x8000;
 const VK_TAB: usize = 0x09;
 const VK_RETURN: usize = 0x0D;
+const VK_SHIFT: i32 = 0x10;
 const VK_ESCAPE: usize = 0x1B;
 const VK_SPACE: usize = 0x20;
 const VK_LEFT: usize = 0x25;
@@ -257,13 +275,51 @@ const DT_CENTER: u32 = 0x01;
 const DT_VCENTER: u32 = 0x04;
 const DT_SINGLELINE: u32 = 0x20;
 const DT_END_ELLIPSIS: u32 = 0x8000;
-const DT_PATH_ELLIPSIS: u32 = 0x4000;
 const DT_NOPREFIX: u32 = 0x800;
 
 /// Client size in 96-DPI pixels.
-const WIDTH: i32 = 540;
-const HEIGHT: i32 = 320;
+const WIDTH: i32 = 568;
+const HEIGHT: i32 = 364;
 const PAD: i32 = 28;
+const BUTTON_HEIGHT: i32 = 42;
+const FOOTER_HEIGHT: i32 = 86;
+const HEADER_ICON: i32 = 52;
+
+// `halocord.ico` is the green variant. Reuse the blue desktop app artwork.
+const APP_ICON: &[u8] = include_bytes!("../../runtime-desktop/src/window/halocord-mocha.ico");
+
+/// A selected PNG frame from the shared, multi-resolution ICO.
+struct Icon(isize);
+
+impl Icon {
+   fn new(size: i32) -> Self {
+      let count = u16::from_le_bytes([APP_ICON[4], APP_ICON[5]]) as usize;
+      let frame = APP_ICON[6..6 + 16 * count]
+         .chunks_exact(16)
+         .find(|entry| entry[0] == 0 || i32::from(entry[0]) >= size)
+         .expect("the desktop icon includes a full-size frame");
+      let len = u32::from_le_bytes(frame[8..12].try_into().unwrap());
+      let offset = u32::from_le_bytes(frame[12..16].try_into().unwrap()) as usize;
+      let png = &APP_ICON[offset..offset + len as usize];
+      let mut aligned = vec![0u32; png.len().div_ceil(4)];
+      // SAFETY: the icon API requires DWORD alignment. The temporary buffer
+      // owns enough space for the whole PNG and outlives the call.
+      unsafe {
+         let bits = aligned.as_mut_ptr().cast::<u8>();
+         ptr::copy_nonoverlapping(png.as_ptr(), bits, png.len());
+         Self(CreateIconFromResourceEx(bits, len, 1, 0x0003_0000, size, size, 0))
+      }
+   }
+}
+
+impl Drop for Icon {
+   fn drop(&mut self) {
+      if self.0 != 0 {
+         // SAFETY: this handle was created without LR_SHARED and is no longer in use.
+         unsafe { DestroyIcon(self.0) };
+      }
+   }
+}
 
 // --- State ------------------------------------------------------------------
 
@@ -271,6 +327,7 @@ const PAD: i32 = 28;
 pub enum Screen {
    Install,
    Update,
+   Repair,
    Channels,
    Checking,
    Available,
@@ -304,12 +361,14 @@ struct State {
    screen:    Screen,
    installed: Option<String>,
    release:   Option<Release>,
-   folder:    String,
    message:   String,
    hover:     Option<usize>,
    pressed:   Option<usize>,
    focus:     usize,
+   active:    bool,
+   contrast:  bool,
    dpi:       u32,
+   icon:      Icon,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -337,8 +396,14 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
       Screen::Update => {
          &[
             ("Check updates", Action::Go(Screen::Channels), Look::Primary),
-            ("Install this file", Action::Run(Task::Install), Look::Plain),
+            ("Repair", Action::Go(Screen::Repair), Look::Plain),
             ("Uninstall", Action::Go(Screen::Uninstall), Look::Plain),
+         ]
+      },
+      Screen::Repair => {
+         &[
+            ("Repair", Action::Run(Task::Install), Look::Primary),
+            ("Back", Action::Go(Screen::Update), Look::Plain),
          ]
       },
       Screen::Channels => {
@@ -397,25 +462,23 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
 }
 
 fn words(state: &State) -> (String, String) {
-   let folder = &state.folder;
    let mine = actions::version();
    match state.screen {
       Screen::Install => {
          (
-            "Install HaloCord Phoenix".into(),
-            format!(
-               "HaloCord's plugins and look for Discord Phoenix. It installs for you only, needs \
-                no admin rights, and goes in {folder}.\n\nSettings and plugins from Sunbird come \
-                across on the first start."
-            ),
+            "Install HaloCord".into(),
+            "Installs HaloCord for your Windows account. No admin rights needed.\n\n\
+             If needed, Setup downloads the official Discord app (about 230 MB) into a separate folder. \
+             Your regular Discord stays in place. Discord handles access."
+               .into(),
          )
       },
       Screen::Update => {
          (
-            "Update HaloCord Phoenix".into(),
+            "Manage HaloCord".into(),
             format!(
-               "Installed: {}\nThis Setup: {mine}\n\nYour plugins, settings and Discord login \
-                stay as they are. If Discord is open, restart it afterwards to load the update.",
+               "Installed: {}\n\nCheck for a newer build, repair this installation, or uninstall HaloCord. \
+                Your plugins, settings and Discord login stay in place.",
                state
                   .installed
                   .as_deref()
@@ -424,14 +487,22 @@ fn words(state: &State) -> (String, String) {
             ),
          )
       },
+      Screen::Repair => (
+         "Repair or reinstall HaloCord".into(),
+         format!(
+            "Repair reinstalls the build in this Setup file ({mine}), even when a newer build is installed.\n\n\
+             Your plugins, settings and Discord login stay in place. Restart Discord after repair."
+         ),
+      ),
       Screen::Channels => {
          (
-            "Check for updates".into(),
+            "Choose an update channel".into(),
             format!(
-               "Installed build   {}\n\nStable is for daily use. Nightly includes recent changes. \
-                Developer is for early testing and may be unstable.\n\nChoose a channel to check. \
-                You can return to Stable here.",
-               state.installed.as_deref().map_or_else(||"None".to_owned(), updates::describe)
+               "Installed: {}\n\n\
+                Stable — recommended for daily use\n\
+                Nightly — includes recent changes\n\
+                Developer — early testing builds may be unstable",
+               state.installed.as_deref().map_or_else(|| "None".to_owned(), updates::describe)
             ),
          )
       },
@@ -443,34 +514,33 @@ fn words(state: &State) -> (String, String) {
       },
       Screen::Downloading => {
          (
-            "Updating HaloCord Phoenix".into(),
+            "Updating HaloCord".into(),
             "Downloading and verifying Setup before installation.".into(),
          )
       },
-      Screen::Available => ("Choose this build?".into(), state.message.clone()),
+      Screen::Available => ("Install this build?".into(), state.message.clone()),
       Screen::Current => ("You're up to date".into(), state.message.clone()),
       Screen::UpdateError => ("Update unavailable".into(), state.message.clone()),
       Screen::Uninstall => {
          (
-            "Uninstall HaloCord Phoenix".into(),
-            format!(
-               "Removes the launcher, the loader, the shortcuts and the Apps entry from \
-                {folder}.\n\nDiscord Phoenix, your login, and your plugins and their settings \
-                stay."
-            ),
+            "Uninstall HaloCord".into(),
+            "Removes the HaloCord launcher, loader, shortcuts and Apps entry.\n\n\
+             Discord, your login, plugins and settings stay in place."
+               .into(),
          )
       },
       Screen::Busy(Task::Install) => {
          (
             "Installing".into(),
-            format!("Putting HaloCord Phoenix in {folder}."),
+            "Setting up HaloCord. If needed, Setup is downloading the official Discord app (about 230 MB)."
+               .into(),
          )
       },
-      Screen::Busy(Task::Uninstall) => ("Uninstalling".into(), "Removing HaloCord Phoenix.".into()),
-      Screen::Done(Task::Install) => ("HaloCord Phoenix is ready".into(), state.message.clone()),
+      Screen::Busy(Task::Uninstall) => ("Uninstalling".into(), "Removing HaloCord.".into()),
+      Screen::Done(Task::Install) => ("HaloCord is ready".into(), state.message.clone()),
       Screen::Done(Task::Uninstall) => {
          (
-            "HaloCord Phoenix is uninstalled".into(),
+            "HaloCord is uninstalled".into(),
             state.message.clone(),
          )
       },
@@ -486,10 +556,10 @@ fn scale(v: i32, dpi: u32) -> i32 {
 
 fn button_rects(screen: Screen, width: i32, height: i32, dpi: u32) -> Vec<Rect> {
    let count = buttons(screen).len() as i32;
-   let (h, gap, pad) = (scale(38, dpi), scale(10, dpi), scale(PAD, dpi));
+   let (h, gap, pad) = (scale(BUTTON_HEIGHT, dpi), scale(8, dpi), scale(PAD, dpi));
    let available = width - 2 * pad - (count - 1) * gap;
-   let w = (available / count.max(1)).clamp(0, scale(124, dpi));
-   let top = height - pad - h;
+   let w = (available / count.max(1)).clamp(0, scale(136, dpi));
+   let top = height - scale(FOOTER_HEIGHT - (FOOTER_HEIGHT - BUTTON_HEIGHT) / 2, dpi);
    (0..count)
       .map(|i| {
          // The first (main) button sits rightmost.
@@ -573,104 +643,118 @@ fn text(dc: Hdc, words: &str, mut rect: Rect, px: i32, weight: i32, color: u32, 
    }
 }
 
+fn body_rect(width: i32, height: i32, dpi: u32) -> Rect {
+   Rect {
+      left:   scale(PAD + 16, dpi),
+      top:    scale(113, dpi),
+      right:  width - scale(PAD + 16, dpi),
+      bottom: height - scale(FOOTER_HEIGHT + 28, dpi),
+   }
+}
+
+fn high_contrast() -> bool {
+   let size = size_of::<HighContrast>() as u32;
+   let mut setting = HighContrast { size, flags: 0, scheme: ptr::null_mut() };
+   // SAFETY: the writable HIGHCONTRASTW structure has the required size.
+   let result = unsafe { SystemParametersInfoW(0x0042, size, (&raw mut setting).cast(), 0) };
+   result != 0 && setting.flags & 1 != 0
+}
+
 /// Draws the whole window into `dc`, `width` by `height` pixels.
 fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
    let dpi = state.dpi;
    let s = |v| scale(v, dpi);
    let full = Rect { left: 0, top: 0, right: width, bottom: height };
-   // SAFETY: plain GDI calls on a live DC; the brushes are deleted after use.
+   let footer = Rect { left: 0, top: height - s(FOOTER_HEIGHT), right: width, bottom: height };
+   let rects = button_rects(state.screen, width, height, dpi);
+   // SAFETY: the indices name standard color roles. rgb converts COLORREF back to RGB here.
+   let themed = |mocha, system| if state.contrast { rgb(unsafe { GetSysColor(system) }) } else { mocha };
+   let base = themed(BASE, 5); // COLOR_WINDOW
+   let mantle = themed(MANTLE, 5);
+   let ink = themed(TEXT, 8); // COLOR_WINDOWTEXT
+   let edge = themed(SURFACE1, 8);
+   let focus = themed(BLUE, 13); // COLOR_HIGHLIGHT
+   let button = themed(SURFACE0, 15); // COLOR_BTNFACE
+   let button_ink = themed(TEXT, 18); // COLOR_BTNTEXT
+   // SAFETY: plain GDI calls on a live DC. The brushes are deleted after use.
    unsafe {
-      let brush = CreateSolidBrush(rgb(BASE));
+      let brush = CreateSolidBrush(rgb(base));
       FillRect(dc, &raw const full, brush);
       DeleteObject(brush);
-      let footer = Rect { left: 0, top: height - s(PAD + 38 + PAD), right: width, bottom: height };
-      let brush = CreateSolidBrush(rgb(MANTLE));
-      FillRect(dc, &raw const footer, brush);
-      DeleteObject(brush);
+      if !rects.is_empty() {
+         let brush = CreateSolidBrush(rgb(mantle));
+         FillRect(dc, &raw const footer, brush);
+         DeleteObject(brush);
+      }
       SetBkMode(dc, 1);
+      if state.icon.0 != 0 {
+         DrawIconEx(dc, s(PAD), s(23), state.icon.0, s(HEADER_ICON), s(HEADER_ICON), 0, 0, 3);
+      }
    }
+
    let (title, body) = words(state);
-   let accent = match state.screen {
-      Screen::Uninstall | Screen::Failed(_) => RED,
-      Screen::Done(_) => GREEN,
-      Screen::Busy(_) => BLUE,
-      _ => MAUVE,
+   let body_color = match state.screen {
+      Screen::Uninstall | Screen::Failed(_) | Screen::UpdateError => themed(RED, 8),
+      Screen::Done(_) | Screen::Current => themed(GREEN, 8),
+      _ => ink,
    };
-   let rects = button_rects(state.screen, width, height, dpi);
+   let border = s(2) as f32;
    if let Some(g) = Gdip::new(dc) {
-      // The mark: a rounded tile in the screen's accent.
-      let mark = Rect { left: s(PAD), top: s(PAD), right: s(PAD + 44), bottom: s(PAD + 44) };
-      g.rounded(mark, s(12) as f32, Some(accent), None);
-      // A busy bar under the body while the work runs.
-      if matches!(state.screen, Screen::Busy(_) | Screen::Checking | Screen::Downloading) {
-         let track = Rect { left: s(PAD), top: s(196), right: width - s(PAD), bottom: s(202) };
-         g.rounded(track, s(3) as f32, Some(SURFACE0), None);
-         let fill = Rect { right: track.left + (track.right - track.left) * 2 / 3, ..track };
-         g.rounded(fill, s(3) as f32, Some(BLUE), None);
-      }
+      let panel = Rect { left: s(PAD), top: s(97), right: width - s(PAD), bottom: footer.top - s(12) };
+      g.rounded(panel, s(16) as f32, Some(mantle), Some((edge, border)));
       for (i, (rect, (_, _, look))) in rects.iter().zip(buttons(state.screen)).enumerate() {
-         let hot = state.hover == Some(i) || state.pressed == Some(i);
-         let fill = match (look, hot) {
-            (Look::Primary, false) => MAUVE,
-            (Look::Primary, true) => LAVENDER,
-            (Look::Danger, false) => RED,
-            (Look::Danger, true) => MAROON,
-            (Look::Plain, false) => SURFACE0,
-            (Look::Plain, true) => SURFACE1,
+         let edge = if state.pressed == Some(i) {
+            themed(MAUVE, 13)
+         } else if state.active && state.focus == i {
+            focus
+         } else if state.hover == Some(i) {
+            themed(LAVENDER, 13)
+         } else {
+            match look {
+               Look::Primary => themed(MAUVE, 18),
+               Look::Danger => themed(RED, 18),
+               Look::Plain => themed(SURFACE2, 18),
+            }
          };
-         g.rounded(*rect, s(8) as f32, Some(fill), None);
-         if state.focus == i {
-            let ring = Rect {
-               left:   rect.left - s(3),
-               top:    rect.top - s(3),
-               right:  rect.right + s(3),
-               bottom: rect.bottom + s(3),
-            };
-            g.rounded(ring, s(10) as f32, None, Some((LAVENDER, s(2) as f32)));
-         }
+         g.rounded(*rect, s(BUTTON_HEIGHT / 2) as f32, Some(button), Some((edge, border)));
       }
    }
-   text(
-      dc,
-      "H",
-      Rect { left: s(PAD), top: s(PAD), right: s(PAD + 44), bottom: s(PAD + 44) },
-      s(24),
-      700,
-      CRUST,
-      DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-   );
+   let head = s(PAD + HEADER_ICON + 14);
    text(
       dc,
       &title,
-      Rect { left: s(PAD + 60), top: s(PAD - 2), right: width - s(PAD), bottom: s(PAD + 28) },
-      s(22),
-      600,
-      TEXT,
-      DT_SINGLELINE | DT_END_ELLIPSIS,
+      Rect { left: head, top: s(23), right: width - s(PAD), bottom: s(55) },
+      s(23),
+      650,
+      ink,
+      DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
    );
-   text(
-      dc,
-      &format!("HaloCord Phoenix Setup  ·  {}", actions::version()),
-      Rect { left: s(PAD + 60), top: s(PAD + 26), right: width - s(PAD), bottom: s(PAD + 46) },
-      s(13),
-      400,
-      OVERLAY1,
-      DT_SINGLELINE | DT_END_ELLIPSIS,
-   );
-   let color = if matches!(state.screen, Screen::Failed(_) | Screen::UpdateError) { RED } else { SUBTEXT1 };
-   text(
-      dc,
-      &body,
-      Rect { left: s(PAD), top: s(96), right: width - s(PAD), bottom: height - s(PAD + 38 + PAD + 8) },
-      s(14),
-      400,
-      color,
-      DT_WORDBREAK | DT_PATH_ELLIPSIS,
-   );
+   let version = actions::version();
+   if !version.is_empty() {
+      text(
+         dc,
+         &format!("Setup version {version}"),
+         Rect { left: head, top: s(56), right: width - s(PAD), bottom: s(76) },
+         s(14),
+         400,
+         themed(SUBTEXT1, 8),
+         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+      );
+   }
+   text(dc, &body, body_rect(width, height, dpi), s(16), 400, body_color, DT_WORDBREAK | DT_END_ELLIPSIS);
    for (i, (rect, (label, _, look))) in rects.iter().zip(buttons(state.screen)).enumerate() {
-      let _ = i;
-      let ink = if *look == Look::Plain { TEXT } else { CRUST };
-      text(dc, label, *rect, s(14), 600, ink, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      let color = if state.contrast {
+         button_ink
+      } else if state.active && state.focus == i {
+         BLUE
+      } else {
+         match look {
+            Look::Primary => MAUVE,
+            Look::Danger => RED,
+            Look::Plain => TEXT,
+         }
+      };
+      text(dc, label, *rect, s(15), 600, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
    }
 }
 
@@ -689,6 +773,18 @@ fn hit(state: &State, hwnd: Hwnd, lparam: isize) -> Option<usize> {
 fn redraw(hwnd: Hwnd) {
    // SAFETY: `hwnd` is our window.
    unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+}
+
+fn caption(hwnd: Hwnd, contrast: bool) {
+   let dark = i32::from(!contrast);
+   // SAFETY: these DWM attributes accept a single 32-bit value and target our window.
+   unsafe {
+      DwmSetWindowAttribute(hwnd, 20, (&raw const dark).cast(), 4);
+      for (attribute, color) in [(35, BASE), (36, TEXT), (34, SURFACE2)] {
+         let color = if contrast { u32::MAX } else { rgb(color) };
+         DwmSetWindowAttribute(hwnd, attribute, (&raw const color).cast(), 4);
+      }
+   }
 }
 
 fn act(hwnd: Hwnd, index: usize) {
@@ -799,6 +895,23 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
          0
       },
       WM_ERASEBKGND => 1,
+      WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
+         let contrast = high_contrast();
+         with_state(|state| state.contrast = contrast);
+         caption(hwnd, contrast);
+         redraw(hwnd);
+         0
+      },
+      WM_SETFOCUS | WM_KILLFOCUS => {
+         with_state(|state| {
+            state.active = msg == WM_SETFOCUS;
+            if !state.active {
+               state.pressed = None;
+            }
+         });
+         redraw(hwnd);
+         0
+      },
       WM_MOUSEMOVE => {
          let changed = with_state(|state| {
             let now = hit(state, hwnd, lparam);
@@ -829,7 +942,12 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
          1
       },
       WM_LBUTTONDOWN => {
-         with_state(|state| state.pressed = hit(state, hwnd, lparam));
+         with_state(|state| {
+            state.pressed = hit(state, hwnd, lparam);
+            if let Some(index) = state.pressed {
+               state.focus = index;
+            }
+         });
          redraw(hwnd);
          0
       },
@@ -855,16 +973,18 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
                   unsafe { DestroyWindow(hwnd) };
                }
             },
-            VK_RETURN | VK_SPACE => {
+            VK_RETURN | VK_SPACE if lparam & (1 << 30) == 0 => {
                if let Some(index) = with_state(|state| state.focus) {
                   act(hwnd, index);
                }
             },
             VK_TAB | VK_LEFT | VK_RIGHT => {
+               // SAFETY: the shift key state tracks this thread's input queue.
+               let backwards = wparam == VK_RIGHT || (wparam == VK_TAB && unsafe { GetKeyState(VK_SHIFT) } < 0);
                with_state(|state| {
                   let count = buttons(state.screen).len().max(1);
                   // Buttons run right to left, so Left moves to a later one.
-                  state.focus = if wparam == VK_RIGHT {
+                  state.focus = if backwards {
                      (state.focus + count - 1) % count
                   } else {
                      (state.focus + 1) % count
@@ -890,9 +1010,8 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
                   },
                   Ok(Outcome::Checked(r, false)) => {
                      state.message = format!(
-                        "Installed   {}\n{}   {}\n\nThis replaces your current build, even if it \
-                         is newer. Your plugins and settings stay in place. Restart Discord after \
-                         installing.",
+                        "Installed: {}\n{}: {}\n\nThis replaces the installed build, even when \
+                         it is newer. Your plugins and settings stay in place. Restart Discord after installing.",
                         state.installed.as_deref().unwrap_or("None"),
                         r.channel.name(),
                         r.tag
@@ -931,7 +1050,10 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
          0
       },
       WM_DPICHANGED => {
-         with_state(|state| state.dpi = (wparam & 0xFFFF) as u32);
+         with_state(|state| {
+            state.dpi = (wparam & 0xFFFF) as u32;
+            state.icon = Icon::new(scale(HEADER_ICON, state.dpi));
+         });
          // SAFETY: Windows passes the suggested window rectangle.
          unsafe {
             let r = &*(lparam as *const Rect);
@@ -970,12 +1092,14 @@ fn new_state(screen: Screen, dpi: u32) -> State {
       screen,
       installed: actions::installed(),
       release: None,
-      folder: actions::folder().display().to_string(),
       message: String::new(),
       hover: None,
       pressed: None,
       focus: 0,
+      active: true,
+      contrast: high_contrast(),
       dpi,
+      icon: Icon::new(scale(HEADER_ICON, dpi)),
    }
 }
 
@@ -991,6 +1115,8 @@ pub fn show(screen: Screen) {
       }
       let instance = GetModuleHandleW(ptr::null());
       let class = wide("HaloCordPhoenixSetup");
+      let icon = Icon::new(GetSystemMetricsForDpi(11, dpi)); // SM_CXICON
+      let small = Icon::new(GetSystemMetricsForDpi(49, dpi)); // SM_CXSMICON
       let wc = WndClassEx {
          size: size_of::<WndClassEx>() as u32,
          style: 0x0003,
@@ -998,39 +1124,45 @@ pub fn show(screen: Screen) {
          cls_extra: 0,
          wnd_extra: 0,
          instance,
-         icon: 0,
+         icon: icon.0,
          cursor: LoadCursorW(0, 32512 as *const u16),
          background: 0,
          menu: ptr::null(),
          class: class.as_ptr(),
-         icon_small: 0,
+         icon_small: small.0,
       };
-      RegisterClassExW(&raw const wc);
+      if RegisterClassExW(&raw const wc) == 0 {
+         return;
+      }
       let mut outer = Rect { left: 0, top: 0, right: scale(WIDTH, dpi), bottom: scale(HEIGHT, dpi) };
       AdjustWindowRectExForDpi(&raw mut outer, STYLE, 0, 0, dpi);
       let (w, h) = (outer.right - outer.left, outer.bottom - outer.top);
       let mut work = Rect::default();
       SystemParametersInfoW(0x0030, 0, (&raw mut work).cast(), 0);
-      let (x, y) = (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2);
-      let title = wide("HaloCord Phoenix Setup");
+      let x = work.left + ((work.right - work.left - w) / 2).max(0);
+      let y = work.top + ((work.bottom - work.top - h) / 2).max(0);
+      let title = wide("HaloCord Setup");
       let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, x, y, w, h, 0, 0, instance, ptr::null());
       if hwnd == 0 {
+         UnregisterClassW(class.as_ptr(), instance);
          return;
       }
       WINDOW.store(hwnd, Ordering::Relaxed);
-      let dark: i32 = 1;
-      DwmSetWindowAttribute(hwnd, 20, (&raw const dark).cast(), 4);
-      for (attribute, color) in [(35, BASE), (36, TEXT), (34, SURFACE0)] {
-         let color = rgb(color);
-         DwmSetWindowAttribute(hwnd, attribute, (&raw const color).cast(), 4);
-      }
-      with_state(|state| state.dpi = GetDpiForWindow(hwnd));
+      caption(hwnd, with_state(|state| state.contrast).unwrap_or(false));
+      with_state(|state| {
+         let actual_dpi = GetDpiForWindow(hwnd);
+         if actual_dpi != state.dpi {
+            state.dpi = actual_dpi;
+            state.icon = Icon::new(scale(HEADER_ICON, actual_dpi));
+         }
+      });
       ShowWindow(hwnd, 5);
       let mut msg = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, pt: [0; 2], private: 0 };
       while GetMessageW(&raw mut msg, 0, 0, 0) > 0 {
          TranslateMessage(&raw const msg);
          DispatchMessageW(&raw const msg);
       }
+      UnregisterClassW(class.as_ptr(), instance);
    }
 }
 
@@ -1105,6 +1237,7 @@ mod tests {
       for screen in [
          Screen::Install,
          Screen::Update,
+         Screen::Repair,
          Screen::Channels, Screen::Available, Screen::Current, Screen::Checking, Screen::Downloading, Screen::UpdateError,
          Screen::Uninstall,
          Screen::Busy(Task::Install),
@@ -1112,13 +1245,29 @@ mod tests {
          Screen::Done(Task::Uninstall),
          Screen::Failed(Task::Uninstall),
       ] {
-         for dpi in [96, 144, 192] {
+         for dpi in [96, 120, 144, 192] {
             let rects = button_rects(screen, scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
+            let body = body_rect(scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
             assert_eq!(rects.len(), buttons(screen).len());
             assert!(rects.iter().all(|r| r.left >= scale(PAD, dpi)), "{screen:?} at {dpi}");
             assert!(rects.iter().all(|r| r.right - r.left >= scale(100, dpi)), "{screen:?} at {dpi}");
+            assert!(rects.iter().all(|r| r.top - body.bottom >= scale(20, dpi)), "{screen:?} at {dpi}");
             assert!(rects.windows(2).all(|pair| pair[0].left > pair[1].right), "{screen:?} at {dpi}");
          }
+      }
+   }
+
+   #[test]
+   fn repair_reinstalls_the_setup_payload_and_can_return_to_manage() {
+      assert!(buttons(Screen::Update).iter().any(|(_, action, _)| *action == Action::Go(Screen::Repair)));
+      assert!(buttons(Screen::Repair)[0].1 == Action::Run(Task::Install));
+      assert!(buttons(Screen::Repair)[1].1 == Action::Go(Screen::Update));
+   }
+
+   #[test]
+   fn shared_app_icon_loads_at_caption_and_header_sizes() {
+      for size in [16, 20, 24, 32, 52, 65, 78, 104] {
+         assert_ne!(Icon::new(size).0, 0, "{size}px");
       }
    }
 

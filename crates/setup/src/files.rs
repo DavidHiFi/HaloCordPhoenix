@@ -116,7 +116,9 @@ pub fn sweep(dir: &Path) {
       let name = name.to_string_lossy();
       let ours = [halocord_paths::LAUNCHER, LOADER, SETUP, VERSION]
          .iter()
-         .any(|file| name.starts_with(&format!("{file}{ASIDE}")) || name.as_ref() == format!("{file}{FRESH}"));
+         .any(|file| name.strip_prefix(&format!("{file}{ASIDE}")).is_some_and(|s| {
+            s.is_empty() || s.parse::<u8>().is_ok_and(|n| (2..=64).contains(&n) && n.to_string()==s)
+         }) || name.as_ref() == format!("{file}{FRESH}"));
       if ours && entry.file_type().is_ok_and(|kind| kind.is_file()) {
          let _ = fs::remove_file(entry.path());
       }
@@ -185,31 +187,18 @@ pub fn installed(dir: &Path) -> Option<String> {
    Some(version.trim().to_owned())
 }
 
-/// Deletes `dir` and everything in it, and returns the files something
-/// still holds open. Never follows a link out of `dir`.
+/// Keep user files and caches. Only delete Setup's own copies.
 pub fn remove(dir: &Path) -> Vec<PathBuf> {
    let mut left = Vec::new();
-   remove_into(dir, &mut left);
-   left
-}
-
-fn remove_into(dir: &Path, left: &mut Vec<PathBuf>) {
-   let Ok(entries) = fs::read_dir(dir) else {
-      return;
-   };
-   for entry in entries.flatten() {
-      let path = entry.path();
-      let Ok(kind) = entry.file_type() else {
-         left.push(path);
-         continue;
-      };
-      if kind.is_dir() {
-         remove_into(&path, left);
-      } else if fs::remove_file(&path).is_err() {
+   sweep(dir);
+   for name in [halocord_paths::LAUNCHER, LOADER, SETUP, VERSION] {
+      let path = dir.join(name);
+      if let Err(e) = fs::remove_file(&path) && e.kind()!=io::ErrorKind::NotFound {
          left.push(path);
       }
    }
    let _ = fs::remove_dir(dir);
+   left
 }
 
 /// Folder size in KiB, for the Apps list.
@@ -412,17 +401,20 @@ mod tests {
    }
 
    #[test]
-   fn remove_deletes_the_folder_and_nothing_beside_it() {
+   fn remove_preserves_unrelated_files_and_profile() {
       let root = scratch("remove");
       let dir = root.join("HaloCordPhoenix");
       install(&dir, &payload(), &setup_exe(&root)).unwrap();
       fs::create_dir_all(dir.join("discord").join("2.0.1")).unwrap();
       fs::write(dir.join("discord").join("2.0.1").join("a"), b"x").unwrap();
+      fs::write(dir.join("phoenix.dll.old-notes"), b"keep").unwrap();
       let login = root.join("DiscordPhoenix").join("accounts.json");
       fs::create_dir_all(login.parent().unwrap()).unwrap();
       fs::write(&login, b"{}").unwrap();
       assert!(remove(&dir).is_empty());
-      assert!(!dir.exists());
+      assert!(!dir.join(LOADER).exists());
+      assert!(dir.join("discord").join("2.0.1").join("a").is_file());
+      assert!(dir.join("phoenix.dll.old-notes").is_file());
       assert!(login.is_file());
       assert!(size_kib(&root) > 0);
       fs::remove_dir_all(root).unwrap();
