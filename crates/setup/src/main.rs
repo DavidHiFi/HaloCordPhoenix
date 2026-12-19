@@ -41,6 +41,18 @@ fn main() {
       std::process::exit(cli::invalid("Setup arguments must be valid Unicode."));
    };
 
+   // Internal IPC uses a pipe supplied by the desktop, never a console.
+   if args.first().is_some_and(|arg| arg == "--desktop-update") {
+      use std::io::Write as _;
+      match updates::desktop(&args[1..]) {
+         Ok(reply) => {
+            let _ = writeln!(std::io::stdout().lock(), "{reply}");
+            return;
+         },
+         Err(_) => std::process::exit(1),
+      }
+   }
+
    if args.first().is_some_and(|arg| arg == "--render") {
       let out = args.get(1).map_or("setup.bmp", String::as_str);
       let screen = match args.get(2).map(String::as_str) {

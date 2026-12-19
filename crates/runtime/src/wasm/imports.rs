@@ -625,41 +625,97 @@ struct Hook {
    id:      u64,
    session: Weak<Session>,
    tag:     u32,
-   event:   EventId,
    filter:  gateway::Filter,
-   rewrite: bool,
 }
 
-static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct EventHooks {
+   observers: Vec<Hook>,
+   rewriters: Vec<Hook>,
+}
+
+impl EventHooks {
+   fn is_empty(&self) -> bool {
+      self.observers.is_empty() && self.rewriters.is_empty()
+   }
+
+   fn phase(&self, rewrite: bool) -> &[Hook] {
+      if rewrite {
+         &self.rewriters
+      } else {
+         &self.observers
+      }
+   }
+
+   fn phase_mut(&mut self, rewrite: bool) -> &mut Vec<Hook> {
+      if rewrite {
+         &mut self.rewriters
+      } else {
+         &mut self.observers
+      }
+   }
+}
+
+/// Indexed by the live registry's dense event IDs. Events with no hooks
+/// avoid touching any other event's registrations on the dispatch path.
+struct GatewayHooks(Vec<EventHooks>);
+
+impl GatewayHooks {
+   /// Whether the gateway needs to start routing this event to Wasm.
+   fn add(&mut self, event: EventId, rewrite: bool, hook: Hook) -> bool {
+      let index = event.index();
+      if index >= self.0.len() {
+         self.0.resize_with(index + 1, EventHooks::default);
+      }
+      let hooks = &mut self.0[index];
+      let first = hooks.is_empty();
+      hooks.phase_mut(rewrite).push(hook);
+      first
+   }
+
+   /// Whether this removed the last registration across both phases.
+   fn remove(&mut self, event: EventId, rewrite: bool, id: u64) -> bool {
+      let Some(hooks) = self.0.get_mut(event.index()) else {
+         return false;
+      };
+      let phase = hooks.phase_mut(rewrite);
+      let before = phase.len();
+      phase.retain(|hook| hook.id != id);
+      phase.len() != before && hooks.is_empty()
+   }
+
+   fn phase(&self, event: EventId, rewrite: bool) -> &[Hook] {
+      self
+         .0
+         .get(event.index())
+         .map_or(&[], |hooks| hooks.phase(rewrite))
+   }
+
+   fn matching(&self, event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, u32)> {
+      self
+         .phase(event, rewrite)
+         .iter()
+         .filter(|hook| matches(&hook.filter, json))
+         .map(|hook| (hook.session.clone(), hook.tag))
+         .collect()
+   }
+}
+
+static HOOKS: Mutex<GatewayHooks> = Mutex::new(GatewayHooks(Vec::new()));
 
 pub struct Subscription {
-   id: u64,
+   id:      u64,
+   events:  Vec<EventId>,
+   rewrite: bool,
 }
 
 impl Drop for Subscription {
    fn drop(&mut self) {
-      remove_subscription(self.id);
-   }
-}
-
-/// Takes every hook registered under `id` out, and stops routing each event
-/// no other registration still hooks.
-fn remove_subscription(id: u64) {
-   let mut hooks = lock(&HOOKS);
-   let mut events: Vec<EventId> = Vec::new();
-   hooks.retain(|hook| {
-      if hook.id == id {
-         if !events.contains(&hook.event) {
-            events.push(hook.event);
+      let mut hooks = lock(&HOOKS);
+      for &event in &self.events {
+         if hooks.remove(event, self.rewrite, self.id) {
+            crate::gateway::uninstall(event, Owner::Wasm);
          }
-         false
-      } else {
-         true
-      }
-   });
-   for event in events {
-      if !hooks.iter().any(|hook| hook.event == event) {
-         crate::gateway::uninstall(event, Owner::Wasm);
       }
    }
 }
@@ -688,27 +744,37 @@ impl Guest {
       filter: gateway::Filter,
       rewrite: bool,
    ) -> Result<Resource<Subscription>, gateway::GatewayError> {
-      let all = crate::gateway::events();
+      let all = if name == "*" && !rewrite {
+         crate::gateway::events()
+      } else {
+         Vec::new()
+      };
       let events = expand(name, rewrite, crate::gateway::event(name), &all)?;
       let id = next_id();
-      lock(&HOOKS).extend(events.iter().map(|&event| Hook {
-         id,
-         session: self.session.clone(),
-         tag,
-         event,
-         filter,
-         rewrite,
-      }));
-      for &event in &events {
-         crate::gateway::install(event, Owner::Wasm);
+      {
+         let mut hooks = lock(&HOOKS);
+         for &event in &events {
+            let hook = Hook {
+               id,
+               session: self.session.clone(),
+               tag,
+               filter,
+            };
+            if hooks.add(event, rewrite, hook) {
+               // Keep the routing bit and empty-to-occupied transition under
+               // the same lock as the last subscription's removal.
+               crate::gateway::install(event, Owner::Wasm);
+            }
+         }
       }
-      self.table.push(Subscription { id }).map_or_else(
-         |_| {
-            remove_subscription(id);
-            Err(gateway::GatewayError::NotInThisBuild)
-         },
-         Ok,
-      )
+      self
+         .table
+         .push(Subscription {
+            id,
+            events,
+            rewrite,
+         })
+         .map_err(|_| gateway::GatewayError::NotInThisBuild)
    }
 }
 
@@ -1023,18 +1089,12 @@ fn presence(json: &Json) -> Option<gateway::Presence> {
 
 /// Whether any plugin hooks `event` on that side, checked before parsing it.
 fn hooked(event: EventId, rewrite: bool) -> bool {
-   lock(&HOOKS)
-      .iter()
-      .any(|hook| hook.event == event && hook.rewrite == rewrite)
+   !lock(&HOOKS).phase(event, rewrite).is_empty()
 }
 
 /// The registrations for `event` on one side of the handler, by plugin.
 fn hooks_for(event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, u32)> {
-   lock(&HOOKS)
-      .iter()
-      .filter(|hook| hook.event == event && hook.rewrite == rewrite && matches(&hook.filter, json))
-      .map(|hook| (hook.session.clone(), hook.tag))
-      .collect()
+   lock(&HOOKS).matching(event, rewrite, json)
 }
 
 /// The links in the text the hooks so far accepted, once a check needed
@@ -3886,10 +3946,17 @@ fn send_mounted(id: u64, row: Option<u32>, event: UiEvent) {
 mod tests {
    use std::sync::Arc;
 
+   use phoenix_sigs::registry::{
+      GatewayEntry,
+      GatewayRegistry,
+   };
+
    use super::{
       Draft,
       FrameVerdict,
+      GatewayHooks,
       GatewaySendHook,
+      Hook,
       Json,
       Lease,
       Links,
@@ -3903,30 +3970,43 @@ mod tests {
       button_ids,
       drawn_of,
       expand,
+      gateway,
       remember,
       thread_send,
       written,
    };
 
+   fn event_registry() -> GatewayRegistry {
+      GatewayRegistry::from_entries(
+         ["MESSAGE_CREATE", "TYPING_START", "VOICE_STATE_UPDATE"]
+            .into_iter()
+            .map(|name| {
+               GatewayEntry {
+                  name:    name.to_owned(),
+                  slots:   vec![],
+                  handler: 0,
+               }
+            })
+            .collect(),
+      )
+   }
+
+   fn registration(id: u64, tag: u32, channel: Option<u64>) -> Hook {
+      Hook {
+         id,
+         session: Weak::new(),
+         tag,
+         filter: gateway::Filter {
+            channel,
+            guild: None,
+            author: None,
+         },
+      }
+   }
+
    #[test]
    fn star_subscribes_to_every_registry_event_but_intercept_refuses_it() {
-      use phoenix_sigs::registry::{
-         GatewayEntry,
-         GatewayRegistry,
-      };
-
-      let registry = GatewayRegistry::from_entries(vec![
-         GatewayEntry {
-            name:    "MESSAGE_CREATE".to_owned(),
-            slots:   vec![],
-            handler: 0,
-         },
-         GatewayEntry {
-            name:    "TYPING_START".to_owned(),
-            slots:   vec![],
-            handler: 0,
-         },
-      ]);
+      let registry = event_registry();
       let all: Vec<_> = registry.iter().map(|(id, _)| id).collect();
       let create = registry.id("MESSAGE_CREATE").unwrap();
       assert_eq!(expand("*", false, None, &all).unwrap(), all);
@@ -3937,6 +4017,63 @@ mod tests {
       assert!(expand("*", true, None, &all).is_err());
       assert!(expand("*", false, None, &[]).is_err());
       assert!(expand("NOPE", false, None, &all).is_err());
+   }
+
+   #[test]
+   fn incoming_callbacks_keep_phase_filters_and_registration_order() {
+      let registry = event_registry();
+      let create = registry.id("MESSAGE_CREATE").unwrap();
+      let typing = registry.id("TYPING_START").unwrap();
+      let voice = registry.id("VOICE_STATE_UPDATE").unwrap();
+      let mut hooks = GatewayHooks(Vec::new());
+      assert!(hooks.add(typing, false, registration(12, 1, None)));
+      assert!(hooks.phase(voice, false).is_empty());
+      assert!(hooks.add(create, false, registration(14, 2, Some(7))));
+      assert!(!hooks.add(create, false, registration(10, 3, Some(8))));
+      assert!(!hooks.add(create, true, registration(11, 4, Some(7))));
+      assert!(!hooks.add(create, false, registration(9, 5, None)));
+
+      let body = serde_json::json!({ "channel_id": "7" });
+      let tags = |event, rewrite| {
+         hooks
+            .matching(event, rewrite, &body)
+            .into_iter()
+            .map(|(_, tag)| tag)
+            .collect::<Vec<_>>()
+      };
+      assert_eq!(tags(create, false), [2, 5]);
+      assert_eq!(tags(create, true), [4]);
+      assert_eq!(tags(typing, false), [1]);
+      assert!(tags(typing, true).is_empty());
+   }
+
+   #[test]
+   fn removing_wildcard_keeps_other_hooks_and_routing_until_last() {
+      let registry = event_registry();
+      let all: Vec<_> = registry.iter().map(|(id, _)| id).collect();
+      let create = registry.id("MESSAGE_CREATE").unwrap();
+      let typing = registry.id("TYPING_START").unwrap();
+      let mut hooks = GatewayHooks(Vec::new());
+      assert!(!hooks.remove(typing, false, 1));
+      for event in expand("*", false, None, &all).unwrap() {
+         assert!(hooks.add(event, false, registration(1, 1, None)));
+      }
+      assert!(!hooks.add(create, true, registration(2, 2, None)));
+      assert!(!hooks.add(typing, false, registration(3, 3, None)));
+
+      for event in all {
+         assert_eq!(
+            hooks.remove(event, false, 1),
+            event != create && event != typing
+         );
+      }
+      assert!(hooks.phase(create, false).is_empty());
+      assert_eq!(hooks.phase(create, true)[0].tag, 2);
+      assert_eq!(hooks.phase(typing, false)[0].tag, 3);
+      assert!(hooks.remove(create, true, 2));
+      assert!(hooks.remove(typing, false, 3));
+      assert!(!hooks.remove(typing, false, 3));
+      assert!(hooks.add(typing, true, registration(4, 4, None)));
    }
 
    #[test]

@@ -113,6 +113,8 @@ mod recovery;
 mod redraw;
 #[cfg(windows)]
 mod restart;
+#[cfg(windows)]
+mod windows_updates;
 mod roles;
 mod rows;
 mod safe_mode;
@@ -1603,6 +1605,8 @@ impl Platform for Desktop {
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();
       let config = config::load();
+      #[cfg(windows)]
+      windows_updates::start();
       if config.auto_update {
          std::thread::spawn(|| {
             phoenix_runtime::update::check_and_notify();

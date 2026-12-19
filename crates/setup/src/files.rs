@@ -22,6 +22,8 @@ pub const ASIDE: &str = ".old";
 pub const SETUP: &str = "HaloCordPhoenix-Setup.exe";
 pub const LOADER: &str = "phoenix.dll";
 pub const VERSION: &str = "version.txt";
+const MANAGED: [&str; 4] = [halocord_paths::LAUNCHER, LOADER, SETUP, VERSION];
+const MAX_ASIDES: u8 = 64;
 
 /// The files Setup carries.
 pub struct Payload<'a> {
@@ -57,27 +59,38 @@ fn move_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 struct Replacement {
-   target: PathBuf,
-   previous: Option<PathBuf>,
+   name:      &'static str,
+   previous:  Option<PathBuf>,
+   published: bool,
 }
 
-fn place(dir: &Path, name: &str, bytes: &[u8], changes: &mut Vec<Replacement>) -> io::Result<()> {
+fn place(dir: &Path, name: &'static str, bytes: &[u8], changes: &mut Vec<Replacement>) -> io::Result<()> {
    let target = dir.join(name);
-   if fs::read(&target).is_ok_and(|old| old == bytes) {
+   let existed = regular_file_exists(&target)?;
+   if existed && fs::read(&target).is_ok_and(|old| old == bytes) {
       return Ok(());
    }
    let fresh = dir.join(format!("{name}{FRESH}"));
+   if fs::symlink_metadata(&fresh).is_ok_and(|meta| meta.is_file()) {
+      fs::remove_file(&fresh)?;
+   }
+   let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&fresh)?;
    let result = (|| {
-      write_synced(&fresh, bytes)?;
-      let previous = if target.try_exists()? {
+      file.write_all(bytes)?;
+      file.sync_all()?;
+      drop(file);
+      let previous = if existed {
          let old = free_aside(dir, name)?;
          move_file(&target, &old)?;
          Some(old)
       } else {
          None
       };
-      changes.push(Replacement { target: target.clone(), previous });
-      move_file(&fresh, &target)
+      let published = move_file(&fresh, &target);
+      if published.is_ok() || previous.is_some() {
+         changes.push(Replacement { name, previous, published: published.is_ok() });
+      }
+      published
    })();
    if result.is_err() {
       let _ = fs::remove_file(&fresh);
@@ -85,40 +98,83 @@ fn place(dir: &Path, name: &str, bytes: &[u8], changes: &mut Vec<Replacement>) -
    result
 }
 
+fn regular_file_exists(path: &Path) -> io::Result<bool> {
+   match fs::symlink_metadata(path) {
+      Ok(meta) if meta.is_file() => Ok(true),
+      Ok(_) => Err(io::Error::other(format!("{} is not a regular file", path.display()))),
+      Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+      Err(error) => Err(error),
+   }
+}
+
 /// `name.old`, or `name.old2` and up while older ones are still in use.
 fn free_aside(dir: &Path, name: &str) -> io::Result<PathBuf> {
-   for n in 1..=64 {
+   for n in 1..=MAX_ASIDES {
       let aside = if n == 1 {
          dir.join(format!("{name}{ASIDE}"))
       } else {
          dir.join(format!("{name}{ASIDE}{n}"))
       };
-      if !aside.exists() || fs::remove_file(&aside).is_ok() {
-         return Ok(aside);
+      match fs::symlink_metadata(&aside) {
+         Ok(_) => (),
+         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(aside),
+         Err(error) => return Err(error),
       }
    }
-   Err(io::Error::other(format!("{name} has 64 old copies still in use")))
+   Err(io::Error::other(format!("{name} has {MAX_ASIDES} occupied backup names")))
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-   let mut file = fs::File::create(path)?;
-   file.write_all(bytes)?;
-   file.sync_all()
+fn restore(dir: &Path, change: &Replacement) -> io::Result<()> {
+   let target = dir.join(change.name);
+   let occupied = regular_file_exists(&target)?;
+   if occupied && !change.published {
+      return Err(io::Error::new(io::ErrorKind::AlreadyExists, "The install path became occupied"));
+   }
+   let direct = match &change.previous {
+      Some(old) => move_file(old, &target),
+      None if occupied => fs::remove_file(&target),
+      None => Ok(()),
+   };
+   if direct.is_ok() || !occupied {
+      return direct;
+   }
+
+   // A client can start during Setup. If it mapped the replacement, park that
+   // image the same way we parked the original before publishing it.
+   let displaced = free_aside(dir, change.name)?;
+   move_file(&target, &displaced)?;
+   if let Some(old) = &change.previous
+      && let Err(error) = move_file(old, &target)
+   {
+      let _ = move_file(&displaced, &target);
+      return Err(error);
+   }
+   let _ = fs::remove_file(displaced);
+   Ok(())
 }
 
-/// Deletes what earlier updates left aside, where nothing holds it now.
+/// Cleans up staged files and old copies with a regular file in their place.
 pub fn sweep(dir: &Path) {
+   sweep_leftovers(dir, false);
+}
+
+fn sweep_leftovers(dir: &Path, uninstalling: bool) {
    let Ok(entries) = fs::read_dir(dir) else {
       return;
    };
    for entry in entries.flatten() {
       let name = entry.file_name();
       let name = name.to_string_lossy();
-      let ours = [halocord_paths::LAUNCHER, LOADER, SETUP, VERSION]
-         .iter()
-         .any(|file| name.strip_prefix(&format!("{file}{ASIDE}")).is_some_and(|s| {
-            s.is_empty() || s.parse::<u8>().is_ok_and(|n| (2..=64).contains(&n) && n.to_string()==s)
-         }) || name.as_ref() == format!("{file}{FRESH}"));
+      let ours = MANAGED.iter().any(|file| {
+         let Some(suffix) = name.strip_prefix(file) else {
+            return false;
+         };
+         suffix == FRESH
+            || (suffix.strip_prefix(ASIDE).is_some_and(|number| {
+               number.is_empty()
+                  || number.parse::<u8>().is_ok_and(|n| (2..=MAX_ASIDES).contains(&n) && n.to_string() == number)
+            }) && (uninstalling || regular_file_exists(&dir.join(file)).unwrap_or(false)))
+      });
       if ours && entry.file_type().is_ok_and(|kind| kind.is_file()) {
          let _ = fs::remove_file(entry.path());
       }
@@ -135,7 +191,6 @@ pub fn install(dir: &Path, payload: &Payload<'_>, setup: &Path) -> io::Result<()
       ));
    }
    fs::create_dir_all(dir)?;
-   sweep(dir);
    let mut changes = Vec::new();
    let result: io::Result<()> = (|| {
       place(dir, LOADER, payload.loader, &mut changes)?;
@@ -154,15 +209,9 @@ pub fn install(dir: &Path, payload: &Payload<'_>, setup: &Path) -> io::Result<()
    })();
    if let Err(error) = result {
       let mut failed = Vec::new();
-      for change in changes.into_iter().rev() {
-         let restored = match change.previous {
-            Some(old) => move_file(&old, &change.target),
-            None => fs::remove_file(&change.target).or_else(|err| {
-               if err.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(err) }
-            }),
-         };
-         if restored.is_err() {
-            failed.push(change.target.display().to_string());
+      for change in changes.iter().rev() {
+         if let Err(restore_error) = restore(dir, change) {
+            failed.push(format!("{} ({restore_error})", dir.join(change.name).display()));
          }
       }
       if !failed.is_empty() {
@@ -170,11 +219,9 @@ pub fn install(dir: &Path, payload: &Payload<'_>, setup: &Path) -> io::Result<()
       }
       return Err(error);
    }
-   for change in changes {
-      if let Some(old) = change.previous {
-         let _ = fs::remove_file(old);
-      }
-   }
+   // Keep earlier recovery copies through failed retries. Once the payload
+   // verifies, the installed names are authoritative and can retire old copies.
+   sweep(dir);
    Ok(())
 }
 
@@ -190,8 +237,8 @@ pub fn installed(dir: &Path) -> Option<String> {
 /// Keep user files and caches. Only delete Setup's own copies.
 pub fn remove(dir: &Path) -> Vec<PathBuf> {
    let mut left = Vec::new();
-   sweep(dir);
-   for name in [halocord_paths::LAUNCHER, LOADER, SETUP, VERSION] {
+   sweep_leftovers(dir, true);
+   for name in MANAGED {
       let path = dir.join(name);
       if let Err(e) = fs::remove_file(&path) && e.kind()!=io::ErrorKind::NotFound {
          left.push(path);
@@ -329,6 +376,121 @@ mod tests {
       fs::remove_dir_all(root).unwrap();
    }
 
+   #[cfg(windows)]
+   mod mapped_images {
+      use super::*;
+      use std::{
+         ffi::c_void,
+         io::Read,
+         os::windows::{ffi::OsStrExt, process::CommandExt},
+         process::{Command, Stdio},
+      };
+
+      #[link(name = "kernel32")]
+      unsafe extern "system" {
+         fn LoadLibraryExW(path: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+         fn FreeLibrary(module: *mut c_void) -> i32;
+      }
+
+      struct LoadedDll(*mut c_void);
+
+      impl LoadedDll {
+         fn open(path: &Path) -> Self {
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+            let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+            // The path is absolute and NUL-terminated. Resolve dependencies from System32.
+            let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            assert!(!module.is_null(), "could not map {}: {}", path.display(), io::Error::last_os_error());
+            Self(module)
+         }
+      }
+
+      impl Drop for LoadedDll {
+         fn drop(&mut self) {
+            // This handle came from a successful LoadLibraryExW call.
+            unsafe { FreeLibrary(self.0) };
+         }
+      }
+
+      fn system_dll() -> Vec<u8> {
+         let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+         fs::read(windows.join("System32").join("version.dll")).unwrap()
+      }
+
+      const CHILD_ENV: &str = "HCP_SETUP_MAPPED_LAUNCHER_CHILD";
+
+      #[test]
+      fn launcher_child() {
+         if std::env::var_os(CHILD_ENV).is_some() {
+            let mut signal = [0];
+            io::stdin().read_exact(&mut signal).unwrap();
+            assert_eq!(signal, [1]);
+         }
+      }
+
+      #[test]
+      fn install_replaces_a_running_exe_and_loaded_dll() {
+         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+         let root = scratch("mapped-install");
+         let dir = root.join("app");
+         fs::create_dir_all(&dir).unwrap();
+         let launcher = dir.join(halocord_paths::LAUNCHER);
+         let loader = dir.join(LOADER);
+         fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
+         fs::write(&loader, system_dll()).unwrap();
+         let dll = LoadedDll::open(&loader);
+         let test = module_path!().split_once("::").unwrap().1;
+         let mut child = Command::new(&launcher)
+            .args(["--exact", &format!("{test}::launcher_child")])
+            .env(CHILD_ENV, "1")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+         install(&dir, &payload(), &setup_exe(&root)).unwrap();
+         assert!(payload().matches(&dir));
+         let parked_exe = dir.join(format!("{}{ASIDE}", halocord_paths::LAUNCHER));
+         let parked_dll = dir.join(format!("{LOADER}{ASIDE}"));
+         assert!(parked_exe.is_file());
+         assert!(parked_dll.is_file());
+         child.stdin.take().unwrap().write_all(&[1]).unwrap();
+         let output = child.wait_with_output().unwrap();
+         assert!(output.status.success());
+         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+         drop(dll);
+         sweep(&dir);
+         assert!(!parked_exe.exists());
+         assert!(!parked_dll.exists());
+         fs::remove_dir_all(root).unwrap();
+      }
+
+      #[test]
+      fn rollback_parks_a_replacement_that_has_already_loaded() {
+         let root = scratch("mapped-rollback");
+         let bytes = system_dll();
+         for previous in [None, Some(b"old loader")] {
+            let dir = root.join(if previous.is_some() { "update" } else { "fresh" });
+            fs::create_dir_all(&dir).unwrap();
+            let target = dir.join(LOADER);
+            if let Some(previous) = previous {
+               fs::write(&target, previous).unwrap();
+            }
+            let mut changes = Vec::new();
+            place(&dir, LOADER, &bytes, &mut changes).unwrap();
+            let dll = LoadedDll::open(&target);
+
+            restore(&dir, &changes[0]).unwrap();
+            assert_eq!(fs::read(&target).ok().as_deref(), previous.map(|bytes| bytes.as_slice()));
+            let parked = dir.join(format!("{LOADER}{ASIDE}{}", if previous.is_some() { "2" } else { "" }));
+            assert_eq!(fs::read(parked).unwrap(), bytes);
+            drop(dll);
+         }
+         fs::remove_dir_all(root).unwrap();
+      }
+   }
+
    #[test]
    fn failed_setup_copy_restores_every_binary_and_version() {
       let root = scratch("rollback");
@@ -340,6 +502,72 @@ mod tests {
       assert_eq!(fs::read(dir.join(halocord_paths::LAUNCHER)).unwrap(), b"original");
       assert_eq!(installed(&dir).as_deref(), Some("stable"));
       assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn blocked_version_write_restores_all_three_binaries() {
+      let root = scratch("late-rollback");
+      let dir = root.join("app");
+      let setup = setup_exe(&root);
+      let old = Payload { launcher: b"original", loader: b"old", version: "stable" };
+      install(&dir, &old, &setup).unwrap();
+      fs::write(&setup, b"new setup").unwrap();
+      let blocker = dir.join(format!("{VERSION}{FRESH}"));
+      fs::create_dir(&blocker).unwrap();
+
+      assert!(install(&dir, &payload(), &setup).is_err());
+      assert!(old.matches(&dir));
+      assert_eq!(fs::read(dir.join(SETUP)).unwrap(), b"MZ setup");
+      assert!(blocker.is_dir());
+      assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn failed_install_keeps_a_directory_at_a_payload_path() {
+      let root = scratch("payload-directory");
+      let dir = root.join("app");
+      let launcher = dir.join(halocord_paths::LAUNCHER);
+      fs::create_dir_all(&launcher).unwrap();
+      fs::write(launcher.join("keep"), b"user file").unwrap();
+      fs::write(dir.join(LOADER), b"old loader").unwrap();
+
+      assert!(install(&dir, &payload(), &setup_exe(&root)).is_err());
+      assert_eq!(fs::read(launcher.join("keep")).unwrap(), b"user file");
+      assert_eq!(fs::read(dir.join(LOADER)).unwrap(), b"old loader");
+      assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+      fs::remove_dir_all(root).unwrap();
+   }
+
+   #[test]
+   fn sweep_and_failed_retry_keep_parked_copies_without_a_target() {
+      let root = scratch("parked-recovery");
+      let dir = root.join("app");
+      fs::create_dir_all(&dir).unwrap();
+      let old = dir.join(format!("{LOADER}{ASIDE}"));
+      let old2 = dir.join(format!("{LOADER}{ASIDE}2"));
+      fs::write(&old, b"parked loader").unwrap();
+      fs::write(&old2, b"another parked loader").unwrap();
+      fs::write(dir.join(format!("{LOADER}{FRESH}")), b"unfinished").unwrap();
+
+      sweep(&dir);
+      assert!(!dir.join(format!("{LOADER}{FRESH}")).exists());
+      assert!(install(&dir, &payload(), &root.join("missing")).is_err());
+      assert_eq!(fs::read(&old).unwrap(), b"parked loader");
+      assert_eq!(fs::read(&old2).unwrap(), b"another parked loader");
+      assert!(!dir.join(LOADER).exists());
+
+      fs::write(dir.join(LOADER), b"current loader").unwrap();
+      assert!(install(&dir, &payload(), &root.join("missing")).is_err());
+      assert_eq!(fs::read(dir.join(LOADER)).unwrap(), b"current loader");
+      assert_eq!(fs::read(&old).unwrap(), b"parked loader");
+      assert_eq!(fs::read(&old2).unwrap(), b"another parked loader");
+
+      install(&dir, &payload(), &setup_exe(&root)).unwrap();
+      assert!(payload().matches(&dir));
+      assert!(!old.exists());
+      assert!(!old2.exists());
       fs::remove_dir_all(root).unwrap();
    }
 

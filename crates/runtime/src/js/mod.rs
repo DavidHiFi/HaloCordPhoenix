@@ -47,6 +47,7 @@ use phoenix_sigs::registry::{
    GatewayRegistry,
 };
 use rquickjs::{
+   Atom,
    CatchResultExt,
    CaughtError,
    Context,
@@ -298,7 +299,8 @@ pub enum Before {
 /// can reach is their own `phoenix` object.
 pub struct Registry<'js> {
    budget:             Arc<Budget>,
-   handles:            Vec<(EventId, String, Object<'js>)>,
+   /// Interned once and reused to build each plugin's gateway object.
+   handles:            Vec<(EventId, Atom<'js>, Object<'js>)>,
    hooks:              RefCell<HashMap<EventId, Vec<Hook<'js>>>>,
    defined:            RefCell<BTreeMap<String, Vec<Definition<'js>>>>,
    /// Kept across unloads, so a reloaded plugin sees what the user chose.
@@ -412,6 +414,11 @@ impl Engine {
    /// after [`OVERRUNS`] entries is starved, since starving fails every
    /// plugin's pending jobs.
    fn drain(&self) {
+      if !self.runtime.is_job_pending() {
+         self.overruns.set(0);
+         JOBS_LEFT.store(false, Ordering::Release);
+         return;
+      }
       self.budget.restart();
       while !self.budget.spent() {
          match self.runtime.execute_pending_job() {
@@ -967,7 +974,7 @@ fn registry<'js>(
          "toString",
          Function::new(ctx.clone(), move || label.clone())?,
       )?;
-      handles.push((event, key, handle));
+      handles.push((event, Atom::from_str(ctx.clone(), &key)?, handle));
    }
    Ok(Registry {
       budget,
@@ -1256,6 +1263,30 @@ pub fn load_plugins(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn with_drains_chained_promises_after_a_synchronous_call() {
+      let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+      engine.with(|_| ());
+      assert!(!engine.runtime.is_job_pending());
+
+      let calls = Arc::new(AtomicU64::new(0));
+      engine.with(|ctx| {
+         let seen = Arc::clone(&calls);
+         let record = Function::new(ctx.clone(), move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+         })
+         .unwrap();
+         ctx.eval::<Function<'_>, _>("record => { Promise.resolve().then(record).then(record); }")
+            .unwrap()
+            .call::<_, ()>((record,))
+            .unwrap();
+         assert_eq!(calls.load(Ordering::Relaxed), 0);
+      });
+
+      assert_eq!(calls.load(Ordering::Relaxed), 2);
+      assert!(!engine.runtime.is_job_pending());
+   }
 
    #[test]
    fn a_file_that_cannot_be_read_leaves_the_other_plugins() {

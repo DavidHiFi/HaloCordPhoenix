@@ -60,6 +60,18 @@ pub fn intact() -> bool {
 }
 
 pub fn run(task: Task) -> Result<String, String> {
+   // Serialize Setup processes, including installs from the in-client banner.
+   // An open handle is released on a crash as well as normal exit.
+   use std::os::windows::fs::OpenOptionsExt as _;
+   let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false)
+      .share_mode(0).custom_flags(0x0400_0000) // FILE_FLAG_DELETE_ON_CLOSE
+      .open(system::local().map_err(|e| e.to_string())?.join("HaloCordPhoenix-Setup.lock"))
+      .map_err(|_| "Setup needs exclusive access. Close other installers and try again.")?;
+   if let Ok(expected) = env::var("HALOCORD_UPDATE_FROM")
+      && installed().as_ref() != Some(&expected)
+   {
+      return Err("HaloCord changed while the update was downloading. Check again.".into());
+   }
    match task {
       Task::Install => install(),
       Task::Uninstall => uninstall(),

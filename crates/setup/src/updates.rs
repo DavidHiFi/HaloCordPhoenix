@@ -1,4 +1,5 @@
-//! Only explicit, user-selected Windows releases from the project's repository.
+//! Only install a Windows release from the project's repository after
+//! confirmation.
 use std::{
    env,
    fs,
@@ -71,6 +72,7 @@ impl Channel {
 pub struct Release {
    pub tag:     String,
    pub channel: Channel,
+   published:   String,
    size:        u64,
    digest:      String,
 }
@@ -162,9 +164,11 @@ fn verified_release(release: &Value, channel: Channel) -> Result<Release, String
    }
    // The side-by-side package was introduced with the first Setup that
    // keeps Discord's own shortcuts and protocol registration intact.
-   if !release["assets"].as_array().is_some_and(|items| items.iter().any(|a|
-      a["name"] == "HaloCordPhoenix-Windows-x64.zip" && a["state"] == "uploaded"
-   )) {
+   if !release["assets"].as_array().is_some_and(|items| {
+      items
+         .iter()
+         .any(|a| a["name"] == "HaloCordPhoenix-Windows-x64.zip" && a["state"] == "uploaded")
+   }) {
       return Err("This build predates the Discord shortcut fix. Choose a newer release.".into());
    }
    let asset = release["assets"]
@@ -186,6 +190,10 @@ fn verified_release(release: &Value, channel: Channel) -> Result<Release, String
    Ok(Release {
       tag: tag.to_owned(),
       channel,
+      published: release["published_at"]
+         .as_str()
+         .unwrap_or_default()
+         .to_owned(),
       size,
       digest: digest.to_ascii_lowercase(),
    })
@@ -236,6 +244,115 @@ fn fetch_release_data(endpoint: &str) -> Result<Value, String> {
 
 pub fn check(channel: Channel) -> Result<Release, String> {
    find_release(channel, fetch_release_data)
+}
+
+/// Only the channel workflow stamps builds this way. A copied or private
+/// build must never turn into a different public build without asking.
+fn identity(version: &str) -> Option<(Channel, String)> {
+   let (date, suffix) = version.split_once('-')?;
+   if date.len() != 15
+      || !date.bytes().enumerate().all(|(i, b)| {
+         if matches!(i, 4 | 7 | 10) {
+            b == b'.'
+         } else {
+            b.is_ascii_digit()
+         }
+      })
+   {
+      return None;
+   }
+   let (sha, channel) = match suffix.split_once('-') {
+      None => (suffix, Channel::Stable),
+      Some((sha, marker)) => {
+         let (kind, run) = marker.split_once('.')?;
+         run.parse::<u64>().ok()?;
+         (sha, match kind {
+            "dev" => Channel::Developer,
+            "pre" => Channel::Nightly,
+            _ => return None,
+         })
+      },
+   };
+   if sha.len() != 12 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+      return None;
+   }
+   Some((channel, format!("{}{sha}", channel.prefix())))
+}
+
+fn newer(installed: &Release, candidate: &Release) -> bool {
+   // GitHub emits UTC RFC3339 timestamps with second precision. Commit times
+   // are not reliable release order when a build is promoted or backported.
+   let valid = |s: &str| {
+      s.len() == 20
+         && s.bytes().enumerate().all(|(i, b)| {
+            match i {
+               4 | 7 => b == b'-',
+               10 => b == b'T',
+               13 | 16 => b == b':',
+               19 => b == b'Z',
+               _ => b.is_ascii_digit(),
+            }
+         })
+   };
+   installed.channel == candidate.channel
+      && installed.tag != candidate.tag
+      && valid(&installed.published)
+      && valid(&candidate.published)
+      && installed.published < candidate.published
+}
+
+pub fn available(version: &str) -> Result<Option<Release>, String> {
+   let Some((channel, tag)) = identity(version) else {
+      return Ok(None);
+   };
+   let candidate = check(channel)?;
+   if candidate.tag == tag {
+      return Ok(None);
+   }
+   let installed = find_tag(&tag, fetch_release_data)?;
+   Ok((newer(&installed, &candidate) && installed.current()).then_some(candidate))
+}
+
+/// The installed copy of Setup does both checks. No path or download URL
+/// comes from the renderer. Re-fetch before installing, including after a
+/// long-lived banner, and require the exact asset the user was offered.
+pub fn desktop(args: &[String]) -> Result<String, String> {
+   let version = actions::version();
+   if !matches!(args.len(), 1 | 3)
+      || args[0] != version
+      || actions::installed().as_deref() != Some(version)
+      || !env::current_exe()
+         .is_ok_and(|me| crate::files::same_file(&me, &actions::folder().join(SETUP)))
+   {
+      return Err("Setup and the running client differ.".into());
+   }
+   let Some(release) = available(version)? else {
+      return if args.len() == 1 {
+         Ok("current".into())
+      } else {
+         Err("Offer expired.".into())
+      };
+   };
+   if args.len() == 1 {
+      return Ok(format!(
+         "{} {} {}",
+         release.channel.name(),
+         release.tag,
+         release.digest
+      ));
+   }
+   if args[1] != release.tag || args[2] != release.digest {
+      return Err("Offer changed.".into());
+   }
+   release.install_checked(Some(version))?;
+   if !actions::installed()
+      .as_deref()
+      .and_then(identity)
+      .is_some_and(|(channel, tag)| channel == release.channel && tag == release.tag)
+   {
+      return Err("Could not confirm the installed build.".into());
+   }
+   Ok("installed".into())
 }
 
 fn find_tag(
@@ -313,6 +430,10 @@ impl Release {
          && fs::read(actions::folder().join(SETUP)).is_ok_and(|bytes| self.matches(&bytes))
    }
    pub fn install(&self) -> Result<String, String> {
+      self.install_checked(None)
+   }
+
+   pub fn install_checked(&self, expected: Option<&str>) -> Result<String, String> {
       let bytes = get(
          &format!(
             "https://github.com/{REPO}/releases/download/{}/{SETUP}",
@@ -335,7 +456,11 @@ impl Release {
          f.write_all(&bytes)
             .map_err(|_| "Could not save the installer.")?;
          drop(f);
-         let status = Command::new(&exe)
+         let mut command = Command::new(&exe);
+         if let Some(build) = expected {
+            command.env("HALOCORD_UPDATE_FROM", build);
+         }
+         let status = command
             .args(["--install", "--quiet"])
             .current_dir(&dir)
             .creation_flags(CREATE_NO_WINDOW)
@@ -371,6 +496,48 @@ mod tests {
    use serde_json::json;
 
    use super::*;
+   #[test]
+   fn automatic_offers_never_switch_channels_or_move_backwards() {
+      for (marker, channel, prefix) in [
+         ("", Channel::Stable, "halocord"),
+         ("-pre.4", Channel::Nightly, "nightly"),
+         ("-dev.5", Channel::Developer, "developer"),
+      ] {
+         assert_eq!(
+            identity(&format!("2026.12.20.1701-012345abcdef{marker}")),
+            Some((channel, format!("{prefix}-012345abcdef")))
+         );
+      }
+      for v in [
+         "",
+         "v0.1",
+         "2026.12.20.1701-012345abcdef-beta",
+         "2026.12.20.1701-012345abcdef-pre.x",
+      ] {
+         assert!(identity(v).is_none());
+      }
+      let first = verified_release(
+         &release("nightly-aaaa", true, "2026-12-19T12:00:00Z"),
+         Channel::Nightly,
+      )
+      .unwrap();
+      let second = verified_release(
+         &release("nightly-bbbb", true, "2026-12-20T12:00:00Z"),
+         Channel::Nightly,
+      )
+      .unwrap();
+      assert!(newer(&first, &second));
+      assert!(!newer(&second, &first));
+      assert!(!newer(&first, &first));
+      assert!(!newer(&first, &Release {
+         channel: Channel::Stable,
+         ..second.clone()
+      }));
+      assert!(!newer(&first, &Release {
+         published: "yesterday".into(),
+         ..second
+      }));
+   }
    fn release(tag: &str, prerelease: bool, date: &str) -> Value {
       json!({"tag_name":tag,"draft":false,"prerelease":prerelease,"published_at":date,
       "assets":[{"name":SETUP,"state":"uploaded","size":4,"digest":format!("sha256:{:x}",Sha256::digest(b"test"))},
@@ -378,9 +545,9 @@ mod tests {
    }
    #[test]
    fn old_shortcut_installers_are_not_downgrade_targets() {
-      let mut r = release("halocord-old",false,"2026");
+      let mut r = release("halocord-old", false, "2026");
       r["assets"].as_array_mut().unwrap().pop();
-      assert!(select(&r,Channel::Stable).is_err());
+      assert!(select(&r, Channel::Stable).is_err());
    }
    #[test]
    fn developer_releases_cannot_hide_nightly() {
