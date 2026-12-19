@@ -43,4 +43,4 @@ jobs:
           name: setup
           path: target/release/HaloCordPhoenix-Setup.exe
           if-no-files-found: error
-      - run: cargo test --locked --release -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop
+      - run: cargo test --locked --release -p phoenix-themes -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop

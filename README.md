@@ -9,6 +9,8 @@
 
 HaloCord's plugins and look for Discord Phoenix, as an app you install.
 
+**Themes** includes 56 palettes, from HaloCord Original and MochaCord Original to 12 Catppuccin options. Switch them in Settings → Themes. Your selected theme and existing files stay in place. [Create or submit a theme](https://github.com/DavidHiFi/HaloCordPhoenix/tree/community-themes)
+
 [Releases](https://github.com/DavidHiFi/HaloCordPhoenix/releases) · [Plugins](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix) · [Plugin API](crates/runtime/phoenix.d.ts) · [Community](https://discord.gg/cfwuEE33aJ) · [License](LICENSE)
 
 </div>
