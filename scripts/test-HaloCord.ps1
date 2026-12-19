@@ -79,6 +79,18 @@ try{
     foreach ($name in $stable,$nightly,$dev) { $fixtures[$name]=New-Fixture $name }
     $builds=Join-Path $testRoot 'HaloCordBuilds'
     $empty=(& $tool doctor) -join ' '
+    $page = Join-Path $testRoot 'Client health.html'
+    $sample = & $tool health -Report $page
+    $body = Get-Content -LiteralPath $page -Raw
+    if ($sample.Window -ne 'Closed' -or $sample.CPU -ne 'Unavailable' -or
+        $body -notmatch 'No separate Phoenix' -or $body.Contains($testRoot) -or $body -match '<script|https?://') {
+        throw 'The offline health report misread a clean install or exposed private information'
+    }
+    foreach ($path in $page,"$page.txt") {
+        $rejected = $false
+        try { $null = & $tool health -Report $path } catch { $rejected = $true }
+        if (!$rejected) { throw 'Health report accepted an existing file or the wrong file type' }
+    }
     if ($empty -notmatch 'No separate Phoenix' -or $empty -notmatch 'No portable' -or (Test-Path $builds)) {
         throw 'The read-only report changed or misread a fresh profile'
     }

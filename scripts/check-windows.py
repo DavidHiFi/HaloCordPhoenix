@@ -25,6 +25,9 @@ def package(full, channel):
 
 def prepare(pins, new, size):
     old = pins["distros"][KEY]
+    desktop = pins["desktop"]
+    if desktop.get("windows") != old["version"]:
+        raise ValueError("Setup and the legacy Windows version disagree in the source manifest")
     if not 0 < size <= LIMIT:
         raise ValueError("Unreasonable Discord package size")
     new = {**new, "size": size}
@@ -35,6 +38,9 @@ def prepare(pins, new, size):
         return False
     if tuple(map(int, new["version"].split("."))) < tuple(map(int, old["version"].split("."))):
         raise ValueError("The latest package would be a downgrade")
+    # Only for this disposable x64 run. Other architectures keep their own
+    # package records and must pass separately before any release.
+    desktop["windows"] = new["version"]
     pins["distros"][KEY] = {**new, "previous": previous}
     return True
 

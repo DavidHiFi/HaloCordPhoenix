@@ -1,5 +1,7 @@
 # Contributing
 
+For a Windows support report, run `.\scripts\HaloCord.ps1 health`. Add `-Report .\health.html` to save a snapshot to a new file. A responsive window doesn't prove that the user can sign in or join a call. Test the [portable commands](scripts/test-HaloCord.ps1) in Windows PowerShell 5.1 and PowerShell 7. See the [plugin example](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/tree/main/docs/voice-lab) for offline UI testing.
+
 Read [AGENTS.md](AGENTS.md) before changing code. It maps the crates, the build and debug loops, and the signing, privacy and style rules. For bug reports and questions, see [Help and contributing](README.md#help-and-contributing) in the README.
 
 ## Where changes land
