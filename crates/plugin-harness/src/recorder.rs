@@ -850,7 +850,7 @@ impl Platform for Recorder {
       Ok(Vec::new())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, _plugin: &str, id: u64, look: &Look) -> Result<(), LookError> {
       if !self.asked("set_look", format!("set_look {id:?} {look:?}")) {
          return Err(LookError::NotOnThisPlatform);
       }

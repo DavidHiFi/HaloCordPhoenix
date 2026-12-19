@@ -1348,7 +1348,7 @@ pub trait Platform: Sync {
    }
 
    /// Shows `look` until [`Self::drop_look`] with the same `id`, or a newer look of its kind.
-   fn set_look(&self, _id: u64, _look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, _plugin: &str, _id: u64, _look: &Look) -> Result<(), LookError> {
       Err(LookError::NotOnThisPlatform)
    }
 

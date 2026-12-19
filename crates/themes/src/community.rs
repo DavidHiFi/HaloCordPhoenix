@@ -9,6 +9,13 @@ use std::{
 const PACK: &[(&str, &str)] = include!("../community/index.rs");
 const RECEIPT: &str = ".halocord-community-1";
 
+/// The legacy Mocha plugin sets inline colours every time it loads.
+/// Let it own the original Mocha profile, but never cover a selected preset.
+#[must_use]
+pub fn keep_selection(plugin: &str, active: Option<&str>) -> bool {
+   plugin == "hc-mocha-look" && active.is_some_and(|name| PACK.iter().any(|(file, _)| *file == name))
+}
+
 /// Only seed once. Deleting a theme in Settings must survive the next launch.
 /// Temporary files are linked into place so a simultaneous import always wins.
 pub fn install(dir: &Path) -> io::Result<()> {
@@ -58,6 +65,10 @@ mod tests {
       fs::write(&custom, "my custom theme").unwrap();
       install(&dir).unwrap();
       assert_eq!(PACK.len(), 56);
+      assert!(keep_selection("hc-mocha-look", Some(PACK[0].0)));
+      assert!(!keep_selection("hc-mocha-look", Some("MochaCord.theme.css")));
+      assert!(!keep_selection("hc-mocha-look", None));
+      assert!(!keep_selection("custom", Some(PACK[0].0)));
       assert_eq!(list_themes(&dir).len(), PACK.len());
       for &(file, css) in PACK {
          let parsed = import::prepare(file, css.as_bytes()).unwrap();

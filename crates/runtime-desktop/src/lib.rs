@@ -1469,11 +1469,15 @@ impl Platform for Desktop {
          .collect())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, plugin: &str, id: u64, look: &Look) -> Result<(), LookError> {
       let owner = looks::Owner::Wasm(id);
       match look {
          Look::ThemeFile(file) => looks::apply_file(owner, file).map_err(LookError::Failed),
          Look::ThemeCss(css) => {
+            // Retain the user's explicit selection across plugin startup.
+            if phoenix_themes::community::keep_selection(plugin, looks::active_file().as_deref()) {
+               return Ok(());
+            }
             if !gpui_theme::is_supported() {
                return Err(LookError::NotOnThisPlatform);
             }
