@@ -1,48 +1,61 @@
-# HaloCord Phoenix
+# HaloCord
 
-HaloCord's plugins and look for Discord Phoenix, as an app you install.
+Add plugins, themes and voice controls to Discord Phoenix on Windows 10 or 11 (64-bit).
 
-[Releases](https://github.com/DavidHiFi/HaloCordPhoenix/releases) · [Plugins](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix) · [Plugin API](crates/runtime/phoenix.d.ts) · [Community](https://discord.gg/PETWgTfS9x) · [License](LICENSE)
-
-
-
-HaloCord Phoenix is a client modification for Discord Phoenix, Discord's native Rust client. It loads plugins, quality-of-life changes, custom UI and themes into Phoenix, managed from HaloCord Settings inside the client. Underneath is a sandboxed TypeScript runtime with its own typed plugin API.
-
-HaloCord Phoenix is built on [Sunbird](https://github.com/sunbird-tools/sunbird) by the Sunbird contributors, under the same [EUPL-1.2](LICENSE) licence. It is its own project rather than a GitHub fork: the HaloCord team maintains it, merges what it needs from Sunbird by hand, and ships its own Windows installer. Credit for the runtime, the hooks and most of what is described below belongs to Sunbird.
-
-On desktop the mod never patches Discord's files, so a Discord update does not undo it. Phoenix is still an unreleased alpha, so alpha bugs and missing Phoenix features are not HaloCord Phoenix bugs, and they are not worth reporting to Discord.
-
-The Windows installer is built from [the release branch](https://github.com/DavidHiFi/HaloCordPhoenix/tree/live/all). The default branch retains the underlying cross-platform source.
+[Plugin catalogue](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix) · [Get help](https://github.com/DavidHiFi/HaloCordPhoenix/issues) · [Discord](https://discord.gg/PETWgTfS9x) · [Licence](LICENSE)
 
 ## Install
 
-HaloCord Phoenix is installed on Windows 10 or newer (x86-64).
+**Please wait before installing.** People have reported that Discord closes or fails to start with older releases. The replacement below is being tested. We haven’t marked it Stable.
 
-1. Install the official Discord Phoenix first. HaloCord Phoenix is a patcher, not a separate client: it adds HaloCord's plugins and look on top of the Phoenix you already have, and never replaces Discord's own files.
-2. Download `HaloCordPhoenix-Setup.exe` from the [latest Stable release](https://github.com/DavidHiFi/HaloCordPhoenix/releases/latest/download/HaloCordPhoenix-Setup.exe) and run it. It needs no admin rights.
-3. Pick **Install**. Setup puts the launcher (`HaloCordPhoenix.exe`) and the loader (`phoenix.dll`) in `%LOCALAPPDATA%\HaloCordPhoenix`, adds **HaloCord Phoenix** and **HaloCord Phoenix (access gate only)** to the Start menu and the desktop, and adds HaloCord Phoenix to **Settings → Apps → Installed apps**.
+**Already affected?** Quit HaloCord and open regular Discord from its original shortcut. If that shortcut also opens HaloCord, run the official [Discord installer](https://discord.com/download) to restore regular Discord. Keep your profile folders. When reporting a failed install, include the Windows version, the Setup version and the error text. Remove names, paths and account details from logs before sharing them.
 
-Open Discord through the **HaloCord Phoenix** shortcut. The access gate only shortcut starts Phoenix without plugins, for when a new Discord build gets ahead of the mod.
+### How the new Setup works
 
-### Check for updates or switch builds
+1. Run `HaloCordPhoenix-Setup.exe` and choose **Install**. No separate mod or administrator account is needed.
+2. Setup checks for a supported Phoenix build. If it’s missing, Setup downloads about 230 MB directly from Discord, verifies the download and puts Phoenix in its own folder. An incompatible installation stays in place.
+3. Open **HaloCord** from Start. Use the original Discord shortcut for regular Discord. Discord decides which accounts can use Phoenix. Installing the app does not grant access.
 
-Open **HaloCord Phoenix Updates** from Start, or run Setup and choose **Check updates**. Older installations need the latest [Stable installer](https://github.com/DavidHiFi/HaloCordPhoenix/releases/latest/download/HaloCordPhoenix-Setup.exe) once to add this shortcut.
+Open Setup again for **Repair** or **Uninstall**. Repair installs the version inside that copy of Setup, so check its version first. Uninstall removes HaloCord’s app files and shortcuts. It keeps Discord, your login, settings and personal plugins. To reinstall, run Setup again.
 
-- **Stable** is the recommended build for everyday use.
-- **Nightly** includes recent changes and may have bugs. New builds appear when the Windows source changes and passes the release checks.
-- **Developer** is for testing a specific reviewed build. It appears in three-channel versions of Setup and may be unavailable between tests.
+Open **HaloCord Updates** from Start to change builds. **Stable** is the tested release. **Nightly** is for trying recent changes. **Developer** is for testing a specific revision. Older installers that could change Discord shortcuts are excluded. If a channel has no compatible release yet, stay on your current build.
 
-Choose a channel to see its current release. Choose **Install build** to change versions. Setup checks the download against GitHub’s SHA-256 and keeps your login, plugins and settings. Restart Discord to use the new build. To roll back from Nightly or Developer, choose Stable even if it is older. Checks run when you ask. You can cancel before installing.
+### Use the command line
 
-[Release history](https://github.com/DavidHiFi/HaloCordPhoenix/releases) · [Plugin catalogue](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix#install) · [Plugin changelog](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/blob/main/CHANGELOG.md) · [HaloCord Discord](https://discord.gg/PETWgTfS9x)
+In PowerShell, run these from the folder containing Setup. Piping to `Out-Host` waits for the windowless EXE. Exit codes are 0 for success, 1 for a failed operation and 2 for invalid arguments.
 
-Stable releases go to **#announcements**. Nightly builds and plugin updates go to **#changelog**.
+```powershell
+& .\HaloCordPhoenix-Setup.exe --list | Out-Host
+& .\HaloCordPhoenix-Setup.exe --check nightly | Out-Host
+& .\HaloCordPhoenix-Setup.exe --install stable | Out-Host
+```
 
-To remove it, use **Settings → Apps → Installed apps → HaloCord Phoenix → Uninstall**, or run `HaloCordPhoenix-Setup.exe --uninstall`. That removes the shortcuts, the startup entry, the `discord://` link and `%LOCALAPPDATA%\HaloCordPhoenix`. Discord Phoenix, your login, and your plugins and their settings stay where they are.
+Use a tag from the list in place of `stable` for a specific build. Use `--install --quiet` for the bundled version, `--repair` to repair it, or `--remove` to uninstall. For failures, check `%TEMP%\HaloCordPhoenix-Setup.log` locally.
 
-## Release maintenance
+### Keep versions side by side without Setup
 
-The [Windows workflow](https://github.com/DavidHiFi/HaloCordPhoenix/actions/workflows/windows-channels.yml) checks for changed client code daily. Nightly builds are prereleases. Maintainers select Stable in the manual workflow after testing. Both channels build Setup and the loader from the same commit, run Windows tests and verify the public download. A documentation edit alone does not publish a build.
+Already have a supported Discord Phoenix installation? Download [HaloCord.ps1](scripts/HaloCord.ps1) and run it from PowerShell. This option requires a release with a Windows ZIP. The script checks the download size and SHA-256 against GitHub before selecting a build. It stores each version in `%LOCALAPPDATA%\HaloCordBuilds` without adding shortcuts.
+
+```powershell
+.\HaloCord.ps1 list
+.\HaloCord.ps1 install nightly
+.\HaloCord.ps1 status
+.\HaloCord.ps1 run
+```
+
+Quit the client before switching. Use `.\HaloCord.ps1 use TAG` to select an installed version offline or `.\HaloCord.ps1 remove TAG` to remove it. Replace `TAG` with the full tag from `status`. Builds share the active Discord profile.
+
+### Add your own plugin
+
+Open **User Settings → HaloCord Settings → Plugins → Open user plugins folder**. Copy a compiled HaloCord WebAssembly component into the folder. Restart Discord, review permissions, then switch on the plugin. Remove its file and restart to take it out.
+
+- Use `name.wasm`, `name\index.wasm` or `name\name.wasm`. Give each plugin a unique name.
+- New local plugins start disabled. A local file cannot replace a managed plugin of the same name.
+- Source folders from TestCord need porting. Start with [Local Toast](https://github.com/DavidHiFi/HaloCordPhoenix/tree/085ecfa5e7c5045fb96cee7544797fb39614ebd7/examples/userplugins) for a working example.
+
+
+
+HaloCord builds on [Sunbird](https://github.com/sunbird-tools/sunbird) under the [EUPL-1.2 licence](LICENSE). Discord may restrict accounts that use modified clients.
 
 ## Plugins
 
@@ -63,7 +76,7 @@ For stereo controls, open the cogwheel on **Stereo Loader**. For help with a des
 - [Cross-platform implementation notes and bundled plugins](docs/platform-reference.md)
 - [Contributing](CONTRIBUTING.md) · [Windows issues](https://github.com/DavidHiFi/HaloCordPhoenix/issues)
 
-Discord may restrict accounts that use modified clients. HaloCord is independent of Discord.
+HaloCord is independent of Discord.
 
 ## Contributors
 
