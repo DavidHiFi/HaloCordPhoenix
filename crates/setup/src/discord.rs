@@ -10,17 +10,23 @@ use std::{
    process::Command,
 };
 
+fn official_package(version: &str, url: &str) -> bool {
+   let mut parts = version.split('.');
+   (0..3).all(|_| parts.next().is_some_and(|p| {
+      !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok()
+   })) && parts.next().is_none() && ["stable", "development"].iter().any(|channel| {
+      url == format!(
+         "https://{channel}.dl2.discordapp.net/distro/phoenix/{channel}/win/x64/{version}/full.distro"
+      )
+   })
+}
+
 fn pin() -> Result<serde_json::Value, String> {
    let manifest: serde_json::Value =
       serde_json::from_str(include_str!("../../../web/discord.json")).map_err(|e| e.to_string())?;
    let p = &manifest["distros"]["windows-x86_64"];
    let v = p["version"].as_str().unwrap_or_default();
-   if v.is_empty()
-      || !v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-      || p["url"]
-         != format!(
-            "https://development.dl2.discordapp.net/distro/phoenix/development/win/x64/{v}/full.distro"
-         )
+   if !official_package(v, p["url"].as_str().unwrap_or_default())
       || p["sha256"]
          .as_str()
          .is_none_or(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -167,6 +173,23 @@ pub fn ensure(local: &Path, launcher: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
    use super::*;
+   #[test]
+   fn allow_only_matching_windows_downloads() {
+      let stable = "https://stable.dl2.discordapp.net/distro/phoenix/stable/win/x64/2.0.101989/full.distro";
+      assert!(official_package("2.0.101989", stable));
+      assert!(official_package("2.0.101989", &stable.replace("stable", "development")));
+      for bad in [
+         stable.replacen("stable", "development", 1),
+         stable.replace("x64", "arm64"),
+         stable.replace("https:", "http:"),
+         stable.replace(".net/", ".net.example/"),
+         stable.replace("2.0.101989", "2.0.101990"),
+      ] {
+         assert!(!official_package("2.0.101989", &bad));
+      }
+      assert!(!official_package("..", &stable.replace("2.0.101989", "..")));
+   }
+
    #[test]
    fn only_exact_downloads_pass() {
       pin().unwrap();

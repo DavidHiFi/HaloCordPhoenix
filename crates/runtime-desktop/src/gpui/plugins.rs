@@ -45,7 +45,7 @@ const FILTERS: [PluginFilter; 3] = [
 ];
 
 const KNOWN_SOURCES: [&str; 6] =
-   ["HaloCord", "HaloCord Phoenix", "TestCord", "Equicord", "Vencord", "Sunbird"];
+   ["HaloCord", "HaloCord", "TestCord", "Equicord", "Vencord", "Sunbird"];
 
 /// The filters, the install buttons and the bulk controls, then the plugin
 /// grid.
@@ -233,7 +233,7 @@ fn user_plugins_card(b: &Builder) -> RawDiv {
       b.card(8.0, 12.0, 10.0, 0.22),
       b.text_block(
          "User plugins",
-         "Copy compiled HaloCord Phoenix .wasm plugins into this profile's folder. Restart \
+         "Copy compiled HaloCord .wasm plugins into this profile's folder. Restart \
           Discord, then turn them on in Plugins. To update or remove one, replace or delete its \
           file and restart again.",
       ),

@@ -50,6 +50,7 @@ use phoenix_sigs::{
 mod catalog;
 mod chrome;
 mod general;
+mod status;
 pub mod hosted;
 mod markup;
 mod page;
@@ -481,7 +482,7 @@ impl Tab {
 
    pub(crate) const fn title(self) -> &'static str {
       match self {
-         Self::General => "HaloCord Phoenix",
+         Self::General => "HaloCord",
          Self::Plugins => "Plugins",
          Self::Themes => "Themes",
          Self::Catalog => "Plugin Catalog",
@@ -519,7 +520,9 @@ pub fn selected_tab() -> Tab {
 }
 
 pub fn select_tab(tab: Tab) {
-   UI_STATE.lock().unwrap_or_else(PoisonError::into_inner).tab = tab;
+   let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   ui.health = None;
+   ui.tab = tab;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -545,6 +548,7 @@ const PLUGINS_PAGE: usize = 40;
 
 #[derive(Clone)]
 struct UiState {
+   health:              Option<std::sync::Arc<status::Snapshot>>,
    tab:                 Tab,
    filter:              PluginFilter,
    open_menu:           OpenMenu,
@@ -573,6 +577,7 @@ impl Default for UiState {
    fn default() -> Self {
       Self {
          tab:                 Tab::General,
+         health:              None,
          filter:              PluginFilter::All,
          open_menu:           OpenMenu::None,
          source_filter:       None,
@@ -609,6 +614,7 @@ pub fn open_sunbird_settings(plugin: Option<&str>) {
 
 #[derive(Clone)]
 enum Action {
+   Health,
    SetTab(Tab),
    SetFilter(PluginFilter),
    ToggleFilterMenu,
@@ -825,6 +831,13 @@ unsafe extern "C" fn button_callback(
 fn run(action: Action, window: *mut c_void, app: *mut c_void) {
    let _ = std::panic::catch_unwind(move || {
       match action {
+         Action::Health => {
+            let snapshot = std::sync::Arc::new(status::Snapshot::capture());
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.tab = Tab::General;
+            ui.open_menu = OpenMenu::None;
+            ui.health = Some(snapshot);
+         },
          Action::SetTab(tab) => {
             select_tab(tab);
          },
@@ -2475,7 +2488,7 @@ pub fn locate_select(ix: &crate::located::LazyIndex<'_>) {
    let found = match located {
       Ok(found) => found,
       Err(err) => {
-         log::warn!("desktop gpui: {err}, selects stay HaloCord Phoenix's");
+         log::warn!("desktop gpui: {err}, selects stay HaloCord's");
          return;
       },
    };
@@ -3297,7 +3310,7 @@ fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
 }
 
 /// Where `plugin` was ported from, from its catalog meta when it has one.
-/// A bundled plugin comes from HaloCord Phoenix itself, and every `hc-` plugin
+/// A bundled plugin comes from HaloCord itself, and every `hc-` plugin
 /// arrived through the `HaloCord` catalog.
 fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
    plugin
@@ -3306,9 +3319,7 @@ fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
       .as_deref()
       .filter(|source| !source.trim().is_empty())
       .or_else(|| {
-         if !plugin.installed {
-            Some("HaloCord Phoenix")
-         } else if plugin.name.starts_with("hc-") {
+         if !plugin.installed || plugin.name.starts_with("hc-") {
             Some("HaloCord")
          } else {
             None
@@ -3488,6 +3499,6 @@ mod tests {
       assert_eq!(developer_of(&plugin), Some("zt"));
       plugin.installed = false;
       plugin.header.source = None;
-      assert_eq!(source_of(&plugin), Some("HaloCord Phoenix"));
+      assert_eq!(source_of(&plugin), Some("HaloCord"));
    }
 }
