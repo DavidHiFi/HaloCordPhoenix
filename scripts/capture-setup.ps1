@@ -20,16 +20,25 @@ foreach ($screen in 'first','channels') {
     if ($screen -eq 'channels') { $params.ArgumentList='--check-updates' }
     $app=Start-Process @params
     try {
-        while (!$app.MainWindowHandle -and !$app.HasExited -and $timer.ElapsedMilliseconds -lt 12000) {
+        $rect=New-Object SetupWindow+Rect
+        $window=[IntPtr]::Zero
+        while (!$app.HasExited -and $timer.ElapsedMilliseconds -lt 12000) {
             Start-Sleep -Milliseconds 50
             $app.Refresh()
+            $candidate=$app.MainWindowHandle
+            if (!$candidate -or !$app.Responding -or
+                ![SetupWindow]::GetWindowRect($candidate,[ref]$rect) -or
+                ($rect.Right-$rect.Left) -lt 500 -or ($rect.Bottom-$rect.Top) -lt 320) { continue }
+            $elapsed=$timer.ElapsedMilliseconds
+            Start-Sleep -Milliseconds 500
+            $app.Refresh()
+            if ($app.MainWindowHandle -eq $candidate -and [SetupWindow]::GetWindowRect($candidate,[ref]$rect)) {
+                $window=$candidate
+                break
+            }
         }
-        $window=$app.MainWindowHandle
-        if (!$window -or !$app.Responding) { throw "Missing $screen window" }
-        "$screen window after $($timer.ElapsedMilliseconds) ms, working set $($app.WorkingSet64) bytes"
-        Start-Sleep -Milliseconds 500
-        $rect=New-Object SetupWindow+Rect
-        if (![SetupWindow]::GetWindowRect($window,[ref]$rect)) { throw 'Missing window bounds' }
+        if (!$window) { throw "Missing $screen window (exited=$($app.HasExited))" }
+        "$screen window after $elapsed ms, working set $($app.WorkingSet64) bytes"
         $bmp=[Drawing.Bitmap]::new(($rect.Right-$rect.Left),($rect.Bottom-$rect.Top))
         try {
             $g=[Drawing.Graphics]::FromImage($bmp)
