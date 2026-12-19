@@ -468,8 +468,8 @@ fn words(state: &State) -> (String, String) {
          (
             "Install HaloCord".into(),
             "Installs HaloCord for your Windows account. No admin rights needed.\n\n\
-             If needed, Setup downloads the official Discord app (about 230 MB) into a separate folder. \
-             Your regular Discord stays in place. Discord handles access."
+             Setup downloads Discord Phoenix (about 230 MB) if needed. Regular Discord stays separate. \
+             Discord decides which accounts have Phoenix access."
                .into(),
          )
       },
@@ -482,8 +482,7 @@ fn words(state: &State) -> (String, String) {
                state
                   .installed
                   .as_deref()
-                  .filter(|v| !v.is_empty())
-                  .unwrap_or("unknown version"),
+                  .map_or_else(|| "No installation found".to_owned(), updates::describe),
             ),
          )
       },
@@ -499,7 +498,7 @@ fn words(state: &State) -> (String, String) {
             "Choose an update channel".into(),
             format!(
                "Installed: {}\n\n\
-                Stable — recommended for daily use\n\
+                Stable — published releases\n\
                 Nightly — includes recent changes\n\
                 Developer — early testing builds may be unstable",
                state.installed.as_deref().map_or_else(|| "None".to_owned(), updates::describe)
@@ -532,7 +531,7 @@ fn words(state: &State) -> (String, String) {
       Screen::Busy(Task::Install) => {
          (
             "Installing".into(),
-            "Setting up HaloCord. If needed, Setup is downloading the official Discord app (about 230 MB)."
+            "Setting up HaloCord. If needed, Setup downloads Discord Phoenix (about 230 MB)."
                .into(),
          )
       },
@@ -1012,7 +1011,7 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
                      state.message = format!(
                         "Installed: {}\n{}: {}\n\nThis replaces the installed build, even when \
                          it is newer. Your plugins and settings stay in place. Restart Discord after installing.",
-                        state.installed.as_deref().unwrap_or("None"),
+                        state.installed.as_deref().map_or_else(|| "None".to_owned(), updates::describe),
                         r.channel.name(),
                         r.tag
                      );

@@ -28,12 +28,8 @@ pub fn describe(version: &str) -> String {
    if version.is_empty() || version == "2026.12.14.1351-3317fb429-pre.1797256318" {
       return "Earlier build".into();
    }
-   let channel = if version.contains("-dev.") {
-      Channel::Developer
-   } else if version.contains("-pre.") {
-      Channel::Nightly
-   } else {
-      Channel::Stable
+   let Some((channel, _)) = identity(version) else {
+      return "Version unavailable".into();
    };
    format!("{}   {version}", channel.name())
 }
@@ -252,7 +248,10 @@ fn identity(version: &str) -> Option<(Channel, String)> {
       None => (suffix, Channel::Stable),
       Some((sha, marker)) => {
          let (kind, run) = marker.split_once('.')?;
-         run.parse::<u64>().ok()?;
+           if run.len() > 20 || !run.bytes().all(|b| b.is_ascii_digit()) {
+              return None;
+           }
+           run.parse::<u64>().ok()?;
          (sha, match kind {
             "dev" => Channel::Developer,
             "pre" => Channel::Nightly,
@@ -791,14 +790,14 @@ mod tests {
    #[test]
    fn installed_version_identifies_its_channel() {
       for (version, expected) in [
-         ("2026.12.20.1200-abc", "Stable   2026.12.20.1200-abc"),
+         ("2026.12.20.1200-abcdef123456", "Stable   2026.12.20.1200-abcdef123456"),
          (
-            "2026.12.20.1200-abc-pre.42",
-            "Nightly   2026.12.20.1200-abc-pre.42",
+            "2026.12.20.1200-abcdef123456-pre.42",
+            "Nightly   2026.12.20.1200-abcdef123456-pre.42",
          ),
          (
-            "2026.12.20.1200-abc-dev.42",
-            "Developer   2026.12.20.1200-abc-dev.42",
+            "2026.12.20.1200-abcdef123456-dev.42",
+            "Developer   2026.12.20.1200-abcdef123456-dev.42",
          ),
          ("2026.12.14.1351-3317fb429-pre.1797256318", "Earlier build"),
          ("", "Earlier build"),
@@ -806,6 +805,19 @@ mod tests {
          assert_eq!(describe(version), expected);
       }
    }
+   #[test]
+   fn malformed_metadata_is_never_labelled_stable_or_displayed() {
+      for version in [
+         "2026.12.20.1200-abc",
+         "2026.12.20.1200-abcdef123456-dev.+3",
+         "2026.12.20.1200-abcdef123456-pre.00000000000000000000001",
+         "2026.12.20.1200-abcdef123456\nprivate text",
+         "broken",
+      ] {
+         assert_eq!(describe(version), "Version unavailable");
+      }
+   }
+
    #[test]
    #[ignore = "uses the public GitHub release"]
    fn public_stable() {
