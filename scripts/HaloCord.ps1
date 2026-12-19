@@ -12,9 +12,10 @@ Keep HaloCord builds side by side without running Setup.
 [CmdletBinding()]
 param(
     [Parameter(Position=0)]
-    [ValidateSet('list','install','use','run','status','remove','doctor','help')]
+    [ValidateSet('list','install','use','run','status','remove','doctor','health','help')]
     [string]$Action = 'help',
-    [Parameter(Position=1)][string]$Build
+    [Parameter(Position=1)][string]$Build,
+    [string]$Report
 )
 $ErrorActionPreference = 'Stop'
 $repo = 'DavidHiFi/HaloCordPhoenix'
@@ -202,14 +203,102 @@ function Get-InstallationReport {
     } catch { 'Portable selection is incomplete. Select a different build with use TAG.' }
 }
 
-if ($Action -ne 'doctor') { Assert-LocalPath $root }
+function Get-HealthReport {
+    # Only sample the separate Phoenix install. Regular Discord may be open too.
+    $app = Join-Path $env:LOCALAPPDATA 'DiscordPhoenix\app'
+    $targets = @(Get-Process -Name Discord,DiscordDevelopment,DiscordPTB,DiscordCanary -ErrorAction Ignore |
+        Where-Object { $_.Path -and [IO.Path]::GetDirectoryName($_.Path) -eq $app })
+    $sample = 'Closed'
+    $cpu = $ram = $uptime = 'Unavailable'
+    $version = 'Discord Phoenix'
+    if ($targets.Count) {
+        $sample = 'No visible window'
+        $visible = @($targets | Where-Object MainWindowHandle -ne 0)
+        if ($visible.Count) {
+            $sample = if ($visible | Where-Object { !$_.Responding }) { 'Check the window' } else { 'Responding' }
+        }
+        $first = $targets | Sort-Object StartTime | Select-Object -First 1
+        if ($first.FileVersion -match '^\d+(?:\.\d+){2,3}$') { $version += ' ' + $first.FileVersion }
+        $seconds = [math]::Max(0,([DateTime]::Now - $first.StartTime).TotalSeconds)
+        $uptime = '{0}h {1}m' -f [math]::Floor($seconds/3600),[math]::Floor($seconds/60%60)
+        $bytes = ($targets | Measure-Object WorkingSet64 -Sum).Sum
+        $ram = '{0:N0} MiB' -f ($bytes/1MB)
+        $prior = ($targets | Measure-Object CPU -Sum).Sum
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Start-Sleep -Milliseconds 1000
+        foreach ($proc in $targets) { $proc.Refresh() }
+        if (!($targets | Where-Object HasExited)) {
+            $used = ($targets | Measure-Object CPU -Sum).Sum - $prior
+            $cpu = '{0:F2}%' -f [math]::Min(100.0,[math]::Max(0.0,100.0*$used/$clock.Elapsed.TotalSeconds/[Environment]::ProcessorCount))
+        } else {
+            $sample = 'Restarting or closing'
+            $ram = $uptime = 'Unavailable'
+        }
+    }
+    [PSCustomObject]@{
+        Recorded = [DateTimeOffset]::Now.ToString('yyyy-MM-dd HH:mm:ss zzz')
+        Version = $version
+        Window = $sample
+        CPU = $cpu
+        Memory = $ram
+        Uptime = $uptime
+        Installation = @(Get-InstallationReport)
+    }
+}
+
+function Write-HealthPage($Report,[string]$Destination) {
+    if ([IO.Path]::GetExtension($Destination) -ine '.html') { throw 'Choose a new .html file for the report.' }
+    $file = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
+    $metrics = foreach ($key in 'CPU','Memory','Uptime') {
+        '<div><dt>{0}</dt><dd>{1}</dd></div>' -f $key,[Net.WebUtility]::HtmlEncode($Report.$key)
+    }
+    $installation = foreach ($entry in $Report.Installation) {
+        '<li>{0}</li>' -f [Net.WebUtility]::HtmlEncode($entry)
+    }
+    $html = @"
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>HaloCord health</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111318;color:#f4f5fb;font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:clamp(18px,4vw,36px)}
+header{display:flex;align-items:center;gap:11px;font-size:19px;font-weight:650;letter-spacing:-.5px}
+header:before{content:"";width:24px;height:10px;border:4px solid #a7beff;border-radius:100%;transform:rotate(-30deg)}
+small,dt,p{font-size:14px;color:#b8becc}h1{font-size:34px;line-height:1.15;letter-spacing:-1px;margin:26px 0 4px}
+h2{font-size:19px;margin:26px 0 8px}dl{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0 0}
+dl div{flex:1 1 130px;padding:14px 16px;background:#1e222c;border-radius:12px}
+dd{font-size:21px;font-weight:650;margin:5px 0 0}ul{padding:0;list-style:none;margin:0 0 20px}
+li{border-top:1px solid #303541;padding:11px 0;overflow-wrap:anywhere}strong{color:#b2c6ff}
+</style><main><header>HaloCord</header><h1>Client health</h1>
+<strong>$([Net.WebUtility]::HtmlEncode($Report.Version))</strong> &middot; $([Net.WebUtility]::HtmlEncode($Report.Window))
+<dl>$($metrics -join '')</dl>
+<p>CPU shows a one-second sample across all cores. Memory includes shared pages and may count them twice across processes.</p>
+<h2>Installation</h2><ul>$($installation -join '')</ul>
+<small>Local snapshot &middot; $($Report.Recorded)</small>
+<p>Run the health command again for a new reading. A responding window alone cannot confirm voice or plugin behaviour.</p></main></html>
+"@
+    $stream = [IO.File]::Open($file,'CreateNew','Write','None')
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($html)
+        $stream.Write($bytes,0,$bytes.Length)
+    } finally { $stream.Dispose() }
+}
+
+if ($Report -and $Action -ne 'health') { throw 'Use -Report with health.' }
+if ($Action -notin 'doctor','health') { Assert-LocalPath $root }
 if ($Build -and $Action -notin 'install','use','remove') { throw "Unexpected build for $Action." }
 switch ($Action) {
     'help' {
-        'HaloCord.ps1 list | install [stable|nightly|developer|TAG] | use TAG | status | doctor | run | remove TAG'
+        'HaloCord.ps1 list | install [stable|nightly|developer|TAG] | use TAG | status | doctor | health [-Report FILE.html] | run | remove TAG'
         'Install checks the GitHub download and selects it. Use switches installed builds offline.'
     }
     'doctor' { Get-InstallationReport }
+    'health' {
+        $snapshot = Get-HealthReport
+        if ($Report) { Write-HealthPage $snapshot $Report }
+        $snapshot
+    }
     'list' { Get-Published '' | Select-Object Channel,Tag,Published }
     'install' {
         if (!$Build) { $Build = 'stable' }

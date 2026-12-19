@@ -24,7 +24,15 @@ class TestUpdate(unittest.TestCase):
         self.new = package(manifest(), "stable")
         self.old = dict(package(manifest(9, "development"), "development"), size=15)
         self.pins = {"distros": {key: dict(self.old, previous={}), "linux": {"keep": True}}}
+        self.pins["desktop"] = {"windows": self.old["version"], "linux": "1.2.3"}
         self.original = deepcopy(self.pins)
+
+    def test_refuse_inconsistent_source(self):
+        self.pins["desktop"]["windows"] = "2.0.8"
+        before = deepcopy(self.pins)
+        with self.assertRaises(ValueError):
+            prepare(self.pins, self.new, 16)
+        self.assertEqual(self.pins, before)
 
     def test_channel_and_address(self):
         for spoof in [manifest(channel="development"), dict(manifest(), url=manifest()["url"]+"?x"),
@@ -53,6 +61,7 @@ class TestUpdate(unittest.TestCase):
         self.assertTrue(prepare(self.pins, self.new, 16))
         self.assertEqual(self.pins["distros"][key], dict(self.new, size=16, previous=self.old))
         self.assertEqual(self.pins["distros"]["linux"], {"keep": True})
+        self.assertEqual(self.pins["desktop"], {"windows": "2.0.10", "linux": "1.2.3"})
         frozen = deepcopy(self.pins)
         self.assertFalse(prepare(self.pins, self.new, 16))
         for new, size in [(self.new, 15), (dict(self.new, sha256="b"*64), 16),

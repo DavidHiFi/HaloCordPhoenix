@@ -49,6 +49,16 @@ In PowerShell, run these from the folder containing Setup. Piping to `Out-Host` 
 
 Use a tag from the list in place of `stable` for a specific build. Use `--install --quiet` for the bundled version, `--repair` to repair it, or `--remove` to uninstall. For failures, check `%TEMP%\HaloCordPhoenix-Setup.log` locally.
 
+### Check client health
+
+Save [HaloCord.ps1](scripts/HaloCord.ps1) and run the following in PowerShell from the download folder. Open the new HTML file to see the result. It works even when Discord won't open.
+
+```powershell
+.\HaloCord.ps1 health -Report ".\HaloCord-$(Get-Date -Format yyyyMMdd-HHmmss).html"
+```
+
+The report checks the separate Phoenix folder, samples CPU use for a second and shows memory, uptime and installation problems. It stays on your computer. It excludes account information, messages and file paths. For just the numbers, use `.\HaloCord.ps1 health` without the report option.
+
 ### Keep versions side by side without Setup
 
 Already have a supported Discord Phoenix installation? Use [HaloCord.ps1](scripts/HaloCord.ps1) from PowerShell. An empty list means there’s no compatible ZIP published yet. The script checks the download size and SHA-256 against GitHub before selecting a build. It stores each version in `%LOCALAPPDATA%\HaloCordBuilds` without adding shortcuts.
