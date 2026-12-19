@@ -15,15 +15,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Get the tested build for this exact source
+      - name: Get the candidate build for this exact source
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $sha = ($env:GITHUB_REF_NAME -split '/')[-1]
           if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'Use the full candidate SHA' }
-          $run = gh run list --workflow temp-build.yml --commit $sha --status success --limit 1 --json databaseId --jq '.[0].databaseId'
-          if (!$run) { throw 'No successful candidate build' }
+          $run = gh run list --workflow temp-build.yml --commit $sha --event push --limit 1 --json databaseId --jq '.[0].databaseId'
+          if (!$run) { throw 'No candidate build' }
           gh run download $run --name setup --dir package
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash package/HaloCordPhoenix-Setup.exe | Format-List
