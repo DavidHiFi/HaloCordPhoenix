@@ -30,8 +30,9 @@ Open **HaloCord Phoenix Updates** from Start, or run Setup and choose **Check up
 
 - **Stable** is the recommended build for everyday use.
 - **Nightly** includes recent changes and may have bugs. New builds appear when the Windows source changes and passes the release checks.
+- **Developer** is for testing a specific reviewed build. It appears in three-channel versions of Setup and may be unavailable between tests.
 
-Choose either channel to see its current release. Choose **Install build** to change versions. Setup checks the download against GitHub’s SHA-256 and keeps your login, plugins and settings. Restart Discord to use the new build. To roll back from Nightly, choose Stable even if it is older. Checks run when you ask. You can cancel before installing.
+Choose a channel to see its current release. Choose **Install build** to change versions. Setup checks the download against GitHub’s SHA-256 and keeps your login, plugins and settings. Restart Discord to use the new build. To roll back from Nightly or Developer, choose Stable even if it is older. Checks run when you ask. You can cancel before installing.
 
 [Release history](https://github.com/DavidHiFi/HaloCordPhoenix/releases) · [Plugin catalogue](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix#install) · [Plugin changelog](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/blob/main/CHANGELOG.md) · [HaloCord Discord](https://discord.gg/PETWgTfS9x)
 

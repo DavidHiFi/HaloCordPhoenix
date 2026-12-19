@@ -10,11 +10,6 @@ on:
         options: [nightly, stable, developer]
         default: nightly
         required: true
-      developer_branch:
-        type: choice
-        description: Source branch (Developer only)
-        options: [live/all, swarm/halo-brand1219]
-        default: live/all
       reviewed_sha:
         type: string
         description: Full 40-character SHA of the reviewed branch tip (required for Developer)
@@ -37,7 +32,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel || 'nightly' }}
-          DEVELOPER_BRANCH: ${{ inputs.developer_branch }}
           REVIEWED_SHA: ${{ inputs.reviewed_sha }}
         run: |
           set -euo pipefail
@@ -47,10 +41,6 @@ jobs:
             stable|nightly) ;;
             developer)
               [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
-              case "$DEVELOPER_BRANCH" in
-                live/all|swarm/halo-brand1219) branch="$DEVELOPER_BRANCH" ;;
-                *) echo 'Choose an approved Developer source branch.' >&2; exit 1 ;;
-              esac
               if [[ ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
                 echo 'Enter the full 40-character SHA of the reviewed Developer commit.' >&2
                 exit 1
@@ -168,10 +158,9 @@ jobs:
             exit 0
           fi
           options=(--prerelease --latest=false)
-          switch_channels='between Stable and Nightly'
+          switch_channels='between Stable, Nightly and Developer'
           case "$CHANNEL" in
             stable) options=(--latest) ;;
-            developer) switch_channels='between Stable, Nightly and Developer' ;;
           esac
           printf 'Run %s, then restart Discord. Open HaloCord Phoenix Updates from Start to switch %s. Your settings and plugins stay in place.\n\nSHA-256  %s\n' "$asset" "$switch_channels" "$hash" > notes.md
           gh release create "$TAG" "package/$asset" --target "$SHA" --title "HaloCord Phoenix · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
