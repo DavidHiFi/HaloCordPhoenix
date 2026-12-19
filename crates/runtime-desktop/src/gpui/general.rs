@@ -175,8 +175,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "sunbird-auto-update",
-         "Auto-update HaloCord Phoenix on launch",
-         Some("Download the newest HaloCord Phoenix loader each time the launcher starts Discord."),
+         "Check for updates automatically",
+         Some("Check plugins on launch. Windows installs made with Setup also ask before updating HaloCord."),
          config.auto_update,
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),

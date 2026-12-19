@@ -743,6 +743,10 @@ unsafe fn switch_callback(
          },
          Action::SetStartupSetting(set) => {
             crate::config::update(|config| set(config, on));
+            #[cfg(windows)]
+            if !crate::config::load().auto_update {
+               crate::windows_updates::disabled();
+            }
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
@@ -890,7 +894,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
-         Action::CheckUpdates => update::check_now(),
+         Action::CheckUpdates => crate::check_updates(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
          // Restarting exits the process, so it runs off Discord's UI thread.

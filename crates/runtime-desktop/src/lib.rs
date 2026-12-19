@@ -1586,7 +1586,7 @@ impl Platform for Desktop {
          devtools_url:     Arc::new(start_shell),
          plugins_dir:      state.plugins_dir(),
          on_reload_all:    Some(Arc::new(phoenix_runtime::reload_all)),
-         on_check_updates: Some(Arc::new(phoenix_runtime::update::check_now)),
+         on_check_updates: Some(Arc::new(check_updates)),
          on_safe_restart:  Some(Arc::new(safe_mode::restart_without_plugins)),
       });
       if let Some(reason) = safe_mode::reason() {
@@ -2293,8 +2293,15 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
       .is_some_and(|installed| installed.ready_for(update))
 }
 
+fn check_updates() {
+   #[cfg(windows)]
+   windows_updates::manual();
+   phoenix_runtime::update::check_now();
+}
+
 fn restart_after_update() {
    let Some(slot) = phoenix_runtime::update::begin("Restarting HaloCord Phoenix...") else {
+      phoenix_ui_desktop::toast("Another update is running. Check for updates again when it finishes.");
       return;
    };
    std::thread::spawn(move || {

@@ -344,7 +344,7 @@ pub fn desktop(args: &[String]) -> Result<String, String> {
    if args[1] != release.tag || args[2] != release.digest {
       return Err("Offer changed.".into());
    }
-   release.install_checked(Some(version))?;
+   let (_, warning) = release.install_checked(Some(version))?;
    if !actions::installed()
       .as_deref()
       .and_then(identity)
@@ -352,7 +352,7 @@ pub fn desktop(args: &[String]) -> Result<String, String> {
    {
       return Err("Could not confirm the installed build.".into());
    }
-   Ok("installed".into())
+   Ok(if warning { "installed-with-warning" } else { "installed" }.into())
 }
 
 fn find_tag(
@@ -430,10 +430,10 @@ impl Release {
          && fs::read(actions::folder().join(SETUP)).is_ok_and(|bytes| self.matches(&bytes))
    }
    pub fn install(&self) -> Result<String, String> {
-      self.install_checked(None)
+      self.install_checked(None).map(|(message, _)| message)
    }
 
-   pub fn install_checked(&self, expected: Option<&str>) -> Result<String, String> {
+   fn install_checked(&self, expected: Option<&str>) -> Result<(String, bool), String> {
       let bytes = get(
          &format!(
             "https://github.com/{REPO}/releases/download/{}/{SETUP}",
@@ -470,20 +470,32 @@ impl Release {
             .map_err(|_| "Windows could not start Setup.")?;
          // The child checked its own payload before committing the install.
          // The parent still embeds the previous build after a channel switch.
-         if !status.success()
-            || actions::installed().is_none()
+         let installed = actions::installed();
+         if installed.is_none()
             || !fs::read(actions::folder().join(SETUP)).is_ok_and(|v| self.matches(&v))
          {
             return Err(
-               "Could not verify the installation. Close Discord and run Setup again.".into(),
+               "Update stopped. Run the new Setup directly for details. If Phoenix is incompatible, keep your current HaloCord build until a compatible release is available.".into(),
             );
          }
-         Ok(format!(
+         if !status.success() {
+            // The shortcut pass runs after the file transaction. Only identify a
+            // partial success if this update actually published a new version.
+            if expected.is_some() && installed.as_deref() != expected
+               && installed.as_deref().and_then(identity).is_some_and(|(channel, tag)| {
+                  channel == self.channel && tag == self.tag
+               })
+            {
+               return Ok(("HaloCord updated. Use Repair to restore missing shortcuts.".into(), true));
+            }
+            return Err("Setup could not finish. Run the new Setup directly to check files and shortcuts.".into());
+         }
+         Ok((format!(
             "Installed {} ({}).\n\nRestart Discord to load this build. Your plugins and settings \
              stay in place.",
             self.channel.name(),
             self.tag
-         ))
+         ), false))
       })();
       let _ = fs::remove_file(exe);
       let _ = fs::remove_dir(dir);

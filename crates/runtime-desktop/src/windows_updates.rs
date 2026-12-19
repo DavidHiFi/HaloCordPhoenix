@@ -1,12 +1,13 @@
 //! The installed Setup owns release resolution and verification. Discord only
 //! passes its build stamp and the identity of the offer the user accepted.
 use std::{
+   collections::BTreeMap,
    fs,
    io,
    os::windows::process::CommandExt as _,
    path::PathBuf,
    process::Command,
-   sync::Once,
+   sync::{Mutex, Once},
    thread,
    time::{
       Duration,
@@ -45,9 +46,9 @@ fn now() -> u64 {
 struct History {
    build:   String,
    checked: u64,
-   tag:     String,
-   remind:  u64,
-   skipped: bool,
+   // A skipped tag stays skipped across channel switches. A timestamp
+   // means snoozed until that time, None means skipped.
+   decisions: BTreeMap<String, Option<u64>>,
 }
 
 impl History {
@@ -56,14 +57,16 @@ impl History {
    }
 
    fn offer(&self, tag: &str, time: u64) -> bool {
-      self.tag != tag
-         || (!self.skipped && (time >= self.remind || self.remind.saturating_sub(time) > LATER))
+      match self.decisions.get(tag) {
+         None => true,
+         Some(None) => false,
+         Some(Some(until)) => time >= *until || until.saturating_sub(time) > LATER,
+      }
    }
 
    fn remember(&mut self, tag: &str, skip: bool, time: u64) {
-      self.tag = tag.to_owned();
-      self.remind = time.saturating_add(LATER);
-      self.skipped = skip;
+      self.decisions.retain(|_, until| until.is_none_or(|u| u > time && u - time <= LATER));
+      self.decisions.insert(tag.to_owned(), (!skip).then(|| time.saturating_add(LATER)));
    }
 }
 
@@ -103,10 +106,17 @@ fn parse(reply: &str) -> Option<Offer> {
    })
 }
 
-fn setup(offer: Option<&Offer>) -> Option<String> {
+fn installed() -> Option<String> {
    let dll = managed::managed()?;
    let stamp = fs::read_to_string(dll.with_file_name(managed::STAMP)).ok()?;
-   if stamp.trim() != VERSION {
+   let version = stamp.trim();
+   (!version.is_empty() && dll.is_file() && dll.with_file_name("HaloCordPhoenix.exe").is_file())
+      .then(|| version.to_owned())
+}
+
+fn setup(offer: Option<&Offer>) -> Option<String> {
+   let dll = managed::managed()?;
+   if installed().as_deref() != Some(VERSION) {
       return None;
    }
    let mut cmd = Command::new(dll.with_file_name("HaloCordPhoenix-Setup.exe"));
@@ -140,7 +150,11 @@ fn save(history: &History) -> io::Result<()> {
    fs::rename(temp, path)
 }
 
+static HISTORY: Mutex<()> = Mutex::new(());
+static SHOWN: Mutex<Option<(u64, Offer)>> = Mutex::new(None);
+
 fn remember(tag: &str, skip: bool) {
+   let _guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
    let mut history = read();
    history.remember(tag, skip, now());
    if save(&history).is_err() {
@@ -159,12 +173,29 @@ fn idle(reply: &str) -> bool {
       .is_ok_and(|v| v["connected"] == false && v["channel_id"].is_null() && v["streaming"] != true)
 }
 
-fn restart() {
-   if phoenix_runtime::discord::command("voice_state", "{}").is_ok_and(|s| idle(&s)) {
+fn restart(target: &str) {
+   if installed().as_deref() != Some(target) {
+      phoenix_ui_desktop::toast("The installation changed. Check for updates again.");
+   } else if phoenix_runtime::discord::command("voice_state", "{}").is_ok_and(|s| idle(&s)) {
       crate::restart_after_update();
    } else {
       phoenix_ui_desktop::toast("Finish your call and reopen HaloCord to finish updating.");
    }
+}
+
+fn ready(target: String, warning: bool) -> Notice {
+   let body = if warning {
+      "The new files are installed. Run Repair to restore missing shortcuts."
+   } else {
+      "Restart now or keep working. To restart later, choose Check for Updates again or reopen HaloCord."
+   };
+   let mut notice = Notice::plain("HaloCord", "HaloCord updated", Some(body));
+   notice.duration = None;
+   notice.actions = vec![
+      NoticeAction::new("Restart now", true, move || restart(&target)),
+      NoticeAction::new("Restart later", false, || {}),
+   ];
+   notice
 }
 
 fn install(offer: &Offer) {
@@ -173,28 +204,23 @@ fn install(offer: &Offer) {
       return;
    };
    phoenix_ui_desktop::toast("Downloading and checking the HaloCord update…");
-   let success = setup(Some(offer)).is_some_and(|s| s.trim() == "installed");
-   let mut notice = if success {
-      let mut ready = Notice::plain(
-         "HaloCord",
-         "HaloCord updated",
-         Some(
-            "Restart to use the new build, or keep working and it’ll be ready the next time you \
-             open HaloCord.",
-         ),
-      );
-      ready.actions = vec![
-         NoticeAction::new("Restart now", true, restart),
-         NoticeAction::new("Restart later", false, || {}),
-      ];
-      ready
+   let reply = setup(Some(offer)).unwrap_or_default();
+   let pending = installed().filter(|version| {
+      version != VERSION && matches!(reply.trim(), "installed" | "installed-with-warning")
+   });
+   let success = pending.is_some();
+   let mut notice = if let Some(target) = pending {
+      ready(target, reply.trim() == "installed-with-warning")
    } else {
+      let _guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+      let mut history = read();
+      history.decisions.remove(&offer.tag);
+      let _ = save(&history);
       Notice::plain(
          "HaloCord",
          "Update couldn’t finish",
          Some(
-            "Keep using this window. Open HaloCord Updates from Start to check again or repair \
-             the install.",
+            "Choose Check for Updates to retry. If Setup reports an incompatible Phoenix build, keep your current version until a compatible release is available.",
          ),
       )
    };
@@ -229,43 +255,86 @@ fn banner(offer: Offer) -> Notice {
    notice
 }
 
-fn check(shown: &mut Option<u64>) {
-   if !config::load().auto_update {
-      if let Some(id) = shown.take() {
+fn check(manual: bool) {
+   let Ok(mut shown) = SHOWN.try_lock() else {
+      if manual {
+         phoenix_ui_desktop::toast("HaloCord is already checking for updates.");
+      }
+      return;
+   };
+   if !manual && !config::load().auto_update {
+      if let Some((id, _)) = shown.take() {
          notices::dismiss(id);
       }
       return;
    }
-   let mut history = read();
+   if let Some(target) = installed().filter(|v| v != VERSION) {
+      if let Some((id, _)) = shown.take() {
+         notices::dismiss(id);
+      }
+      if manual && notices::show(ready(target, false)).is_none() {
+         phoenix_ui_desktop::toast("Reopen HaloCord to use the installed build.");
+      }
+      return;
+   }
    let time = now();
-   if !history.due(time) {
+   if !manual && !read().due(time) {
       return;
    }
-   history.build = VERSION.to_owned();
-   history.checked = time;
-   if save(&history).is_err() {
+   let Some(reply) = setup(None) else {
+      if manual {
+         phoenix_ui_desktop::toast("Couldn’t verify this HaloCord build. Open HaloCord Updates from Start.");
+      }
       return;
-   }
-   let Some(reply) = setup(None) else { return };
+   };
    let offer = parse(&reply);
-   if let Some(id) = *shown {
-      if notices::is_shown(id) && offer.as_ref().is_some_and(|r| r.tag == history.tag) {
+   if let Some((id, previous)) = shown.as_ref() {
+      if notices::is_shown(*id) && offer.as_ref() == Some(previous) {
          return;
       }
-      notices::dismiss(id);
+      notices::dismiss(*id);
       *shown = None;
    }
-   let Some(offer) = offer else { return };
-   if !config::load().auto_update || !history.offer(&offer.tag, time) {
+   let _guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+   let mut history = read();
+   history.build = VERSION.to_owned();
+   history.checked = time;
+   let _ = save(&history);
+   let Some(offer) = offer else {
+      if manual {
+         phoenix_ui_desktop::toast(if reply.trim() == "current" {
+            "No newer HaloCord build is available on this channel."
+         } else {
+            "Open HaloCord Updates from Start to check this build."
+         });
+      }
+      return;
+   };
+   if !manual && (!config::load().auto_update || !history.offer(&offer.tag, time)) {
       return;
    }
-   let tag = offer.tag.clone();
-   *shown = notices::show_when_ready(banner(offer), Duration::from_secs(30));
-   if shown.is_some() {
-      // Closing the card is a one-day deferral. Replace it only for a newer
-      // release.
-      history.remember(&tag, false, time);
+   if let Some(id) = notices::show_when_ready(banner(offer.clone()), Duration::from_secs(5)) {
+      if history.offer(&offer.tag, time) {
+         history.remember(&offer.tag, false, time);
+      }
       let _ = save(&history);
+      *shown = Some((id, offer));
+   } else {
+      phoenix_ui_desktop::toast("Update available. Open HaloCord Updates from Start.");
+   }
+}
+
+pub fn manual() {
+   if !halocord_paths::upstream_updates() && managed::managed().is_some() {
+      thread::spawn(|| check(true));
+   }
+}
+
+pub fn disabled() {
+   if let Ok(mut shown) = SHOWN.try_lock()
+      && let Some((id, _)) = shown.take()
+   {
+      notices::dismiss(id);
    }
 }
 
@@ -277,9 +346,8 @@ pub fn start() {
    START.call_once(|| {
       thread::spawn(|| {
          thread::sleep(Duration::from_secs(45));
-         let mut shown = None;
          loop {
-            check(&mut shown);
+            check(false);
             thread::sleep(Duration::from_secs(CHECK));
          }
       });
@@ -305,9 +373,12 @@ mod tests {
       assert!(h.offer("a", 50 + LATER));
       assert!(h.offer("b", 51));
       h.remember("a", true, 51);
+      h.remember("b", false, 52);
       let restored: History = serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
       assert!(!restored.offer("a", 51 + LATER * 7));
-      assert!(restored.offer("b", 52));
+      assert!(!restored.offer("b", 52));
+      assert!(restored.offer("b", 52 + LATER));
+      assert!(restored.offer("c", 52));
    }
 
    #[test]
@@ -324,6 +395,10 @@ mod tests {
          ["Update", "Remind later", "Skip version"]
       );
       assert!(notice.duration.is_none());
+      let staged = ready("target".into(), true);
+      assert!(staged.body.unwrap().contains("Repair"));
+      assert_eq!(staged.actions[0].label, "Restart now");
+      assert_eq!(staged.actions[1].label, "Restart later");
       assert!(parse("current").is_none());
       assert!(parse(&reply.replace("Nightly", "Developer")).is_none());
       assert!(parse(&format!("{reply} extra")).is_none());

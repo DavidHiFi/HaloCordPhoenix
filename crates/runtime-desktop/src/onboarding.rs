@@ -107,8 +107,8 @@ fn spec() -> PageModalSpec {
          ),
          switch(
             "sunbird-onboard-auto-update",
-            "Auto-update HaloCord Phoenix on launch",
-            "Download the newest HaloCord Phoenix loader each time the launcher starts Discord.",
+            "Check for updates automatically",
+            "Check plugins on launch. Windows installs made with Setup also ask before updating HaloCord.",
             config.auto_update,
             |config, on| config.auto_update = on,
          ),
