@@ -10,6 +10,8 @@ Add plugins, themes and voice controls to Discord Phoenix on Windows 10 or 11 (6
 
 **Already affected?** Quit HaloCord and open regular Discord from its original shortcut. If that shortcut also opens HaloCord, run the official [Discord installer](https://discord.com/download) to restore regular Discord. Keep your profile folders. When reporting a failed install, include the Windows version, the Setup version and the error text. Remove names, paths and account details from logs before sharing them.
 
+![Preview of the Windows installer being tested, with Close, Check updates and Install](docs/images/halocord-setup.png)
+
 ### How the new Setup works
 
 1. Run `HaloCordPhoenix-Setup.exe` and choose **Install**. No separate mod or administrator account is needed.
