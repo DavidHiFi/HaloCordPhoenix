@@ -29,7 +29,9 @@ jobs:
           Get-FileHash package/HaloCordPhoenix-Setup.exe | Format-List
           # Optional upgrade test. Pin both the source run and the previous EXE
           # in the QA ref so the test never silently changes its baseline.
-          if ($env:GITHUB_REF_NAME -match '^qa/windows-setup/from-(\d+)-([a-fA-F0-9]{64})/[a-f0-9]{40}$') {
+          # An optional test revision lets us correct the harness without
+          # rebuilding either installer. The last component still pins Setup.
+          if ($env:GITHUB_REF_NAME -cmatch '^qa/windows-setup/from-(\d+)-([a-fA-F0-9]{64})/(?:test-[0-9]+/)?[a-f0-9]{40}$') {
             $oldRun = $Matches[1]
             $expected = $Matches[2]
             gh run download $oldRun --name setup --dir previous
@@ -38,7 +40,7 @@ jobs:
             if ((Get-FileHash $file.FullName).Hash -ne $expected) { throw 'Unexpected previous Setup' }
             "BASELINE_SETUP=$($file.FullName)" >> $env:GITHUB_ENV
           } elseif ($env:GITHUB_REF_NAME -like 'qa/windows-setup/from-*') {
-            throw 'Expected from-<run>-<exe sha256>/<candidate sha>'
+            throw 'Expected from-<run>-<exe sha256>/[test-N/]<candidate sha>'
           }
       - name: Capture Setup at common Windows display scales
         shell: pwsh
