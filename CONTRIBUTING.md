@@ -26,4 +26,14 @@ node checks/verify-native.cjs ../HaloCordPhoenix
 
 The test builds the client's actual theme crate and uses fresh temporary storage. It checks local and URL filename handling, import, replacement, saved activation, resolution in both modes, colour values, control contrast and removal. It does not start Discord or modify the user's settings. CI pins a known reference client revision. Update the pin deliberately when the theme format changes. A passing test does not certify a particular Discord release or replace visual review.
 
+## Include a reviewed palette in a desktop build
+
+Run `node checks/desktop.cjs --stage ../reviewed-themes` with a new folder. It writes the validated CSS and the Rust include list together. It refuses to overwrite an existing folder. Review the changes against the client’s `crates/themes/community` directory. After copying the reviewed files there, run the comparison from this checkout.
+
+```sh
+node checks/desktop.cjs --check ../HaloCordPhoenix/crates/themes/community
+```
+
+The comparison checks every filename, colour file and index entry. It accepts Windows line endings. Run the client's `cargo test --locked -p phoenix-themes` and check a clean profile and an existing one. Update the expected count in the native test when the catalogue grows. Existing profiles keep their own files. Changing the first-run receipt would also bring back themes people intentionally deleted.
+
 For a faulty palette, revert its pack change, regenerate the editor and repeat the checks. Tell existing users to switch off the faulty copy or reimport a known good file.

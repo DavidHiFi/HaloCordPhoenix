@@ -62,3 +62,25 @@ test('uniqueness, name collisions and deterministic releases',()=>{
   const studio = build(rows).get('HaloCord Themes.html');
   assert.doesNotMatch(studio, /<script src|<link |\/\* PALETTES \*\/|\/\* THEME_ENGINE \*\//i);
 });
+
+test('desktop staging never overwrites and catches a stale index, missing or extra theme', t => {
+  const desktop = require('./desktop.cjs');
+  const fs = require('node:fs');
+  const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'hc-pack-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true}));
+  const out = join(dir,'community');
+  desktop('--stage',out);
+  const index = join(out,'index.rs');
+  const original = readFileSync(index,'utf8');
+  assert.equal(original.match(/include_str!/g).length,rows.length);
+  fs.writeFileSync(index,'&[]');
+  assert.throws(()=>desktop('--stage',out),{code:'EEXIST'});
+  assert.throws(()=>desktop('--check',out),/differs index.rs/);
+  fs.writeFileSync(index,original.replaceAll('\n','\r\n'));
+  desktop('--check',out);
+  fs.writeFileSync(join(out,'extra.theme.css'),'');
+  assert.throws(()=>desktop('--check',out),/Unexpected entry/);
+  fs.unlinkSync(join(out,'extra.theme.css'));
+  fs.unlinkSync(join(out,filename(rows[0][0])));
+  assert.throws(()=>desktop('--check',out),/Missing hc-/);
+});
