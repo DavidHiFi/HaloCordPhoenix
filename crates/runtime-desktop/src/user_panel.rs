@@ -164,6 +164,8 @@ thread_local! {
    /// Discord gave it.
    static QUEST_BODY: Cell<Option<Option<f32>>> = const { Cell::new(None) };
    /// Whether this Quest bar render drew the shut bar.
+   #[cfg(x86_desktop)]
+   static QUEST_PARTS: Cell<QuestParts> = const { Cell::new(QuestParts::Empty) };
    static QUEST_SHUT: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -396,11 +398,15 @@ unsafe extern "C" fn quest_detour(
 ) -> *mut RawAnyElement {
    let orig = *QUEST_ORIG.get().expect("the detour only runs once QUEST_ORIG is set");
    let outer = IN_QUEST.replace(true);
+   #[cfg(x86_desktop)]
+   let previous = QUEST_PARTS.take();
    QUEST_BODY.set(None);
    QUEST_SHUT.set(false);
    // SAFETY: forwards the render's own arguments.
    let ret = unsafe { orig(out, closure, window, cx) };
    IN_QUEST.set(outer);
+   #[cfg(x86_desktop)]
+   let parts = QUEST_PARTS.replace(if outer { QuestParts::Skip } else { previous });
    let open = (!IN_PANEL.get()).then(|| quest_room(QUEST_BODY.get(), QUEST_SHUT.get())).flatten();
    let _ = panic::catch_unwind(|| note_quest_open(open));
    if IN_PANEL.get() {
@@ -411,6 +417,12 @@ unsafe extern "C" fn quest_detour(
          log::info!("user panel: the Quest bar rendered outside the user panel render");
       });
       if QUEST_SHUT.get() && QUEST_BODY.get().is_none() && !outer {
+         #[cfg(x86_desktop)]
+         if ret == out && !out.is_null() {
+            // SAFETY: this pass returned the collapsed body nested in its card
+            // and bar on this thread. No handles survive this render.
+            unsafe { fit_finished_quest(parts) };
+         }
          // SAFETY: the native render just returned its complete, owned element.
          unsafe { wrap_collapsed_quest(out) };
       }
@@ -695,6 +707,74 @@ unsafe fn wrap_collapsed_quest(out: *mut RawAnyElement) {
    }
 }
 
+/// Only the exact, non-nested collapsed render can be adjusted. The boxed
+/// styles move into the returned tree with their divs, as in voice_panel.
+#[cfg(x86_desktop)]
+#[derive(Default, Clone, Copy)]
+enum QuestParts {
+   #[default]
+   Empty,
+   Body(crate::gpui::Styled),
+   Card(crate::gpui::Styled, crate::gpui::Styled),
+   Bar([crate::gpui::Styled; 3]),
+   Skip,
+}
+
+#[cfg(x86_desktop)]
+fn remember_quest(part: crate::panel_fit::Quest, div: &mut RawDiv) {
+   use crate::panel_fit::Quest;
+   use QuestParts::{Bar, Body, Card, Empty, Skip};
+   // SAFETY: the named div is still being built on this render thread.
+   let current = unsafe { crate::gpui::styled(div) };
+   QUEST_PARTS.set(match (QUEST_PARTS.take(), part, current) {
+      (Empty, Quest::Shut, Some(body)) => Body(body),
+      (Body(body), Quest::Card, Some(card)) => Card(body, card),
+      (Card(body, card), Quest::Bar, Some(bar)) => Bar([body, card, bar]),
+      _ => Skip,
+   });
+}
+
+/// # Safety
+/// The just-returned Quest tree owns all three styles for this call.
+#[cfg(x86_desktop)]
+unsafe fn fit_finished_quest(parts: QuestParts) {
+   use crate::panel_fit::Quest;
+   let QuestParts::Bar(styles) = parts else { return };
+   let tune = crate::panel_tune::get();
+   let Some((room, header)) = quest_insets(Quest::Shut, &tune) else { return };
+   static TOLD: std::sync::Once = std::sync::Once::new();
+   let report = !TOLD.is_completed();
+   for (index, style) in styles.into_iter().enumerate() {
+      // SAFETY: the render owns these boxed styles until the returned bar
+      // is dropped. The guard above excludes expansions and partial builds.
+      unsafe {
+         crate::gpui::restyle_base(style, |s| {
+            let height = s.at.size[1];
+            if report {
+               log::info!("user panel: finished Quest {index} height {:?}, padding {:?}, inset {:?}",
+                  s.px(height), s.px(s.at.padding[0]), s.px(s.at.inset[0]));
+            }
+            let room = zoomed(room.clamp(64.0, 144.0));
+            s.length(height, room);
+            s.length(s.at.min_size[1], room);
+            s.length(s.at.max_size[1], room);
+            if index == 0 {
+               s.length(s.at.padding[0], zoomed(header));
+               if tune.quest_indent > 0.0 {
+                  s.length(s.at.padding[3], zoomed(tune.quest_indent));
+               }
+               if tune.quest_shift > 0.0 {
+                  s.length(s.at.inset[0], zoomed(tune.quest_shift));
+               }
+            } else if index == 1 && tune.quest_outer > 0.0 {
+               s.length(s.at.padding[0], zoomed(tune.quest_outer));
+            }
+         });
+      }
+   }
+   TOLD.call_once(|| {});
+}
+
 /// Record the native parts without painting over the label or progress ring.
 pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate::panel_tune::Tune) {
    use crate::panel_fit::Quest;
@@ -707,11 +787,6 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate:
       Quest::Bar => 4,
       Quest::Container => 8,
       Quest::Card => 16,
-      Quest::Subtitle => 32,
-      Quest::Overlay => 64,
-      Quest::Ring => 128,
-      Quest::Logo => 256,
-      Quest::Tile => 512,
    };
    let mut height = None;
    style_div(div, |s| {
@@ -730,24 +805,15 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate:
             height,
          );
       }
-      if let Some((room, header)) = quest_insets(part, tune) {
+      if IN_PANEL.get() && let Some((room, header)) = quest_insets(part, tune) {
          s.length(s.at.min_size[1], zoomed(room));
          s.length(s.at.padding[0], zoomed(header));
       }
-      if tune.quest_card {
-         let (edge, offset) = match part {
-            Quest::Subtitle => (3, tune.quest_label),
-            Quest::Overlay => (3, tune.quest_overlay),
-            Quest::Ring => (0, tune.quest_ring),
-            Quest::Logo => (0, tune.quest_logo),
-            Quest::Tile => (0, tune.quest_tile),
-            _ => return,
-         };
-         if offset > 0.0 {
-            s.length(s.at.inset[edge], zoomed(offset));
-         }
-      }
    });
+   #[cfg(x86_desktop)]
+   if !IN_PANEL.get() && tune.quest_card {
+      remember_quest(part, div);
+   }
    match part {
       Quest::Open => QUEST_BODY.set(Some(height)),
       Quest::Shut => QUEST_SHUT.set(true),

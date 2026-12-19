@@ -31,12 +31,10 @@ pub struct Tune {
    pub quest_top:      f32,
    /// Extra clearance for the expiry line above the collapsed card's body.
    pub quest_header:   f32,
-   /// Optional per-part offsets for versions with an overlapping expiry label.
-   pub quest_label:    f32,
-   pub quest_overlay:  f32,
-   pub quest_ring:     f32,
-   pub quest_logo:     f32,
-   pub quest_tile:     f32,
+   /// Extra space at the top and left of the completed collapsed body.
+   pub quest_indent: f32,
+   pub quest_shift: f32,
+   pub quest_outer: f32,
    /// Draws an opaque card behind the Quest bar, so nothing reads through.
    pub quest_card:     bool,
    /// The card's corner radius.
@@ -92,11 +90,9 @@ const DEFAULT: Tune = Tune {
    quest_room:    96.0,
    quest_top:     0.0,
    quest_header:  16.0,
-   quest_label:   0.0,
-   quest_overlay: 0.0,
-   quest_ring:    0.0,
-   quest_logo:    0.0,
-   quest_tile:    0.0,
+   quest_indent:  0.0,
+   quest_shift:   0.0,
+   quest_outer:   0.0,
    quest_card:    true,
    quest_radius:  8.0,
    account_box:   36.0,
@@ -161,11 +157,9 @@ impl Tune {
             "quest_room" => set_px(&mut tune.quest_room),
             "quest_top" => set_px(&mut tune.quest_top),
             "quest_header" => set_px(&mut tune.quest_header),
-            "quest_label" => set_px(&mut tune.quest_label),
-            "quest_overlay" => set_px(&mut tune.quest_overlay),
-            "quest_ring" => set_px(&mut tune.quest_ring),
-            "quest_logo" => set_px(&mut tune.quest_logo),
-            "quest_tile" => set_px(&mut tune.quest_tile),
+            "quest_indent" => set_px(&mut tune.quest_indent),
+            "quest_shift" => set_px(&mut tune.quest_shift),
+            "quest_outer" => set_px(&mut tune.quest_outer),
             "quest_card" => set_on(&mut tune.quest_card),
             "quest_radius" => set_px(&mut tune.quest_radius),
             "account_box" | "pair_width" => set_px(&mut tune.account_box),
@@ -197,11 +191,9 @@ impl Tune {
       }
       tune.ping_every = tune.ping_every.max(5.0);
       tune.quest_header = tune.quest_header.min(40.0);
-      tune.quest_label = tune.quest_label.min(64.0);
-      tune.quest_overlay = tune.quest_overlay.min(64.0);
-      tune.quest_ring = tune.quest_ring.min(20.0);
-      tune.quest_logo = tune.quest_logo.min(20.0);
-      tune.quest_tile = tune.quest_tile.min(20.0);
+      tune.quest_indent = tune.quest_indent.min(64.0);
+      tune.quest_shift = tune.quest_shift.min(32.0);
+      tune.quest_outer = tune.quest_outer.min(32.0);
       tune.rail_blob = tune.rail_blob.max(24.0);
       tune
    }
@@ -253,6 +245,12 @@ pub fn get() -> Tune {
 #[cfg(test)]
 mod tests {
    use super::Tune;
+
+   #[test]
+   fn collapsed_quest_offsets_are_bounded() {
+      let tune = Tune::parse("quest_shift=300\nquest_indent=900\nquest_outer=-12");
+      assert_eq!((tune.quest_shift, tune.quest_indent, tune.quest_outer), (32.0, 64.0, 0.0));
+   }
 
    #[test]
    fn quest_header_is_bounded_and_resettable() {
