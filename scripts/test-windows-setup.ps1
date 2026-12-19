@@ -263,7 +263,19 @@ foreach($entry in $loader,$setupCopy,$apps,$shortcut,$updates){
 if((Get-Content $personal -Raw) -ne 'keep'){throw 'Uninstall deleted personal data'}
 Confirm-Stock
 if ($PreviousSetup) {
+    # Uninstall deliberately preserves Phoenix. Use a clean app folder for
+    # the older installer so we test a forward upgrade, never a downgrade.
+    # This root was absent at the start of this disposable run.
+    $candidateApp = Get-Item -LiteralPath "$phoenix\app" -Force
+    if ($candidateApp.FullName -ine [IO.Path]::GetFullPath("$phoenix\app") -or
+        !$candidateApp.PSIsContainer -or ($candidateApp.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Test-Path -LiteralPath "$phoenix\candidate-app")) {
+        throw 'Unexpected test install directory'
+    }
+    Rename-Item -LiteralPath $candidateApp.FullName -NewName 'candidate-app' -ErrorAction Stop
+    Confirm-Stock
     Invoke-Checked $PreviousSetup @('--install','--quiet')
+    Invoke-Checked "$folder\HaloCordPhoenix.exe" @('--check-discord')
     Confirm-Stock
     $oldVersion=(Get-Content "$folder\version.txt" -Raw).Trim()
     if (!$oldVersion -or $oldVersion -eq $version.Trim()) { throw 'Need two different installed builds' }
