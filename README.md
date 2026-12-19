@@ -4,6 +4,12 @@ Add plugins, themes and voice controls to Discord Phoenix on Windows 10 or 11 (6
 
 [Plugin catalogue](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix) · [Get help](https://github.com/DavidHiFi/HaloCordPhoenix/issues) · [Discord](https://discord.gg/PETWgTfS9x) · [Licence](LICENSE)
 
+## Preview features
+
+In HaloCord settings, choose **View health** for CPU, memory, uptime, plugin counts and recent errors. Select **Refresh** to take a new reading.
+
+Under **Themes**, choose from 56 palettes including HaloCord Original, MochaCord Original and 12 Catppuccin variants. Your existing theme files stay in place. [Create or submit a theme](https://github.com/DavidHiFi/HaloCordPhoenix/tree/community-themes).
+
 ## Install
 
 **Please wait before installing.** People have reported that Discord closes or fails to start with older releases. The replacement below is being tested. We haven’t marked it Stable.
