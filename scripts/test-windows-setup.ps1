@@ -71,7 +71,7 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         if(!(Get-TestClient)) {
             if ($Name -eq 'Portable') {
                 $shell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                $worker=Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -ArgumentList (
+                $worker=Start-Process -FilePath $shell -WindowStyle Hidden -PassThru -RedirectStandardOutput "$env:TEMP\portable.out" -RedirectStandardError "$env:TEMP\portable.err" -ArgumentList (
                     '-NoProfile -ExecutionPolicy Bypass -File "'+$Program+'" run'
                 )
             } else { Start-Process -FilePath $Program -WindowStyle Hidden }
@@ -107,6 +107,10 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
                 return
             }
         }
+        if($worker) {
+            "Portable shell exited=$($worker.HasExited), code=$($worker.ExitCode)"
+            Get-Process HaloCordPhoenix -ErrorAction Ignore | Select-Object ProcessName,MainWindowTitle,Responding | Out-Host
+        }
         throw "$Name did not keep a responding window for 20 seconds ($($clients.Count) processes left)"
     } finally {
         # Disposable profile only. A tray client can remain after its last window closes.
@@ -114,9 +118,13 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         Start-Sleep 3
         Get-TestClient | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep 2
-        if ($worker -and !$worker.WaitForExit(10000)) {
-            $worker.Kill()
-            throw 'Portable command did not exit'
+        if ($worker) {
+            Get-Content "$env:TEMP\portable.out","$env:TEMP\portable.err" -Tail 12 -ErrorAction Ignore
+            if (!$worker.WaitForExit(10000)) {
+                $worker.Kill()
+                throw 'Portable command did not exit'
+            }
+            if ($worker.ExitCode) { throw "Portable command returned $($worker.ExitCode)" }
         }
     }
 }
@@ -212,6 +220,7 @@ if((Test-Path $loader) -or (Test-Path $apps)){throw 'Removal failed'}
 Confirm-Stock
 'Lifecycle checks passed'
 if($Launch) {
+    Invoke-Checked "$portableDir\HaloCordPhoenix.exe" @('--check-discord')
     Confirm-Launch 'Portable' $tool "$phoenix\app"
     if ((Test-Path $loader) -or (Test-Path $apps) -or (Test-Path $shortcut)) { throw 'Portable launch reinstalled HaloCord' }
     & $tool remove $portableTag
