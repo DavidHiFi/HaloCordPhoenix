@@ -34,7 +34,6 @@ use std::{
       PoisonError,
       atomic::{
          AtomicU32,
-         AtomicU8,
          Ordering,
       },
       mpsc,
@@ -181,7 +180,7 @@ enum QuestRoom {
 /// panel render.
 static QUEST_OPEN: Mutex<Option<QuestRoom>> = Mutex::new(None);
 /// Which Quest bar parts had their layout logged.
-static QUEST_LOGGED: AtomicU8 = AtomicU8::new(0);
+static QUEST_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// A body shorter than this is still animating open, or not sized.
 const QUEST_BODY_MIN_PX: f32 = 40.0;
 
@@ -411,6 +410,10 @@ unsafe extern "C" fn quest_detour(
       QUEST_OUTSIDE.call_once(|| {
          log::info!("user panel: the Quest bar rendered outside the user panel render");
       });
+      if QUEST_SHUT.get() && QUEST_BODY.get().is_none() && !outer {
+         // SAFETY: the native render just returned its complete, owned element.
+         unsafe { wrap_collapsed_quest(out) };
+      }
    }
    ret
 }
@@ -667,8 +670,32 @@ fn quest_insets(part: crate::panel_fit::Quest, tune: &crate::panel_tune::Tune) -
    Some((room, tune.quest_header.min((room - 60.0).max(0.0))))
 }
 
-/// The standalone QuestBar doesn't go through quest_holder. Paint behind
-/// its native children without clipping menus, progress or expansion.
+/// A named part can itself be a foreground layer. Paint only the parent
+/// of the finished native element, leaving Discord's gradients intact.
+///
+/// # Safety
+/// `out` holds the render's initialised, uniquely owned element.
+unsafe fn wrap_collapsed_quest(out: *mut RawAnyElement) {
+   let tune = crate::panel_tune::get();
+   if !tune.quest_card || out.is_null() || !crate::gpui::supports_push_any() {
+      return;
+   }
+   let Some(mut holder) = v_stack(0.0) else { return };
+   let palette = mana_theme::sunbird_palette();
+   let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
+   style_div(&mut holder, |s| {
+      s.length(s.at.size[0], W_FULL);
+      s.solid_background(fill);
+      s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+   });
+   // SAFETY: move the element once and replace its slot with the new parent.
+   // Both construction and conversion use the same immutable GPUI symbols.
+   if push_any(&mut holder, unsafe { &mut *out }) {
+      crate::gpui::write_any(holder, out);
+   }
+}
+
+/// Record the native parts without painting over the label or progress ring.
 pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate::panel_tune::Tune) {
    use crate::panel_fit::Quest;
    if !IN_QUEST.get() {
@@ -680,6 +707,11 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate:
       Quest::Bar => 4,
       Quest::Container => 8,
       Quest::Card => 16,
+      Quest::Subtitle => 32,
+      Quest::Overlay => 64,
+      Quest::Ring => 128,
+      Quest::Logo => 256,
+      Quest::Tile => 512,
    };
    let mut height = None;
    style_div(div, |s| {
@@ -702,17 +734,24 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate:
          s.length(s.at.min_size[1], zoomed(room));
          s.length(s.at.padding[0], zoomed(header));
       }
-      if tune.quest_card && !IN_PANEL.get() && matches!(part, Quest::Bar | Quest::Container | Quest::Card | Quest::Shut) {
-         let palette = mana_theme::sunbird_palette();
-         let fill = mana_theme::color_to_hsla(palette.bg_surface.mix(palette.text, 0.04), Some(1.0));
-         s.solid_background(fill);
-         s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+      if tune.quest_card {
+         let (edge, offset) = match part {
+            Quest::Subtitle => (3, tune.quest_label),
+            Quest::Overlay => (3, tune.quest_overlay),
+            Quest::Ring => (0, tune.quest_ring),
+            Quest::Logo => (0, tune.quest_logo),
+            Quest::Tile => (0, tune.quest_tile),
+            _ => return,
+         };
+         if offset > 0.0 {
+            s.length(s.at.inset[edge], zoomed(offset));
+         }
       }
    });
    match part {
       Quest::Open => QUEST_BODY.set(Some(height)),
       Quest::Shut => QUEST_SHUT.set(true),
-      Quest::Bar | Quest::Container | Quest::Card => {},
+      _ => {},
    }
 }
 

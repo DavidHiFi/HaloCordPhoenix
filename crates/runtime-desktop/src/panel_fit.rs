@@ -65,6 +65,11 @@ pub enum Quest {
    Bar,
    Container,
    Card,
+   Subtitle,
+   Overlay,
+   Ring,
+   Logo,
+   Tile,
 }
 
 /// Which fit `id` takes. `account` is whether the account row's arrows are
@@ -86,6 +91,11 @@ pub fn fit_for(id: &[u8], account: bool) -> Option<Fit> {
       b"quest-bar" => return Some(Fit::Quest(Quest::Bar)),
       b"quest-bar-container" => return Some(Fit::Quest(Quest::Container)),
       b"quest-bar-card" => return Some(Fit::Quest(Quest::Card)),
+      b"quest-bar-subtitle" => return Some(Fit::Quest(Quest::Subtitle)),
+      b"quest-bar-subtitle-overlay" => return Some(Fit::Quest(Quest::Overlay)),
+      b"quest-bar-ring" => return Some(Fit::Quest(Quest::Ring)),
+      b"quest-bar-logo" => return Some(Fit::Quest(Quest::Logo)),
+      b"quest-bar-tile" => return Some(Fit::Quest(Quest::Tile)),
       _ => {},
    }
    if !account {
@@ -277,6 +287,8 @@ mod tests {
       assert_eq!(fit_for(b"quest-bar-container", false), Some(Fit::Quest(Quest::Container)));
       assert_eq!(fit_for(b"quest-bar", true), Some(Fit::Quest(Quest::Bar)));
       assert_eq!(fit_for(b"quest-bar-card", false), Some(Fit::Quest(Quest::Card)));
+      assert_eq!(fit_for(b"quest-bar-subtitle-overlay", false), Some(Fit::Quest(Quest::Overlay)));
+      assert_eq!(fit_for(b"quest-bar-ring", false), Some(Fit::Quest(Quest::Ring)));
       assert_eq!(fit_for(b"quest-bar-cta", false), None);
    }
 
