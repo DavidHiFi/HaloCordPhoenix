@@ -7,11 +7,13 @@ const rows = require('../palettes.json');
 const build = require('../build.cjs');
 
 test('every distributed file round-trips from CSS, issue draft and Windows line endings', () => {
-  assert.ok(rows.length >= 24);
+  assert.ok(rows.length >= 56);
   for (const row of rows) {
     const file = filename(row[0]);
     const css = readFileSync(join(__dirname,'..','themes',file),'utf8');
     assert.equal(css,theme(row));
+    assert.ok(css.match(/^  --/gm).length >= 760);
+    assert.deepEqual(readPalette(theme(row,true)),row);
     assert.deepEqual(readPalette(css),row);
     assert.deepEqual(readPalette(css.replaceAll('\n','\r\n')),row);
     assert.doesNotMatch(css,/url\s*\(|@import|@font-face|https?:|expression\(/i);

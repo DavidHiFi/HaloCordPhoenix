@@ -29,12 +29,33 @@ function validate(row) {
 function filename(name) {
   return 'hc-'+name.toLowerCase().replace(/[ -]+/g,'-')+'.theme.css';
 }
-function theme(row) {
+const roleGroups = typeof module !== 'undefined' ? require('./roles.json') : /* ROLES */ null;
+function theme(row, legacy=false) {
   const {mode} = validate(row);
   const [name,rail,sidebar,chat,raised,text,muted,accent,danger] = row;
   const vars = {};
   function set(value, names) {
     for(const key of names.split(' ')) vars[key] = value;
+  }
+  if (!legacy) {
+    // Match the full MochaCord role table, including opacity on overlays.
+    const dark = mode === 'dark';
+    const readable = options => options.find(c=>row.slice(1,5).every(bg=>contrast(bg,c)>=4.5)) || text;
+    const colours = {
+      '11111b':rail,'181825':sidebar,'1e1e2e':chat,'313244':raised,'45475a':muted,
+      'cdd6f4':text,'7f849c':muted,'89b4fa':accent,'f38ba8':danger,
+      'cba6f7':accent,'b4befe':text,'000000':'#000000',
+      'a6e3a1':readable(dark?['#A6E3A1','#BFFAD0']:['#146343','#054324']),
+      'f9e2af':readable(dark?['#F9E2AF','#FFEDC5']:['#845009','#553406'])
+    };
+    for(const [rgba,roles] of Object.entries(roleGroups)) {
+      const value=colours[rgba.slice(0,6)];
+      if (!value) throw Error('Unmapped colour role '+rgba);
+      set(value+rgba.slice(6).toUpperCase(),roles);
+    }
+    set(raised,'background-surface-high chat-input-container-background channeltextarea-background');
+    set(accent,'button-filled-brand-background');
+    set(raised,'ui-border-color border-subtle border-faint border-normal app-border-frame');
   }
   set(rail,'bg-tertiary');
   set(sidebar,'bg-secondary');
@@ -52,12 +73,12 @@ function theme(row) {
   }
   set(rail,'button-filled-brand-text');
   set(text,'button-filled-brand-background-hover button-filled-brand-background-active');
-  return ['/**',' * @name '+name,' * @mode '+mode,' * @version 1.0.0',' */',':root {',
+  return ['/**',' * @name '+name,' * @mode '+mode,' * @version '+(legacy?'1.0.0':'1.1.0'),' */',':root {',
     ...Object.entries(vars).map(([key,value])=>'  --'+key+': '+value+';'),'}',''].join('\n');
 }
 // Read only our own output. Never insert imported CSS into the page.
 function readPalette(source) {
-  if (typeof source !== 'string' || source.length > 16384) throw Error('Use a studio theme up to 16 KB.');
+  if (typeof source !== 'string' || source.length > 65536) throw Error('Use a studio theme up to 64 KB.');
   const css = source.replace(/\r\n/g,'\n').trim();
   if (css.startsWith('[')) {
     let row;
@@ -69,7 +90,7 @@ function readPalette(source) {
   const keys = ['bg-tertiary','bg-secondary','bg-primary','bg-elevated',
     'text-normal','text-muted','accent-color','text-danger'];
   const row = [name,...keys.map(key => css.match(new RegExp('^  --'+key+': (#[a-fA-F0-9]{6});$','m'))?.[1])];
-  if (!name || row.includes(undefined) || theme(row).trim() !== css)
+  if (!name || row.includes(undefined) || theme(row,css.includes(' * @version 1.0.0\n')).trim() !== css)
     throw Error('Choose an unmodified Theme studio file or paste a palette from a draft.');
   return row;
 }

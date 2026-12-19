@@ -1,6 +1,6 @@
 # HaloCord community themes
 
-[Download all 24 themes and the offline editor](https://github.com/DavidHiFi/HaloCordPhoenix/archive/refs/heads/community-themes.zip) · [Contribute a palette](CONTRIBUTING.md) · [HaloCord client](https://github.com/DavidHiFi/HaloCordPhoenix/tree/main)
+[Download all 56 themes and the offline editor](https://github.com/DavidHiFi/HaloCordPhoenix/archive/refs/heads/community-themes.zip) · [Contribute a palette](CONTRIBUTING.md) · [HaloCord client](https://github.com/DavidHiFi/HaloCordPhoenix/tree/main)
 
 This is a standalone theme pack for HaloCord Phoenix builds with the **Themes** tab. It contains colour files and a local editor. It doesn't install a client, select a build channel or change Discord on its own.
 
@@ -28,14 +28,19 @@ The preview illustrates the colours. Discord controls, plugins and user override
 
 ## Included palettes
 
+- **Originals** · HaloCord Original (green on near-black) and MochaCord Original (blue on Mocha). These use the historic HaloUI colours, with opaque surfaces for the desktop theme format.
 - **HaloCord** · Halo Blue, Halo OLED, Halo Paper, Wattle, Coral Coast and Ember
-- **Catppuccin** · Latte, Frappe, Macchiato and Mocha
+- **Catppuccin** · Latte, Frappe, Macchiato and Mocha, plus Latte Soft Lavender and Flamingo, Frappe Soft Green and Blue, Macchiato Deep Pink and Blue, and Mocha Deep Flamingo and Green
+- **Editor palettes** · Ayu Mirage, Ayu Light, Material Ocean, Night Owl, SynthWave 84, GitHub Dark and Light, Oxocarbon Dark and Light, Palenight, Cobalt2 and Zenburn
+- **Community styles** · Aero Glass, Chrome Pop, Vaporwave Dusk, Matcha Cream, Sakura Milk, Lamplit Library, Acid Circuit, Velvet Mourning, Cottage Linen and Arcade Afterglow
 - **Light and dark pairs** · Tokyo Day and Tokyo Night, Gruvbox Light and Dark, Rose Pine Dawn and Rose Pine, Solarized Light and Dark
 - **Dark** · Dracula, Nord, Everforest, One Dark, Monokai and Kanagawa Wave
 
 The named palettes are independent adaptations of colour schemes associated with [Dracula](https://draculatheme.com/), [Nord](https://www.nordtheme.com/), [Tokyo Night](https://github.com/folke/tokyonight.nvim), [Gruvbox](https://github.com/morhetz/gruvbox), [Catppuccin](https://catppuccin.com/), [Rosé Pine](https://rosepinetheme.com/), [Solarized](https://ethanschoonover.com/solarized/), [Everforest](https://github.com/sainnhe/everforest), [One Dark](https://github.com/atom/one-dark-syntax), [Monokai](https://monokai.pro/) and [Kanagawa](https://github.com/rebelot/kanagawa.nvim). Some colours have been adjusted for readability. These ports are unaffiliated with their namesakes.
 
 ## Verification and licence
+
+The editor uses the [original MochaCord role map](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/blob/main/themes/MochaCord.theme.css) for desktop controls, surfaces and status colours. Earlier 1.0.0 studio files can still be opened. If a plugin such as Mocha Look reapplies its colours at startup, turn off that override before choosing a different theme.
 
 [Theme checks](https://github.com/DavidHiFi/HaloCordPhoenix/actions/workflows/theme-pack.yml?query=branch%3Acommunity-themes) compare generated files against the source and exercise the reference client's parser in a temporary profile. See [the contributor guide](CONTRIBUTING.md) for the scope and local commands.
 

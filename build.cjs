@@ -19,6 +19,7 @@ function build(palettes) {
   const html = read('studio.html')
     .replace('BRAND_PNG',()=>fs.readFileSync(path.join(__dirname,'src','halocord.png')).toString('base64'))
     .replace('/* THEME_ENGINE */',()=>read('theme.js'))
+    .replace('/* ROLES */ null',()=>JSON.stringify(require('./src/roles.json')).replace(/</g,'\\u003c'))
     .replace('/* PALETTES */',()=>JSON.stringify(palettes).replace(/</g,'\\u003c'));
   files.set('HaloCord Themes.html',html);
   return files;

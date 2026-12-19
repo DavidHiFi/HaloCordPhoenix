@@ -184,7 +184,7 @@ el('local').onchange=async event=>{
   if(!file) return;
   event.target.value='';
   try{
-    if(file.size>16384) throw Error('Use a studio theme up to 16 KB.');
+    if(file.size>65536) throw Error('Use a studio theme up to 64 KB.');
     openPalette(await file.text());
   }catch(e){reportError(e)}
 };
