@@ -52,6 +52,18 @@ public static class ClientProbe {
     [StructLayout(LayoutKind.Sequential)]
     public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect bounds);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr root, IntPtr after, string kind, string name);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr count, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    public static string LauncherMessage(IntPtr handle) {
+        var text = new System.Text.StringBuilder(768);
+        var child = IntPtr.Zero;
+        while ((child = FindWindowEx(handle, child, "Static", null)) != IntPtr.Zero) {
+            IntPtr count;
+            SendMessageTimeout(child, 13, (IntPtr)text.Capacity, text, 2, 500, out count);
+            if (count.ToInt64() > 0) return text.ToString();
+        }
+        return "";
+    }
 }
 '@
 }
@@ -82,6 +94,17 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         $since=0
         while ($clock.Elapsed.TotalSeconds -lt 120) {
             Start-Sleep -Milliseconds 500
+            if ($Name -eq 'Portable' -and $clock.Elapsed.TotalSeconds -gt 3) {
+                foreach($app in Get-Process HaloCordPhoenix -ErrorAction Ignore) {
+                    if ($app.MainWindowHandle -and $app.Path -eq "$portableDir\HaloCordPhoenix.exe") {
+                        $message=[ClientProbe]::LauncherMessage($app.MainWindowHandle)
+                        if ($message) {
+                            [void]$app.CloseMainWindow()
+                            throw "Portable launcher reported $message"
+                        }
+                    }
+                }
+            }
             $clients=@(Get-TestClient)
             $window=$clients | Where-Object {
                 $bounds=New-Object ClientProbe+Rect
@@ -154,8 +177,20 @@ $exe=Get-ChildItem "$stock\app-*\Discord.exe"|Sort-Object LastWriteTime -Descend
 if(!$exe){throw 'Regular Discord installation missing'}
 $stockExe=$exe.FullName
 "Regular Discord $($exe.VersionInfo.FileVersion)"
-$stockLinks=@(Get-ChildItem -Path $start,([Environment]::GetFolderPath('Desktop')) -Recurse -Filter Discord.lnk -ErrorAction SilentlyContinue|Select-Object -ExpandProperty FullName)
-if(!$stockLinks.Count){throw 'Discord did not create a shortcut'}
+$places=@($start,[Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('CommonDesktopDirectory'),[Environment]::GetFolderPath('CommonPrograms'))
+for($attempt=0;$attempt -lt 30;$attempt++){
+    $stockLinks=@(Get-ChildItem -Path $places -Recurse -Filter Discord.lnk -ErrorAction SilentlyContinue|Select-Object -ExpandProperty FullName)
+    if($stockLinks.Count){break}
+    Start-Sleep 1
+}
+if(!$stockLinks.Count){
+    if(!$TestPC){throw 'Discord did not create a shortcut'}
+    'No shortcut from silent Discord install. Checking a separate stock shortcut fixture.'
+    $stockLinks=@("$start\Stock control.lnk")
+    $control=(New-Object -ComObject WScript.Shell).CreateShortcut($stockLinks[0])
+    $control.TargetPath=$stockExe
+    $control.Save()
+}
 $originalPaths=@($stockExe,"$stock\Update.exe")+$stockLinks
 $prefs="$phoenix\halocord\userplugins\personal.txt"
 [void][IO.Directory]::CreateDirectory((Split-Path $prefs))
