@@ -2,7 +2,7 @@
 # Disposable Windows machines only. Installs signed Discord and exercises
 # HaloCord Setup without a Discord account. No user interaction is needed.
 param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$DiscordSetup,
-      [switch]$TestPC,[switch]$Launch,[string]$PreviousSetup)
+      [switch]$TestPC,[switch]$Launch,[string]$PreviousSetup,[string]$SecondClient)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and !($TestPC -and $env:USERNAME -eq 'tester')){
     throw 'Requires a hosted Windows runner or the disposable tester desktop.'
@@ -127,6 +127,14 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
                 "$Name $($window.FileVersion) $($size.Right)x$($size.Bottom) window found after $since ms"
             } elseif (($clock.ElapsedMilliseconds - $since) -ge 20000) {
                 "$Name window responding after 20 seconds, working set $($window.WorkingSet64) bytes"
+                if ($Name -eq 'HaloCord' -and $SecondClient) {
+                    & "$PSScriptRoot/smoke-multi-window.ps1" -Exe $SecondClient -Primary $window
+                    $window.Refresh()
+                    if ($window.HasExited -or !$window.Responding -or "$($window.Id)/$($window.MainWindowHandle)" -ne $key) {
+                        throw 'The original HaloCord window changed during the second-client test.'
+                    }
+                    'The same HaloCord window remained responsive across both second-client launches and closures.'
+                }
                 return
             }
         }

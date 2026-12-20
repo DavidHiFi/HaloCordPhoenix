@@ -71,9 +71,15 @@ jobs:
           pwsh -NoProfile -File scripts/test-HaloCord.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           powershell -NoProfile -File scripts/test-HaloCord.ps1
+      - name: Build the companion for the two-window test
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.100.1 build --locked -p halocord-paths --bin second-client
       - name: Test a clean install, repair, removal and reinstall
         shell: pwsh
         run: |
           curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o package/DiscordSetup.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -PreviousSetup $env:BASELINE_SETUP -Launch
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -PreviousSetup $env:BASELINE_SETUP -Launch -SecondClient "$PWD/target/debug/second-client.exe"

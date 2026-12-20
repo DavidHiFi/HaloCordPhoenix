@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string] $Exe
+    [string] $Exe,
+    [Diagnostics.Process] $Primary
 )
 
 $ErrorActionPreference = 'Stop'
@@ -171,6 +172,15 @@ try {
         $duplicate = Start-Launcher
         Assert-LauncherExit $duplicate "Duplicate launch $attempt" 1
         Write-PageEvidence $browser $window
+        if ($Primary) {
+            $Primary.Refresh()
+            if ($Primary.HasExited -or !$Primary.MainWindowHandle -or !$Primary.Responding -or
+                $Primary.Id -eq $browser.Id -or $Primary.MainWindowHandle -eq $window) {
+                throw 'Two separate responsive windows were not found.'
+            }
+            if (-not $browser.Responding) { throw 'The second client stopped responding.' }
+            Write-Host "Pass $attempt confirmed two distinct responsive windows at the same time."
+        }
         $browser.Refresh()
         if ($launch.Process.HasExited -or $browser.HasExited -or $browser.MainWindowHandle -ne $window) {
             throw 'The original browser window or its waiting launcher did not survive the duplicate check.'
