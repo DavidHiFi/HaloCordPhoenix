@@ -10,7 +10,6 @@ use super::{
    Result,
    appearance::replace,
    fs,
-   plain,
 };
 
 // The on-disk types used by runtime/src/repos.rs.
@@ -25,93 +24,122 @@ const BAD_SOURCES: &str = "Couldn't read the plugin update sources for the new w
 const CONFLICT: &str = "The plugin update sources for the new window don't match.";
 
 fn read<T>(path: &Path, parse: impl FnOnce(Vec<u8>) -> serde_json::Result<T>) -> Result<Option<T>> {
-   if !plain(path, false)? {
+   let Some(_guard) = crate::file_guard(path).map_err(|_| BAD_SOURCES)? else {
       return Ok(None);
-   }
+   };
    let bytes = fs::read(path).map_err(|_| BAD_SOURCES)?;
    parse(bytes).map(Some).map_err(|_| BAD_SOURCES)
 }
 
-/// Prepare the bindings before publishing packages. `pending` contains exact
-/// runtime IDs with no installed peer package. The caller holds the peer lock.
+pub(super) struct Catalogues {
+   bindings:   Sources,
+   registered: Vec<String>,
+}
+
+impl Catalogues {
+   pub(super) fn read(home: &Path) -> Result<Self> {
+      Ok(Self {
+         bindings:   read(&home.join(SOURCES), |bytes| serde_json::from_slice(&bytes))?
+            .unwrap_or_default(),
+         registered: read(&home.join(REPOS), |bytes| serde_json::from_slice(&bytes))?
+            .unwrap_or_default(),
+      })
+   }
+
+   fn allowed(&self, url: &str) -> bool {
+      CATALOGUES.contains(&url) && self.registered.iter().any(|listed| listed == url)
+   }
+
+   pub(super) fn manages(&self, id: &str) -> bool {
+      self.bindings.get(id).is_some_and(|url| self.allowed(url))
+   }
+
+   /// Prepare bindings before publishing packages. The caller holds the peer
+   /// lock and passes exact runtime IDs for packages absent from that peer.
+   pub(super) fn prepare(&self, dest: &Path, pending: &BTreeSet<&str>) -> Result<()> {
+      if pending.is_empty() {
+         return Ok(());
+      }
+      let sources_path = dest.join(SOURCES);
+      let repos_path = dest.join(REPOS);
+      let mut local: Sources =
+         read(&sources_path, |bytes| serde_json::from_slice(&bytes))?.unwrap_or_default();
+      let local_list: Option<Vec<String>> =
+         read(&repos_path, |bytes| serde_json::from_slice(&bytes))?;
+
+      let folded: BTreeMap<_, _> = pending
+         .iter()
+         .map(|&id| (id.to_ascii_lowercase(), id))
+         .collect();
+      if folded.len() != pending.len()
+         || self.bindings.keys().chain(local.keys()).any(|id| {
+            folded
+               .get(&id.to_ascii_lowercase())
+               .is_some_and(|&exact| exact != id.as_str())
+         })
+      {
+         return Err(CONFLICT);
+      }
+
+      let mut changed = false;
+      let mut repositories = BTreeSet::new();
+      for &id in pending {
+         let source = self.bindings.get(id).map(|url| {
+            if self.allowed(url) {
+               url.as_str()
+            } else {
+               // A source-map entry bypasses the site's same-name updates. The
+               // runtime only fetches registered HTTPS repos, so an empty value
+               // holds the copied package at its seeded version.
+               ""
+            }
+         });
+         if let Some(previous) = local.get(id) {
+            if source != Some(previous.as_str()) {
+               return Err(CONFLICT);
+            }
+         } else if let Some(source) = source {
+            local.insert(id.to_owned(), source.to_owned());
+            changed = true;
+         }
+         if local_list.is_none()
+            && let Some(repo) = source.filter(|url| !url.is_empty())
+         {
+            repositories.insert(repo);
+         }
+      }
+      // An established peer owns its repository list, including removals. On a
+      // new peer, adding a repo must not reactivate older bindings either.
+      for (id, url) in &local {
+         if !pending.contains(id.as_str()) {
+            repositories.remove(url.as_str());
+         }
+      }
+
+      // A retry accepts an identical binding. Publish bindings first so even an
+      // interrupted seed cannot leave a published package eligible for
+      // fallback.
+      if changed {
+         replace(
+            &sources_path,
+            &serde_json::to_vec_pretty(&local).map_err(|_| COPY)?,
+         )?;
+      }
+      if !repositories.is_empty() {
+         replace(
+            &repos_path,
+            &serde_json::to_vec_pretty(&repositories).map_err(|_| COPY)?,
+         )?;
+      }
+      Ok(())
+   }
+}
+
 pub(super) fn prepare(home: &Path, dest: &Path, pending: &BTreeSet<&str>) -> Result<()> {
    if pending.is_empty() {
       return Ok(());
    }
-   let sources_path = dest.join(SOURCES);
-   let repos_path = dest.join(REPOS);
-   let incoming: Sources =
-      read(&home.join(SOURCES), |bytes| serde_json::from_slice(&bytes))?.unwrap_or_default();
-   let listed: Vec<String> =
-      read(&home.join(REPOS), |bytes| serde_json::from_slice(&bytes))?.unwrap_or_default();
-   let mut local: Sources =
-      read(&sources_path, |bytes| serde_json::from_slice(&bytes))?.unwrap_or_default();
-   let local_list: Option<Vec<String>> = read(&repos_path, |bytes| serde_json::from_slice(&bytes))?;
-
-   let folded: BTreeMap<_, _> = pending
-      .iter()
-      .map(|&id| (id.to_ascii_lowercase(), id))
-      .collect();
-   if folded.len() != pending.len()
-      || incoming.keys().chain(local.keys()).any(|id| {
-         folded
-            .get(&id.to_ascii_lowercase())
-            .is_some_and(|&exact| exact != id.as_str())
-      })
-   {
-      return Err(CONFLICT);
-   }
-
-   let mut changed = false;
-   let mut repositories = BTreeSet::new();
-   for &id in pending {
-      let source = incoming.get(id).map(|url| {
-         if CATALOGUES.contains(&url.as_str()) && listed.contains(url) {
-            url.as_str()
-         } else {
-            // A source-map entry bypasses the site's same-name updates. The
-            // runtime only fetches registered HTTPS repos, so an empty value
-            // holds the copied package at its seeded version.
-            ""
-         }
-      });
-      if let Some(previous) = local.get(id) {
-         if source != Some(previous.as_str()) {
-            return Err(CONFLICT);
-         }
-      } else if let Some(source) = source {
-         local.insert(id.to_owned(), source.to_owned());
-         changed = true;
-      }
-      if local_list.is_none()
-         && let Some(repo) = source.filter(|url| !url.is_empty())
-      {
-         repositories.insert(repo);
-      }
-   }
-   // An established peer owns its repository list, including removals. On a
-   // new peer, adding a repo must not reactivate older bindings either.
-   for (id, url) in &local {
-      if !pending.contains(id.as_str()) {
-         repositories.remove(url.as_str());
-      }
-   }
-
-   // A retry accepts an identical binding. Publish bindings first so even an
-   // interrupted seed cannot leave a published package eligible for fallback.
-   if changed {
-      replace(
-         &sources_path,
-         &serde_json::to_vec_pretty(&local).map_err(|_| COPY)?,
-      )?;
-   }
-   if !repositories.is_empty() {
-      replace(
-         &repos_path,
-         &serde_json::to_vec_pretty(&repositories).map_err(|_| COPY)?,
-      )?;
-   }
-   Ok(())
+   Catalogues::read(home)?.prepare(dest, pending)
 }
 
 #[cfg(test)]

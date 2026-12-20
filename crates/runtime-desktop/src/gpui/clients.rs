@@ -1,12 +1,13 @@
 //! Native Windows profile manager. Nothing on the frame path reads the disk
 //! or enumerates processes. A worker replaces only the page that sent it.
-use std::sync::{
-   Arc,
-   Mutex,
-   PoisonError,
-   atomic::{
-      AtomicBool,
-      Ordering,
+use std::{
+   ops::Range,
+   sync::{
+      Arc,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
    },
 };
 
@@ -33,6 +34,7 @@ use crate::{
 // Reserved outside the sequential JS and Wasm button ID ranges.
 const CLIENTS: u64 = 0x4843_434C_4945_4E54;
 const PER_PAGE: usize = 6;
+const PAGE_PICKER_CHOICES: usize = 8;
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 struct Pending;
@@ -56,6 +58,8 @@ pub(crate) fn install() {
    title_bar::set(
       Button {
          id:         CLIENTS,
+         tag:        0,
+         disabled:   false,
          owner:      owner.clone(),
          label:      "Manage clients".to_owned(),
          tint:       None,
@@ -114,37 +118,98 @@ pub(super) fn show() {
 
 enum Task {
    Refresh,
+   RefreshAfterOpen(u32),
    Open(Option<u32>),
+   Show(u32),
    Rename(u32, String),
    CopyPanel(u32),
+   CopyMissing(u32),
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+   Refresh,
+   Select(u32),
+   Layout(u32),
+   Packages(u32, usize, usize),
+}
+
+impl Outcome {
+   fn selected(self) -> Option<u32> {
+      match self {
+         Self::Refresh => None,
+         Self::Select(n) | Self::Layout(n) | Self::Packages(n, ..) => Some(n),
+      }
+   }
+
+   fn receipt(self) -> Option<String> {
+      match self {
+         Self::Refresh | Self::Select(_) => None,
+         Self::Layout(n) => {
+            Some(format!(
+               "Client {n} has the main window’s panel layout. Open it to see the changes."
+            ))
+         },
+         Self::Packages(n, 0, 0) => {
+            Some(format!(
+               "No missing catalog plugins or bundled themes found for client {n}."
+            ))
+         },
+         Self::Packages(n, plugins, themes) => {
+            Some(format!(
+               "Added {plugins} {} and {themes} {} to client {n}. Open it to see the changes.",
+               if plugins == 1 { "plugin" } else { "plugins" },
+               if themes == 1 { "theme" } else { "themes" },
+            ))
+         },
+      }
+   }
 }
 
 impl Task {
    const fn progress(&self) -> &'static str {
       match self {
-         Self::Refresh => "Checking windows…",
+         Self::Refresh | Self::RefreshAfterOpen(_) => "Checking windows…",
          Self::Open(None) => "Preparing a new profile with your plugins and theme…",
          Self::Open(Some(_)) => "Opening this client…",
+         Self::Show(_) => "Showing the open window…",
          Self::Rename(..) => "Saving the name…",
          Self::CopyPanel(_) => "Copying the main window’s panel layout…",
+         Self::CopyMissing(_) => "Adding missing plugins and themes…",
       }
    }
 
-   fn execute(&self) -> Result<(), &'static str> {
+   fn execute(&self) -> Result<Outcome, &'static str> {
       match self {
-         Self::Refresh => Ok(()),
-         Self::Open(n) => second_client::open_profile(*n, false),
-         Self::Rename(n, label) => second_client::rename(*n, label),
-         Self::CopyPanel(n) => second_client::copy_panel(*n),
+         Self::Refresh => Ok(Outcome::Refresh),
+         Self::RefreshAfterOpen(number) => Ok(Outcome::Select(*number)),
+         Self::Open(n) => second_client::open_numbered(*n, false).map(Outcome::Select),
+         Self::Show(n) => second_client::show_profile(*n).map(|()| Outcome::Select(*n)),
+         Self::Rename(n, label) => second_client::rename(*n, label).map(|()| Outcome::Select(*n)),
+         Self::CopyPanel(n) | Self::CopyMissing(n) => {
+            if !phoenix_runtime::flush_settings() {
+               return Err("The main window is still saving your settings. Try again in a moment.");
+            }
+            if matches!(self, Self::CopyPanel(_)) {
+               second_client::copy_panel(*n).map(|()| Outcome::Layout(*n))
+            } else {
+               second_client::copy_missing(*n)
+                  .map(|(plugins, themes)| Outcome::Packages(*n, plugins, themes))
+            }
+         },
       }
    }
 }
 
-fn retry(id: u64, reason: &str) -> PageModalSpec {
+fn retry(id: u64, index: usize, opened: Option<u32>, reason: &str) -> PageModalSpec {
    page(vec![
       text(reason),
       actions(None, vec![button("Refresh", false, move || {
-         run(id, 0, Task::Refresh)
+         run(
+            id,
+            index,
+            opened.map_or(Task::Refresh, Task::RefreshAfterOpen),
+         )
       })]),
    ])
 }
@@ -155,48 +220,78 @@ fn run(id: u64, index: usize, task: Task) {
    }
 }
 
+fn page_for(rows: &[Client], opened: Option<u32>, requested: usize) -> usize {
+   opened
+      .and_then(|number| rows.iter().position(|row| row.number == number))
+      .map_or(requested, |position| position / PER_PAGE)
+}
+
 fn start(id: u64, index: usize, task: Task, guard: Pending) {
-   if !modal::replace_page(id, page(vec![text(task.progress())])) {
+   let retry_opened = match task {
+      Task::RefreshAfterOpen(number) => Some(number),
+      _ => None,
+   };
+   let Some(progress) = modal::advance_page(id, |_| page(vec![text(task.progress())])) else {
       return;
-   }
+   };
+   // The old page no longer accepts another click. Per-profile locks
+   // protect the operation, so a slow launch needn't block other windows.
+   drop(guard);
    if std::thread::Builder::new()
       .name("halocord-clients".into())
       .spawn(move || {
-         let _guard = guard;
+         if !modal::page_present(progress) {
+            return;
+         }
          let result = std::panic::catch_unwind(|| {
-            let error = task.execute().err();
-            if let (Task::Rename(n, label), Some(why)) = (&task, error) {
-               modal::refill_page_fields();
-               return editor(id, index, *n, label, Some(why));
+            let outcome = task.execute();
+            if !modal::page_present(progress) {
+               if let Err(message) = outcome {
+                  phoenix_ui_desktop::toast(message);
+               }
+               return;
             }
-            match second_client::list() {
-               Ok(rows) => {
-                  let index = if matches!(task, Task::Open(None)) && error.is_none() {
-                     rows.len().saturating_sub(1) / PER_PAGE
-                  } else {
-                     index
-                  };
-                  let mut result = overview(id, index, &rows, error);
-                  if let (Task::CopyPanel(n), None) = (&task, error) {
-                     result.sections.insert(
-                        0,
-                        text(&format!(
-                           "Client {n} has the main window’s panel settings. Open it to see the \
-                            changes."
-                        )),
-                     );
-                  }
-                  result
-               },
-               Err(reason) => retry(id, error.unwrap_or(reason)),
-            }
+            let _ = modal::finish_page(progress, |id| {
+               let error = outcome.err();
+               if let (Task::Rename(n, label), Some(why)) = (&task, error) {
+                  return editor(id, index, *n, label, Some(why));
+               }
+               match second_client::list() {
+                  Ok(rows) => {
+                     let index = page_for(&rows, outcome.ok().and_then(Outcome::selected), index);
+                     let mut result = snapshot(id, index, rows.into(), error);
+                     if let Some(message) = outcome.ok().and_then(Outcome::receipt) {
+                        result.sections.insert(0, text(&message));
+                     }
+                     result
+                  },
+                  Err(reason) => {
+                     retry(
+                        id,
+                        index,
+                        outcome.ok().and_then(Outcome::selected),
+                        error.unwrap_or(reason),
+                     )
+                  },
+               }
+            });
          });
-         let spec = result.unwrap_or_else(|_| retry(id, "Couldn't check the open windows."));
-         modal::replace_page(id, spec);
+         if result.is_err() {
+            let _ = modal::finish_page(progress, |id| {
+               retry(id, index, retry_opened, "Couldn't check the open windows.")
+            });
+         }
       })
       .is_err()
    {
-      modal::replace_page(id, retry(id, "Couldn't start the client manager."));
+      let _ = modal::finish_page(progress, |id| {
+         retry(
+            id,
+            index,
+            retry_opened,
+            "Couldn't start the client manager.",
+         )
+      });
    }
 }
 
@@ -220,10 +315,72 @@ fn title(row: &Client) -> String {
    format!("{name} · {status}")
 }
 
+#[cfg(test)]
 fn overview(id: u64, requested: usize, rows: &[Client], error: Option<&str>) -> PageModalSpec {
+   inventory(id, requested, rows.into(), error, true)
+}
+
+fn navigate(id: u64, index: usize, rows: &Arc<[Client]>) {
+   if let Some(_guard) = Pending::take() {
+      let _ = modal::advance_page(id, |next| snapshot(next, index, Arc::clone(rows), None));
+   }
+}
+
+fn page_ranges(pages: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+   let end = pages.end;
+   let size = pages.len().div_ceil(PAGE_PICKER_CHOICES).max(1);
+   pages
+      .step_by(size)
+      .map(move |start| start..(start + size).min(end))
+}
+
+fn choose_page(id: u64, index: usize, pages: Range<usize>, rows: &Arc<[Client]>) {
+   if let Some(_guard) = Pending::take() {
+      let _ = modal::advance_page(id, |next| page_picker(next, index, pages, rows));
+   }
+}
+
+fn page_picker(id: u64, index: usize, pages: Range<usize>, rows: &Arc<[Client]>) -> PageModalSpec {
+   let buttons = page_ranges(pages)
+      .map(|range| {
+         let label = if range.len() == 1 {
+            (range.start + 1).to_string()
+         } else {
+            format!("{}–{}", range.start + 1, range.end)
+         };
+         let rows = Arc::clone(rows);
+         button(&label, range.contains(&index), move || {
+            if range.len() == 1 {
+               navigate(id, range.start, &rows);
+            } else {
+               choose_page(id, index, range.clone(), &rows);
+            }
+         })
+      })
+      .collect();
+   let back = Arc::clone(rows);
+   page(vec![
+      actions(Some("Go to page".into()), buttons),
+      actions(None, vec![button("Back to clients", false, move || {
+         navigate(id, index, &back)
+      })]),
+   ])
+}
+
+fn snapshot(id: u64, requested: usize, rows: Arc<[Client]>, error: Option<&str>) -> PageModalSpec {
+   inventory(id, requested, rows, error, modal::has_entities())
+}
+
+fn inventory(
+   id: u64,
+   requested: usize,
+   rows: Arc<[Client]>,
+   error: Option<&str>,
+   can_rename: bool,
+) -> PageModalSpec {
    let main = rows.iter().any(|row| row.current && row.number == 1);
-   let last = rows.len().saturating_sub(1) / PER_PAGE;
-   let index = requested.min(last);
+   let page_count = rows.len().div_ceil(PER_PAGE).max(1);
+   let index = requested.min(page_count - 1);
    let mut sections = vec![
       text(
          "New windows start with your installed plugins, theme and button layout. Sign in once \
@@ -241,26 +398,63 @@ fn overview(id: u64, requested: usize, rows: &[Client], error: Option<&str>) -> 
          danger: true,
       });
    }
+   if page_count > 1 {
+      let mut buttons = Vec::new();
+      if index > 0 {
+         let previous = Arc::clone(&rows);
+         buttons.push(button("Previous", false, move || {
+            navigate(id, index - 1, &previous)
+         }));
+      }
+      if page_count > 2 {
+         let picker = Arc::clone(&rows);
+         buttons.push(button("Go to page", false, move || {
+            choose_page(id, index, 0..page_count, &picker)
+         }));
+      }
+      if index + 1 < page_count {
+         let next = Arc::clone(&rows);
+         buttons.push(button("Next", false, move || {
+            navigate(id, index + 1, &next)
+         }));
+      }
+      sections.push(actions(
+         Some(format!("Page {} of {page_count}", index + 1)),
+         buttons,
+      ));
+   }
+   if !can_rename {
+      sections.push(text(
+         "Rename is unavailable because this Discord build can’t display the name field.",
+      ));
+   }
    for row in rows.iter().skip(index * PER_PAGE).take(PER_PAGE) {
       let n = row.number;
       let mut buttons = Vec::new();
       if n > 1 && row.state != ClientState::Unavailable {
          if !row.current && matches!(row.state, ClientState::Closed | ClientState::Hidden) {
-            let action = if row.state == ClientState::Closed {
-               "Open"
-            } else {
-               "Show"
-            };
+            let tray = row.state == ClientState::Hidden;
+            let action = if tray { "Show" } else { "Open" };
             buttons.push(button(action, false, move || {
-               run(id, index, Task::Open(Some(n)))
+               run(
+                  id,
+                  index,
+                  if tray {
+                     Task::Show(n)
+                  } else {
+                     Task::Open(Some(n))
+                  },
+               )
             }));
          }
-         let label = row.label.clone();
-         buttons.push(button("Rename", false, move || edit(id, index, n, &label)));
+         if can_rename {
+            let label = row.label.clone();
+            buttons.push(button("Rename", false, move || edit(id, index, n, &label)));
+         }
          if main && row.state == ClientState::Closed && !row.current {
-            buttons.push(button("Copy layout", false, move || {
+            buttons.push(button("Copy from main", false, move || {
                if let Some(_guard) = Pending::take() {
-                  modal::replace_page(id, confirm_copy(id, index, n));
+                  let _ = modal::advance_page(id, |next| confirm_copy(next, index, n));
                }
             }));
          }
@@ -271,38 +465,27 @@ fn overview(id: u64, requested: usize, rows: &[Client], error: Option<&str>) -> 
          sections.push(actions(Some(title(row)), buttons));
       }
    }
-   if last > 0 {
-      let mut buttons = Vec::new();
-      if index > 0 {
-         buttons.push(button("Previous", false, move || {
-            run(id, index - 1, Task::Refresh)
-         }));
-      }
-      if index < last {
-         buttons.push(button("Next", false, move || {
-            run(id, index + 1, Task::Refresh)
-         }));
-      }
-      sections.push(actions(
-         Some(format!("Page {} of {}", index + 1, last + 1)),
-         buttons,
-      ));
-   }
    page(sections)
 }
 
 fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
    page(vec![
-      text(&format!(
-         "Copy the main window’s panel layout to client {number}?"
-      )),
+      text(&format!("What do you want to copy to client {number}?")),
       text(
-         "This replaces matching layout and button settings. The client keeps its own sign-in, \
-          plugin choices, theme and voice state.",
+         "Copy layout replaces the panel layout and button settings. It keeps your plugin \
+          switches and active theme.",
+      ),
+      actions(None, vec![button("Copy layout", false, move || {
+         run(id, index, Task::CopyPanel(number))
+      })]),
+      text(
+         "Add missing copies catalog plugins and bundled themes. It can restore files you \
+          removed. New plugins follow the main window’s switches unless this client has its own \
+          choice. Existing files stay untouched.",
       ),
       actions(None, vec![
-         button("Copy layout", true, move || {
-            run(id, index, Task::CopyPanel(number))
+         button("Add missing", false, move || {
+            run(id, index, Task::CopyMissing(number))
          }),
          button("Cancel", false, move || run(id, index, Task::Refresh)),
       ]),
@@ -313,33 +496,28 @@ fn edit(id: u64, index: usize, number: u32, initial: &str) {
    let Some(_guard) = Pending::take() else {
       return;
    };
-   modal::refill_page_fields();
-   modal::replace_page(id, editor(id, index, number, initial, None));
+   let _ = modal::advance_page(id, |next| editor(next, index, number, initial, None));
 }
 
 fn editor(id: u64, index: usize, number: u32, initial: &str, error: Option<&str>) -> PageModalSpec {
-   let value = Arc::new(Mutex::new(initial.to_owned()));
-   let change = Arc::clone(&value);
+   const FIELD: &str = "halocord-profile-name";
    let mut sections = vec![
       ModalSection::Field {
-         id:          format!("halocord-profile-{number}"),
+         id:          FIELD.into(),
          label:       format!("Name for client {number}"),
          description: Some(
             "Only you see this name. Leave it blank to use the number. Up to 32 characters.".into(),
          ),
          initial:     initial.to_owned(),
          multiline:   false,
-         on_change:   Arc::new(move |input| {
-            *change.lock().unwrap_or_else(PoisonError::into_inner) = input;
-         }),
+         on_change:   Arc::new(|_| {}),
       },
-      actions(None, vec![
-         button("Save", true, move || {
-            let label = value.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            run(id, index, Task::Rename(number, label));
-         }),
-         button("Cancel", false, move || run(id, index, Task::Refresh)),
-      ]),
+      ModalSection::FieldActions {
+         field:    FIELD.into(),
+         revision: id,
+         submit:   Arc::new(move |label| run(id, index, Task::Rename(number, label))),
+         cancel:   Arc::new(move || run(id, index, Task::Refresh)),
+      },
    ];
    if let Some(reason) = error {
       sections.insert(1, ModalSection::Notice {
@@ -370,7 +548,9 @@ mod tests {
       assert!(
          matches!(&page.sections[1],ModalSection::Notice{text,danger:true,..} if text=="too long")
       );
-      assert_eq!(labels(&page), ["Save", "Cancel"]);
+      assert!(
+         matches!(&page.sections[2],ModalSection::FieldActions{field,..} if field=="halocord-profile-name")
+      );
    }
 
    fn labels(spec: &PageModalSpec) -> Vec<&str> {
@@ -428,7 +608,7 @@ mod tests {
          client(2, ClientState::Closed),
          client(3, ClientState::Hidden),
       ];
-      assert!(!labels(&overview(1, 0, &rows, None)).contains(&"Copy layout"));
+      assert!(!labels(&overview(1, 0, &rows, None)).contains(&"Copy from main"));
       rows[0].current = true;
       rows[1].current = false;
       assert_eq!(labels(&overview(1, 0, &rows, None)), [
@@ -436,11 +616,95 @@ mod tests {
          "Refresh",
          "Open",
          "Rename",
-         "Copy layout",
+         "Copy from main",
          "Show",
          "Rename"
       ]);
-      assert_eq!(labels(&confirm_copy(1, 0, 2)), ["Copy layout", "Cancel"]);
+      assert_eq!(labels(&confirm_copy(1, 0, 2)), [
+         "Copy layout",
+         "Add missing",
+         "Cancel"
+      ]);
+   }
+
+   #[test]
+   fn sparse_profile_numbers_follow_the_new_window_not_the_last_page() {
+      let mut rows: Vec<_> = [1, 2, 3, 40, 70, 90, 100, 120, 220]
+         .map(|n| client(n, ClientState::Open))
+         .into();
+      assert_eq!(page_for(&rows, Some(3), 1), 0);
+      assert_eq!(page_for(&rows, Some(220), 0), 1);
+      rows.remove(2);
+      assert_eq!(page_for(&rows, Some(3), 1), 1);
+      assert_eq!(page_for(&rows, None, 0), 0);
+      let first = overview(1, 0, &rows, None);
+      assert_eq!(&labels(&first)[..3], ["New window", "Refresh", "Next"]);
+      assert!(!labels(&first).contains(&"Go to page"));
+   }
+
+   #[test]
+   fn missing_fields_keep_other_controls_and_explain_rename() {
+      let rows = [client(1, ClientState::Open), client(3, ClientState::Closed)];
+      let page = inventory(1, 0, rows.into(), None, false);
+      assert_eq!(labels(&page), ["New window", "Refresh", "Open"]);
+      assert!(page.sections.iter().any(|section|matches!(section,ModalSection::Text{text,..} if text.contains("Rename is unavailable"))));
+   }
+
+   #[test]
+   fn picker_shows_each_page_directly_for_thirty_clients() {
+      let rows = (1..=30)
+         .map(|n| client(n, ClientState::Open))
+         .collect::<Arc<[_]>>();
+      let picker = page_picker(1, 2, 0..5, &rows);
+      assert_eq!(labels(&picker), [
+         "1",
+         "2",
+         "3",
+         "4",
+         "5",
+         "Back to clients"
+      ]);
+      let ModalSection::Buttons { buttons, .. } = &picker.sections[0] else {
+         panic!("expected page options");
+      };
+      assert_eq!(buttons.iter().filter(|button| button.primary).count(), 1);
+      assert!(buttons[2].primary);
+   }
+
+   #[test]
+   fn large_page_ranges_cover_every_page_with_bounded_choices() {
+      for (count, selections) in [(9, 2), (20, 2), (64, 2), (513, 4)] {
+         let ranges = page_ranges(0..count).collect::<Vec<_>>();
+         assert!(ranges.len() <= PAGE_PICKER_CHOICES);
+         assert_eq!(
+            ranges.into_iter().flatten().collect::<Vec<_>>(),
+            (0..count).collect::<Vec<_>>()
+         );
+         for chosen in 0..count {
+            let mut pages = 0..count;
+            for _ in 0..selections {
+               let options = page_ranges(pages).collect::<Vec<_>>();
+               assert!(options.len() <= PAGE_PICKER_CHOICES);
+               pages = options
+                  .into_iter()
+                  .find(|range| range.contains(&chosen))
+                  .unwrap();
+            }
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages.start, chosen);
+         }
+      }
+   }
+
+   #[test]
+   fn refresh_after_open_follows_the_profile_by_number() {
+      let rows = [1, 2, 3, 40, 70, 90, 100, 120, 220].map(|n| client(n, ClientState::Open));
+      let opened = Task::RefreshAfterOpen(3).execute().unwrap().selected();
+      assert_eq!(page_for(&rows, opened, 1), 0);
+      let opened = Task::RefreshAfterOpen(120).execute().unwrap().selected();
+      assert_eq!(page_for(&rows, opened, 0), 1);
+      let opened = Task::RefreshAfterOpen(999).execute().unwrap().selected();
+      assert_eq!(page_for(&rows, opened, 1), 1);
    }
 
    #[test]
@@ -448,10 +712,20 @@ mod tests {
       let rows = (1..=120)
          .map(|n| client(n, ClientState::Open))
          .collect::<Vec<_>>();
-      assert!(labels(&overview(1, 0, &rows, None)).contains(&"Next"));
+      let first = overview(1, 0, &rows, None);
+      assert!(labels(&first).contains(&"Go to page"));
+      assert!(labels(&first).contains(&"Next"));
       let last = overview(1, usize::MAX, &rows, None);
       assert!(labels(&last).contains(&"Previous"));
       assert!(!labels(&last).contains(&"Next"));
+      let shrunk = overview(1, 5, &rows[..7], None);
+      assert!(shrunk.sections.iter().any(|section| {
+         matches!(
+            section, ModalSection::Buttons { title: Some(title), .. } if title == "Page 2 of 2"
+         )
+      }));
+      let single = overview(1, 5, &rows[..PER_PAGE], None);
+      assert!(!labels(&single).contains(&"Go to page"));
       assert!(!handle_button(5));
    }
 }

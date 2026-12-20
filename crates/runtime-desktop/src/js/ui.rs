@@ -1793,6 +1793,8 @@ fn add_composer_button<'js>(
    let owner = plugin.to_owned();
    buttons::set(place, Button {
       id,
+      tag: 0,
+      disabled: false,
       owner: owner.clone(),
       label,
       tint,
@@ -1857,6 +1859,8 @@ fn add_composer_button<'js>(
                }
                Button {
                   id,
+                  tag: 0,
+                  disabled: false,
                   owner: owner.clone(),
                   label: state.0.clone(),
                   tint: state.1,

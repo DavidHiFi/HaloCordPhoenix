@@ -192,6 +192,8 @@ pub mod buttons {
    #[derive(PartialEq, Eq)]
    pub struct Button {
       pub id:         u64,
+      pub tag:        u32,
+      pub disabled:   bool,
       /// The plugin that drew it, which places it in the account row.
       pub owner:      String,
       pub label:      String,
@@ -205,39 +207,145 @@ pub mod buttons {
       pub active:     bool,
    }
 
+   impl Button {
+      /// A tooltip changes with state and language. Use the plugin's stable
+      /// event tags.
+      fn action(&self) -> Option<&'static str> {
+         if self.owner == "hc-better-user-tools" {
+            return match self.tag {
+               1 => Some("hc-better-user-tools.mic"),
+               2 => Some("hc-better-user-tools.radar"),
+               _ => None,
+            };
+         }
+         if self.owner != "hc-fake-voice" {
+            return None;
+         }
+         match self.tag {
+            1 => Some("hc-fake-voice.mute"),
+            2 => Some("hc-fake-voice.deafen"),
+            3 => Some("hc-fake-voice.camera"),
+            4 => Some("hc-fake-voice.stream"),
+            5 => Some("hc-fake-voice.game"),
+            6 => Some("hc-fake-voice.menu"),
+            _ => None,
+         }
+      }
+
+      fn listed(&self, choices: &[String]) -> bool {
+         let action = self.action();
+         choices
+            .iter()
+            .any(|item| item == &self.owner || Some(item.as_str()) == action)
+      }
+
+      fn priority(&self, order: &[String]) -> usize {
+         self
+            .action()
+            .and_then(|action| order.iter().position(|key| key == action))
+            .unwrap_or_else(|| rank(order, &self.owner))
+      }
+   }
+
+   type Colours = std::collections::BTreeMap<String, u32>;
+
+   fn colours(text: &str) -> Colours {
+      halocord_paths::panel::button_colours(text)
+         .unwrap_or_default()
+         .into_iter()
+         .map(|(id, _, argb)| (id.to_owned(), argb))
+         .collect()
+   }
+
+   fn override_fill(button: &Button, values: &Colours) -> Option<u32> {
+      button
+         .action()
+         .and_then(|id| values.get(id))
+         .or_else(|| values.get(&button.owner))
+         .copied()
+   }
+
    #[derive(Default)]
    struct Account {
-      buttons:       Vec<Button>,
+      buttons:          Vec<Button>,
       /// Indices in display order, with the ones that prefer the inline row
       /// marked. Rebuilt when membership or layout changes.
-      visible:       Vec<(usize, bool)>,
-      layout:        AccountLayoutSpec,
-      layout_id:     Option<u64>,
-      file_above:    bool,
-      file_chevrons: bool,
-      file_order:    Vec<String>,
-      file_inline:   Vec<String>,
+      visible:          Vec<(usize, bool)>,
+      layout:           AccountLayoutSpec,
+      layout_id:        Option<u64>,
+      file_above:       bool,
+      file_chevrons:    bool,
+      file_order:       Vec<String>,
+      file_inline:      Vec<String>,
+      explicit_inline:  bool,
+      active_colours:   Colours,
+      inactive_colours: Colours,
    }
 
    impl Account {
+      fn apply(&mut self, layout: AccountLayoutSpec) {
+         self.active_colours = colours(&layout.active_colours);
+         self.inactive_colours = colours(&layout.inactive_colours);
+         self.layout = layout;
+         self.refresh();
+      }
+
+      fn look(&self, button: &Button, radius: f32) -> Look {
+         let custom = if button.active {
+            override_fill(button, &self.active_colours)
+         } else {
+            override_fill(button, &self.inactive_colours)
+         };
+         Look {
+            radius,
+            custom,
+            fill: self.layout.fill,
+            active_fill: self
+               .layout
+               .active_fill
+               .filter(|_| button.listed(&self.layout.colorful)),
+            hover: self.layout.hover,
+         }
+      }
+
       fn refresh(&mut self) {
-         let split = self.layout.above.unwrap_or(self.file_above);
+         let mode = self.layout.position.as_deref();
+         let above = self.layout.above.unwrap_or(self.file_above);
          self.visible.clear();
          self
             .visible
             .extend(self.buttons.iter().enumerate().filter_map(|(i, button)| {
-               if self.layout.hidden.contains(&button.owner) {
+               if mode == Some("hidden") || button.listed(&self.layout.hidden) {
                   return None;
                }
-               let inline = !split || self.file_inline.contains(&button.owner);
+               let inline = match mode {
+                  Some("default") => true,
+                  Some("all_top" | "vertical" | "grid2" | "grid3") => false,
+                  Some("split_grid2" | "split_grid3" | "split_grid4" | "split_row") => {
+                     self.explicit_inline && button.listed(&self.file_inline)
+                  },
+                  _ => !above || button.listed(&self.file_inline),
+               };
                Some((i, inline))
             }));
+         // Mount order may change on a state toggle. Keep siblings beside the
+         // owner's first slot and use their event tag as a stable tie break.
+         let mut first = std::collections::HashMap::new();
+         for (i, button) in self.buttons.iter().enumerate() {
+            if button.action().is_some() {
+               first.entry(button.owner.as_str()).or_insert(i);
+            }
+         }
          self.visible.sort_by_key(|&(i, _)| {
-            let owner = &self.buttons[i].owner;
-            (
-               rank(&self.layout.order, owner),
-               rank(&self.file_order, owner),
-            )
+            let button = &self.buttons[i];
+            let position = button.priority(&self.layout.order);
+            let file = if position == self.layout.order.len() {
+               button.priority(&self.file_order)
+            } else {
+               0
+            };
+            let group = first.get(button.owner.as_str()).copied().unwrap_or(i);
+            (position, file, group, button.action().map(|_| button.tag))
          });
          #[cfg(x86_desktop)]
          CHEVRONS_HIDDEN.store(self.hide_chevrons(), Ordering::Release);
@@ -299,8 +407,7 @@ pub mod buttons {
       if account.layout == layout {
          return;
       }
-      account.layout = layout;
-      account.refresh();
+      account.apply(layout);
       drop(account);
       log::info!("account buttons: a plugin set the layout");
       crate::user_panel::redraw();
@@ -311,8 +418,7 @@ pub mod buttons {
       let mut account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
       if account.layout_id == Some(id) {
          account.layout_id = None;
-         account.layout = AccountLayoutSpec::default();
-         account.refresh();
+         account.apply(AccountLayoutSpec::default());
          drop(account);
          log::info!("account buttons: back to the file's layout");
          crate::user_panel::redraw();
@@ -372,7 +478,7 @@ pub mod buttons {
       match buttons.iter_mut().find(|known| known.id == button.id) {
          Some(known) if *known == button => None,
          Some(known) => {
-            let owner_changed = known.owner != button.owner;
+            let owner_changed = known.owner != button.owner || known.tag != button.tag;
             *known = button;
             Some(owner_changed)
          },
@@ -448,6 +554,7 @@ pub mod buttons {
       account.file_chevrons = chevrons;
       account.file_order = parse_order(&text);
       account.file_inline = parse_inline(&text);
+      account.explicit_inline = text.lines().any(|line| line.trim().starts_with("inline="));
       account.refresh();
       drop(account);
       log::info!(
@@ -815,18 +922,14 @@ pub mod buttons {
          } else {
             s.length(s.at.size[0], W_FULL);
             s.length(s.at.min_size[0], gpui_px(0.0));
+            if let Some(width) = sizes.grid_width(layout.position.as_deref()) {
+               s.length(s.at.max_size[0], gpui_rems(width));
+            }
             s.set(s.at.flex_wrap, FLEX_WRAP);
          }
       });
       for button in shown {
-         let look = Look {
-            radius:      sizes.radius,
-            fill:        layout.fill,
-            active_fill: layout
-               .active_fill
-               .filter(|_| layout.colorful.contains(&button.owner)),
-            hover:       layout.hover,
-         };
+         let look = account.look(button, sizes.radius);
          if let Some(mut cell) = icon_button_with(button, icon, pad, &look) {
             style_div(&mut cell, |s| {
                s.set(s.at.justify_content, CENTER);
@@ -924,6 +1027,18 @@ pub mod buttons {
          self.pad.mul_add(2.0, self.icon)
       }
 
+      // Cap the wrapping row, never widen a narrow sidebar to fit a grid.
+      fn grid_width(&self, mode: Option<&str>) -> Option<f32> {
+         let columns: f32 = match mode? {
+            "vertical" => 1.0,
+            "grid2" | "split_grid2" => 2.0,
+            "grid3" | "split_grid3" => 3.0,
+            "split_grid4" => 4.0,
+            _ => return None,
+         };
+         Some(columns.mul_add(self.side(), (columns - 1.0) * self.gap))
+      }
+
       fn native_side(&self) -> Option<f32> {
          let side = self.side();
          // A custom plug-in box can be smaller than the native glyph.
@@ -938,6 +1053,7 @@ pub mod buttons {
    /// How a plugin button's box looks beyond its icon.
    struct Look {
       radius:      f32,
+      custom:      Option<u32>,
       /// ARGB behind the button while it is off, unless the button has a
       /// background of its own.
       fill:        Option<u32>,
@@ -952,6 +1068,7 @@ pub mod buttons {
 
    const PLAIN: Look = Look {
       radius:      BUTTON_RADIUS_REMS,
+      custom:      None,
       fill:        None,
       active_fill: None,
       hover:       None,
@@ -1106,6 +1223,8 @@ pub mod buttons {
       let found = CLICKABLE.get()?;
       let button = Button {
          id,
+         tag: 0,
+         disabled: false,
          owner: String::new(),
          label: label.to_owned(),
          tint: None,
@@ -1123,21 +1242,52 @@ pub mod buttons {
       icon_button_with(button, icon_size, pad, &PLAIN)
    }
 
+   // Compare the WCAG contrast of black and white on an opaque override.
+   // Linearise each possible byte once rather than on every button draw.
+   fn contrasting_ink(fill: u32) -> u32 {
+      static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+         std::array::from_fn(|i| {
+            let s = f32::from(u8::try_from(i).unwrap_or_default()) / 255.0;
+            if s <= 0.04045 {
+               s / 12.92
+            } else {
+               ((s + 0.055) / 1.055).powf(2.4)
+            }
+         })
+      });
+      let [_, r, g, b] = fill.to_be_bytes();
+      let lum = 0.2126 * LINEAR[usize::from(r)]
+         + 0.7152 * LINEAR[usize::from(g)]
+         + 0.0722 * LINEAR[usize::from(b)];
+      if (lum + 0.05).powi(2) > 0.0525 {
+         0xFF00_0000
+      } else {
+         0xFFFF_FFFF
+      }
+   }
+
    fn icon_button_with(button: &Button, icon_size: u64, pad: u64, look: &Look) -> Option<RawDiv> {
-      const WHITE: u32 = 0xFFFF_FFFF;
       let active_fill = look.active_fill.filter(|_| button.active);
-      let color = if active_fill.is_some() {
-         gpui::argb_to_hsla(WHITE)
+      let color = if let Some(fill) = look.custom.or(active_fill) {
+         gpui::argb_to_hsla(contrasting_ink(fill))
       } else {
          button.tint.map_or_else(
             || crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().icon, None),
             gpui::argb_to_hsla,
          )
       };
-      let background = active_fill.or(button.background).or(look.fill);
+      let background = look
+         .custom
+         .or(active_fill)
+         .or(button.background)
+         .or(look.fill);
       let mut cell = h_row(0.0, false)?;
       style_div(&mut cell, |s| {
-         s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
+         if button.disabled {
+            s.float(s.at.opacity, 0.5);
+         } else {
+            s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
+         }
          // The hover box is rounded like a sounding button's background.
          s.lengths(&s.at.corner_radii, gpui_rems(look.radius));
          s.lengths(&s.at.padding, pad);
@@ -1146,7 +1296,7 @@ pub mod buttons {
          }
       });
       #[cfg(all(windows, x86_desktop))]
-      {
+      if !button.disabled {
          let palette = crate::mana_theme::sunbird_palette();
          crate::gpui::hover_background(
             &mut cell,
@@ -1173,7 +1323,9 @@ pub mod buttons {
          cell = push_div(cell, label);
       }
       // The id is never 0, so the data pointer is never null.
-      modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      if !button.disabled {
+         modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      }
       Some(cell)
    }
 
@@ -1194,14 +1346,18 @@ pub mod buttons {
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
       data: *const u8,
-      _event: *mut u8,
+      event: *mut u8,
       phase: u8,
       hitbox: *const c_void,
       window: *const c_void,
       _app: *mut u8,
    ) {
       let _ = panic::catch_unwind(|| {
-         if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
+         // SAFETY: GPUI hands this listener a live MouseDownEvent.
+         if phase == modal::PHASE_BUBBLE
+            && modal::hovered(hitbox, window)
+            && unsafe { gpui::left_press(event) }
+         {
             let id = data as u64;
             // GPUI draws the picker over the toast a press may raise, so it
             // closes through Discord's own Ctrl+G, as `gif_menu` does.
@@ -1496,12 +1652,171 @@ pub mod buttons {
       fn account_button(id: u64, owner: &str, icon: bool) -> Button {
          Button {
             id,
+            tag: 0,
+            disabled: false,
             owner: owner.to_owned(),
             label: "Button".to_owned(),
             tint: None,
             background: None,
             icon: icon.then_some("icon"),
             active: false,
+         }
+      }
+
+      #[test]
+      fn individual_voice_actions_take_precedence_and_follow_tag_changes() {
+         let mut account = Account {
+            buttons: (1_u32..=6)
+               .map(|tag| {
+                  let mut b = account_button(u64::from(tag), "hc-fake-voice", true);
+                  b.tag = tag;
+                  b
+               })
+               .collect(),
+            layout: AccountLayoutSpec {
+               position: Some("all_top".into()),
+               order: [
+                  "hc-fake-voice.deafen",
+                  "hc-fake-voice",
+                  "hc-fake-voice.mute",
+               ]
+               .map(String::from)
+               .to_vec(),
+               hidden: vec!["hc-fake-voice.camera".into()],
+               colorful: vec!["hc-fake-voice.mute".into()],
+               ..Default::default()
+            },
+            file_inline: vec!["hc-fake-voice".into()],
+            ..Default::default()
+         };
+         account.refresh();
+         assert_eq!(account.visible, [
+            (1, false),
+            (3, false),
+            (4, false),
+            (5, false),
+            (0, false)
+         ]);
+         assert!(account.buttons[0].listed(&account.layout.colorful));
+         assert!(!account.buttons[1].listed(&account.layout.colorful));
+         let mut peer = account_button(1, "hc-fake-voice", true);
+         peer.tag = 3;
+         assert_eq!(super::upsert(&mut account.buttons, peer), Some(true));
+         account.refresh();
+         assert_eq!(account.visible.len(), 4);
+         account.layout.hidden = vec!["hc-fake-voice".into()];
+         account.refresh();
+         assert!(account.visible.is_empty());
+      }
+
+      #[test]
+      fn a_reordered_mic_and_radar_keep_separate_colours_and_group_defaults() {
+         let mut mic = account_button(5, "hc-better-user-tools", true);
+         mic.tag = 1;
+         let mut radar = account_button(1, "hc-better-user-tools", true);
+         radar.tag = 2;
+         let mut account = Account {
+            buttons: vec![radar, account_button(8, "x", true), mic],
+            file_order: vec!["hc-better-user-tools.radar".into()],
+            ..Default::default()
+         };
+         account.apply(AccountLayoutSpec {
+            order: vec!["hc-better-user-tools".into()],
+            active_colours: "hc-better-user-tools=#FF0, hc-better-user-tools.mic=#123".into(),
+            inactive_colours: "hc-better-user-tools.radar=#00AAFF".into(),
+            ..Default::default()
+         });
+         assert_eq!(account.visible, [(2, true), (0, true), (1, true)]);
+         assert_eq!(
+            account.look(&account.buttons[0], 0.0).custom,
+            Some(0xFF00_AAFF)
+         );
+         assert_eq!(account.look(&account.buttons[2], 0.0).custom, None);
+         account.buttons[0].active = true;
+         account.buttons[2].active = true;
+         assert_eq!(
+            account.look(&account.buttons[0], 0.0).custom,
+            Some(0xFFFF_FF00)
+         );
+         assert_eq!(
+            account.look(&account.buttons[2], 0.0).custom,
+            Some(0xFF11_2233)
+         );
+         assert_eq!(super::contrasting_ink(0xFFFF_FF00), 0xFF00_0000);
+         assert_eq!(super::contrasting_ink(0xFF11_2233), 0xFFFF_FFFF);
+         account.apply(AccountLayoutSpec::default());
+         assert_eq!(account.look(&account.buttons[2], 0.0).custom, None);
+      }
+
+      #[test]
+      fn explicit_split_beats_legacy_inline_default_but_honours_file_exceptions() {
+         let mut account = Account {
+            buttons: vec![account_button(1, "hc-fake-voice", true)],
+            file_inline: parse_inline("above=1"),
+            ..Default::default()
+         };
+         account.apply(AccountLayoutSpec {
+            position: Some("split_grid2".into()),
+            ..Default::default()
+         });
+         assert_eq!(account.visible, [(0, false)]);
+         account.explicit_inline = true;
+         account.refresh();
+         assert_eq!(account.visible, [(0, true)]);
+      }
+
+      #[test]
+      fn layouts_limit_width_and_leave_the_native_controls_alone() {
+         let mut account = Account {
+            explicit_inline: true,
+            buttons: vec![
+               account_button(1, "other", true),
+               account_button(2, "hc-fake-voice", true),
+            ],
+            file_inline: vec!["hc-fake-voice".into()],
+            ..Default::default()
+         };
+         let sizes = AccountSizes::of(&account.layout);
+         for (mode, width) in [
+            ("grid2", Some(4.5)),
+            ("grid3", Some(7.0)),
+            ("vertical", Some(2.0)),
+            ("split_grid2", Some(4.5)),
+            ("split_grid3", Some(7.0)),
+            ("split_grid4", Some(9.5)),
+            ("all_top", None),
+            ("split_row", None),
+            ("default", None),
+            ("hidden", None),
+         ] {
+            account.layout.position = Some(mode.into());
+            account.refresh();
+            assert_eq!(sizes.grid_width(Some(mode)), width, "{mode}");
+            match mode {
+               "hidden" => assert!(account.visible.is_empty()),
+               "default" => assert_eq!(account.visible, [(0, true), (1, true)]),
+               _ if mode.starts_with("split_") => {
+                  assert_eq!(account.visible, [(0, false), (1, true)])
+               },
+               _ => assert_eq!(account.visible, [(0, false), (1, false)]),
+            }
+         }
+      }
+
+      #[test]
+      fn secondary_button_and_missing_mouse_events_are_ignored() {
+         use crate::gpui::left_press;
+         let mut event = [0_u8; 32];
+         // SAFETY: the buffer covers the mouse button byte. Null is explicitly
+         // accepted.
+         unsafe {
+            assert!(!left_press(std::ptr::null()));
+            for byte in [0, 1, 3, 4, u8::MAX] {
+               event[0x10] = byte;
+               assert!(!left_press(event.as_ptr()));
+            }
+            event[0x10] = 2;
+            assert!(left_press(event.as_ptr()));
          }
       }
 

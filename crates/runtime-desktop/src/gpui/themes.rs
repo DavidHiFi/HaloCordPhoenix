@@ -669,7 +669,8 @@ fn editor_dialog(editor: &Editor) -> crate::modal::PageModalSpec {
       color: None,
    }));
    root.children.push(node(EDITOR_KEY, PageKind::Input {
-      text: editor.text.clone(),
+      revision:    0,
+      text:        editor.text.clone(),
       placeholder: placeholder.to_owned(),
       search: false,
       multiline: true,
@@ -1174,6 +1175,7 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
 fn field(key: u32, text: String, placeholder: String) -> PageNode {
    if crate::modal::has_entities() {
       node(key, PageKind::Input {
+         revision: 0,
          text,
          placeholder,
          search: false,

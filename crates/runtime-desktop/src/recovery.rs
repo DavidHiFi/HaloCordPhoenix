@@ -149,7 +149,11 @@ fn run() {
 /// Spawns the launcher to start Discord again once this process exits, then
 /// exits. Returns only when it could not.
 pub fn restart() -> Result<(), String> {
-   let launcher = phoenix_ui_desktop::launcher().ok_or("the HaloCord Phoenix launcher is not installed")?;
+   if !phoenix_runtime::flush_settings() {
+      return Err("HaloCord couldn't save your settings. Check disk space and try again.".into());
+   }
+   let launcher =
+      phoenix_ui_desktop::launcher().ok_or("the HaloCord Phoenix launcher is not installed")?;
    spawn_after_exit(&launcher, std::process::id())
       .map_err(|err| format!("{}: {err}", launcher.display()))?;
    std::process::exit(0);

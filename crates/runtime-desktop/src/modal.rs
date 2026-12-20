@@ -179,6 +179,14 @@ pub type OnPress = Arc<dyn Fn() + Send + Sync>;
 /// A section inside a native GPUI page modal (`phoenix.ui.openPage`).
 #[derive(Clone)]
 pub enum ModalSection {
+   /// Capture the native field at click time. Its last on_change might still
+   /// be queued behind the click, or waiting for the next render.
+   FieldActions {
+      field:    String,
+      revision: u64,
+      submit:   Arc<dyn Fn(String) + Send + Sync>,
+      cancel:   OnPress,
+   },
    Buttons {
       title:   Option<String>,
       buttons: Vec<ModalButton>,
@@ -764,6 +772,7 @@ impl Transition {
 
 struct RenderFrame {
    snapshot:    Snapshot,
+   stable_page: Option<u64>,
    progress:    f32,
    animating:   bool,
    interactive: bool,
@@ -771,6 +780,7 @@ struct RenderFrame {
 }
 
 struct ModalState {
+   stable_page: Option<u64>,
    active:      Option<ActiveModal>,
    closing:     Option<ActiveModal>,
    transition:  Option<Transition>,
@@ -778,8 +788,50 @@ struct ModalState {
 }
 
 impl ModalState {
+   fn contains_page(&self, current: u64) -> bool {
+      matches!(&self.active,
+         Some(ActiveModal::Page {id,..}
+            | ActiveModal::Choice {under:Some((id,_)),..}
+            | ActiveModal::InstallUrl(InstallUrlModal{under:Some((id,_)),..})
+            | ActiveModal::CodeEditor(CodeEditorModal{under:Some((id,_)),..}))
+         if *id == current)
+   }
+
+   // Only a previously accepted job can update a page under a dialog.
+   // Clicks still need a visible page with the matching id.
+   fn complete(&mut self, current: u64, next: u64, spec: PageModalSpec) -> bool {
+      match &mut self.active {
+         Some(
+            ActiveModal::Choice {
+               under: Some(slot), ..
+            }
+            | ActiveModal::InstallUrl(InstallUrlModal {
+               under: Some(slot), ..
+            })
+            | ActiveModal::CodeEditor(CodeEditorModal {
+               under: Some(slot), ..
+            }),
+         ) if slot.0 == current => {
+            *slot = (next, spec);
+            self.stable_page = Some(next);
+            true
+         },
+         _ => self.advance(current, next, spec),
+      }
+   }
+
+   fn advance(&mut self, current: u64, next: u64, spec: PageModalSpec) -> bool {
+      if !matches!(&self.active, Some(ActiveModal::Page {id,..}) if *id==current) {
+         return false;
+      }
+      self.active = Some(ActiveModal::Page { id: next, spec });
+      self.stable_page = Some(next);
+      true
+   }
+
    const fn empty() -> Self {
       Self {
+         stable_page: None,
          active:      None,
          closing:     None,
          transition:  None,
@@ -846,6 +898,10 @@ impl ModalState {
             None => (1.0, false),
          };
          return Some(RenderFrame {
+            stable_page: match active {
+               ActiveModal::Page { id, .. } if self.stable_page == Some(*id) => Some(*id),
+               _ => None,
+            },
             snapshot: snapshot_modal(active, true),
             progress,
             animating,
@@ -864,6 +920,7 @@ impl ModalState {
          return None;
       }
       Some(RenderFrame {
+         stable_page: None,
          snapshot: snapshot_modal(closing, false),
          progress,
          animating: true,
@@ -1042,11 +1099,12 @@ static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
 /// A page's text box, with the text last seen in it, and whether it waits to
 /// be filled from its section's `initial`.
 struct PageFieldState {
-   entity: RawEntity,
-   seen:   String,
-   refill: bool,
+   entity:   RawEntity,
+   seen:     String,
+   refill:   bool,
+   revision: u64,
    /// The value last set, so the first read can tell it from a user edit.
-   written: Option<String>,
+   written:  Option<String>,
 }
 
 /// Page text boxes by section id, kept while Discord runs.
@@ -1153,6 +1211,7 @@ fn ensure_page_field(
          entity,
          seen: String::new(),
          refill: true,
+         revision: 0,
          written: None,
       });
    }
@@ -1225,6 +1284,7 @@ pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> 
 
 #[derive(Clone)]
 enum ModalAction {
+   SubmitField(String, u64, Arc<dyn Fn(String) + Send + Sync>),
    Close,
    PageButton(Arc<dyn Fn() + Send + Sync>),
    Switch(Arc<dyn Fn(bool) + Send + Sync>),
@@ -1236,20 +1296,71 @@ enum ModalAction {
    SubmitInstallUrl,
 }
 
-static MODAL_ACTIONS: LazyLock<Mutex<Vec<ModalAction>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+// The native callback carries a u64. Reusing a slot after navigation made
+// queued clicks operate on a different button in the next frame.
+#[derive(Default)]
+struct FrameActions {
+   base:    u64,
+   page:    Option<u64>,
+   entries: Vec<ModalAction>,
+}
+
+impl FrameActions {
+   fn begin(&mut self, page: Option<u64>) {
+      // Clients pages are immutable. Keep callbacks for cached views
+      // until navigation, even if another frame redraws the same page.
+      if page.is_none() || self.page != page {
+         self.clear();
+         self.page = page;
+      }
+   }
+
+   fn clear(&mut self) {
+      self.page = None;
+      self.base = self.base.wrapping_add(self.entries.len() as u64);
+      self.entries.clear();
+   }
+
+   fn register(&mut self, action: ModalAction) -> u64 {
+      if self.page.is_some()
+         && let Some(index) = self.entries.iter().position(|existing| {
+            match (existing, &action) {
+               (ModalAction::Close, ModalAction::Close) => true,
+               (ModalAction::PageButton(a), ModalAction::PageButton(b)) => Arc::ptr_eq(a, b),
+               (ModalAction::SubmitField(_, i, a), ModalAction::SubmitField(_, j, b)) => {
+                  i == j && Arc::ptr_eq(a, b)
+               },
+               _ => false,
+            }
+         })
+      {
+         return self.base.wrapping_add(index as u64);
+      }
+      let id = self.base.wrapping_add(self.entries.len() as u64);
+      self.entries.push(action);
+      id
+   }
+
+   fn get(&self, id: u64) -> Option<ModalAction> {
+      let index = usize::try_from(id.checked_sub(self.base)?).ok()?;
+      self.entries.get(index).cloned()
+   }
+}
+
+static MODAL_ACTIONS: LazyLock<Mutex<FrameActions>> = LazyLock::new(Mutex::default);
 
 fn register_modal_action(action: ModalAction) -> u64 {
-   let mut list = MODAL_ACTIONS.lock().unwrap_or_else(PoisonError::into_inner);
-   let id = list.len() as u64;
-   list.push(action);
-   id
+   MODAL_ACTIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .register(action)
 }
 
 fn lookup_modal_action(id: u64) -> Option<ModalAction> {
-   let list = MODAL_ACTIONS.lock().unwrap_or_else(PoisonError::into_inner);
-   usize::try_from(id)
-      .ok()
-      .and_then(|idx| list.get(idx).cloned())
+   MODAL_ACTIONS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .get(id)
 }
 
 // ---------------------------------------------------------------------------
@@ -1633,13 +1744,21 @@ pub fn submit_on_enter(app: *mut c_void) -> bool {
       Some(ActiveModal::Page { spec, .. }) if !spec.sections.iter().any(multiline) => {
          let Some(primary) = spec.sections.iter().find_map(|section| {
             match section {
-               ModalSection::Footer(buttons) => buttons.iter().find(|button| button.primary),
+               // Save and Cancel are native focusable buttons. Never
+               // intercept Enter for a name page with Cancel selected.
+               ModalSection::FieldActions { .. } => None,
+               ModalSection::Footer(buttons) => {
+                  buttons
+                     .iter()
+                     .find(|button| button.primary)
+                     .map(|button| ModalAction::PageButton(Arc::clone(&button.on_press)))
+               },
                _ => None,
             }
          }) else {
             return false;
          };
-         ModalAction::PageButton(Arc::clone(&primary.on_press))
+         primary
       },
       _ => return false,
    };
@@ -1666,6 +1785,13 @@ fn multiline(section: &ModalSection) -> bool {
 /// What a modal button or Enter does, with the live `app` for reading fields.
 fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
+      ModalAction::SubmitField(id, revision, submit) => {
+         if let Some(label) = field_at_submit(app, &id, revision) {
+            page_work(move || submit(label));
+         } else {
+            phoenix_ui_desktop::toast("Couldn’t read the name. Try saving again.");
+         }
+      },
       ModalAction::Close => close_active(),
       ModalAction::PageButton(cb) => page_work(move || cb()),
       ModalAction::Switch(_) | ModalAction::Select(_) => {},
@@ -1934,6 +2060,39 @@ fn uncover(closing: &ActiveModal) -> Option<ActiveModal> {
       },
       _ => None,
    }
+}
+
+/// A late result may only navigate from the same, still-visible page.
+pub(crate) fn page_visible(id: u64) -> bool {
+   matches!(active_modal().active.as_ref(), Some(ActiveModal::Page { id: cur, .. }) if *cur == id)
+}
+
+pub(crate) fn page_present(id: u64) -> bool {
+   active_modal().contains_page(id)
+}
+
+pub(crate) fn finish_page(current: u64, build: impl FnOnce(u64) -> PageModalSpec) -> Option<u64> {
+   let next = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
+   let spec = build(next);
+   if !active_modal().complete(current, next, spec) {
+      return None;
+   }
+   refresh_overlays();
+   Some(next)
+}
+
+/// Move to a fresh screen in the same modal, invalidating earlier callbacks.
+/// For pages without a close hook. Build the screen outside the modal lock.
+pub(crate) fn advance_page(current: u64, build: impl FnOnce(u64) -> PageModalSpec) -> Option<u64> {
+   let next = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
+   let spec = build(next);
+   let mut modal = active_modal();
+   if !modal.advance(current, next, spec) {
+      return None;
+   }
+   drop(modal);
+   refresh_overlays();
+   Some(next)
 }
 
 /// Swaps the sections of page `id`, on screen or under a choose dialog.
@@ -3388,6 +3547,33 @@ fn build_page_body(
    gpui::style_div(&mut body, |s| s.length(s.at.size[0], W_FULL));
    for (sec_idx, section) in spec.sections.iter().enumerate() {
       match section {
+         ModalSection::FieldActions {
+            field,
+            revision,
+            submit,
+            cancel,
+         } => {
+            let mut row = gpui::h_row(8.0, false)?;
+            if has_entities() {
+               row = push_modal_button(
+                  row,
+                  "hc-field-save",
+                  "Save",
+                  BtnVariant::Primary,
+                  BtnSize::Small,
+                  ModalAction::SubmitField(field.clone(), *revision, Arc::clone(submit)),
+               );
+            }
+            row = push_modal_button(
+               row,
+               "hc-field-cancel",
+               "Cancel",
+               BtnVariant::Secondary,
+               BtnSize::Small,
+               ModalAction::PageButton(Arc::clone(cancel)),
+            );
+            body = gpui::push_div(body, row);
+         },
          ModalSection::Buttons { title, buttons } => {
             let mut block = titled_block(8.0, None, title.as_deref())?;
             let mut row = gpui::h_row(8.0, false)?;
@@ -3524,6 +3710,18 @@ fn build_page_body(
             let field = PageFieldSpec {
                id,
                initial,
+               revision: spec
+                  .sections
+                  .iter()
+                  .find_map(|section| {
+                     match section {
+                        ModalSection::FieldActions {
+                           field, revision, ..
+                        } if field == id => Some(*revision),
+                        _ => None,
+                     }
+                  })
+                  .unwrap_or_default(),
                placeholder: "",
                multiline: *multiline,
                on_change,
@@ -3693,10 +3891,11 @@ impl Tree<'_> {
          } => self.button(node, label, *style, *active, *disabled),
          PageKind::Input {
             text,
+            revision,
             placeholder,
             multiline,
             ..
-         } => self.input(node, text, placeholder, *multiline),
+         } => self.input(node, text, placeholder, *multiline, *revision),
          PageKind::Toggle { label, on } => {
             let on_event = Arc::clone(self.on_event);
             let key = node.key;
@@ -4014,6 +4213,7 @@ impl Tree<'_> {
       text: &str,
       placeholder: &str,
       multiline: bool,
+      revision: u64,
    ) -> Option<RawDiv> {
       let on_event = Arc::clone(self.on_event);
       let key = node.key;
@@ -4023,6 +4223,7 @@ impl Tree<'_> {
       let field = PageFieldSpec {
          id: &id,
          initial: text,
+         revision,
          // A GPUI field keeps its placeholder as a static `SharedString`.
          placeholder: gpui::intern_str(placeholder),
          multiline,
@@ -4075,10 +4276,29 @@ const fn align_items(align: Align) -> u8 {
    }
 }
 
+/// Read the field while the live app is available, before queuing the save.
+fn field_at_submit(app: *mut c_void, id: &str, revision: u64) -> Option<String> {
+   if app.is_null() {
+      return None;
+   }
+   let entity = {
+      let fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      let field = fields.get(id)?;
+      if field.refill || field.revision != revision {
+         return None;
+      }
+      field.entity
+   };
+   // SAFETY: only invoked on GPUI's native press or Enter callback with
+   // that event's live app. The field and modal locks have been released.
+   unsafe { read_field_text(app, &entity) }
+}
+
 /// What [`page_field`] draws and reports to.
 struct PageFieldSpec<'a> {
    id:          &'a str,
    initial:     &'a str,
+   revision:    u64,
    placeholder: &'static str,
    multiline:   bool,
    on_change:   &'a Arc<dyn Fn(String) + Send + Sync>,
@@ -4121,8 +4341,8 @@ fn field_block(
 }
 
 /// Section `id`'s text box: made and filled with `initial` the first time,
-/// filled again after [`refill_page_fields`], and its text handed to
-/// `on_change` whenever it differs from the last frame's.
+/// filled again after [`refill_page_fields`] or a plugin write, and its text
+/// handed to `on_change` whenever it differs from the last frame's.
 unsafe fn page_field(
    window: *mut c_void,
    app: *mut c_void,
@@ -4131,6 +4351,7 @@ unsafe fn page_field(
    let PageFieldSpec {
       id,
       initial,
+      revision,
       placeholder,
       multiline,
       on_change,
@@ -4141,10 +4362,7 @@ unsafe fn page_field(
    let (entity, refill) = {
       let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
       let field = fields.get_mut(id)?;
-      let refill = field.refill;
-      if refill {
-         field.refill = false;
-      }
+      let refill = take_refill(&mut field.refill, &mut field.revision, revision);
       let entity = field.entity;
       drop(fields);
       (entity, refill)
@@ -4256,6 +4474,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
    let RenderFrame {
       snapshot: modal_snapshot,
+      stable_page,
       progress,
       animating,
       interactive,
@@ -4268,7 +4487,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    MODAL_ACTIONS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .clear();
+      .begin(stable_page);
    let append = |div: &mut RawDiv, child: RawDiv| {
       *div = gpui::push_div(std::mem::replace(div, RawDiv::zeroed()), child);
    };
@@ -4625,8 +4844,129 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    Some(gpui::push_div(scrim, card))
 }
 
+// Distinguish a plugin's set_input or reset from the next draw of a
+// user's draft. Only the field whose version changed needs refilling.
+fn take_refill(force: &mut bool, applied: &mut u64, requested: u64) -> bool {
+   let changed = std::mem::replace(applied, requested) != requested;
+   std::mem::take(force) || changed
+}
+
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn same_manager_view_keeps_cached_buttons_until_navigation() {
+      use super::{
+         FrameActions,
+         ModalAction,
+      };
+      let mut actions = FrameActions::default();
+      let click: super::OnPress = std::sync::Arc::new(|| {});
+      actions.begin(Some(41));
+      let old = actions.register(ModalAction::PageButton(click.clone()));
+      for _ in 0..500 {
+         actions.begin(Some(41));
+         assert_eq!(
+            old,
+            actions.register(ModalAction::PageButton(click.clone()))
+         );
+         actions.register(ModalAction::Close);
+      }
+      assert_eq!(actions.entries.len(), 2);
+      actions.begin(Some(42));
+      assert_ne!(old, actions.register(ModalAction::PageButton(click)));
+      assert!(actions.get(old).is_none());
+      actions.begin(None);
+      let once = actions.register(ModalAction::Close);
+      actions.begin(None);
+      assert!(actions.get(once).is_none());
+   }
+
+   #[test]
+   fn covered_progress_can_finish_without_dismissing_a_dialog() {
+      use super::{
+         ActiveModal,
+         Choice,
+         ModalState,
+         PageModalSpec,
+         uncover,
+      };
+      let page = |title: &str| {
+         PageModalSpec {
+            title:    title.into(),
+            sections: vec![],
+         }
+      };
+      let mut state = ModalState::empty();
+      state.active = Some(ActiveModal::Choice {
+         spec:   page("Question"),
+         choice: std::sync::Arc::new(Choice::new()),
+         under:  Some((3, page("Opening"))),
+      });
+      assert!(state.contains_page(3));
+      assert!(!state.advance(3, 4, page("Stale click")));
+      assert!(state.complete(3, 5, page("Clients")));
+      assert!(!state.complete(3, 6, page("Late result")));
+      assert!(state.contains_page(5));
+      let dialog = state.active.as_ref().unwrap();
+      assert!(matches!(dialog, ActiveModal::Choice { spec, .. } if spec.title=="Question"));
+      assert!(
+         matches!(uncover(dialog), Some(ActiveModal::Page { id:5,spec }) if spec.title=="Clients")
+      );
+   }
+
+   #[test]
+   fn queued_action_never_hits_the_next_frames_button() {
+      let mut actions = super::FrameActions::default();
+      let previous = actions.register(super::ModalAction::Close);
+      actions.clear();
+      let current = actions.register(super::ModalAction::TogglePreview);
+      assert!(actions.get(previous).is_none());
+      assert!(matches!(
+         actions.get(current),
+         Some(super::ModalAction::TogglePreview)
+      ));
+      for _ in 0..1000 {
+         actions.clear();
+         actions.register(super::ModalAction::Close);
+      }
+      assert_eq!(actions.entries.len(), 1);
+      assert!(actions.get(current).is_none());
+   }
+
+   #[test]
+   fn old_confirmation_second_click_and_late_worker_cannot_advance() {
+      let mut state = super::ModalState::empty();
+      let page = || {
+         super::PageModalSpec {
+            title:    "Clients".into(),
+            sections: vec![],
+         }
+      };
+      state.active = Some(super::ActiveModal::Page {
+         id:   1,
+         spec: page(),
+      });
+      assert!(state.advance(1, 2, page()));
+      assert!(!state.advance(1, 3, page()));
+      assert!(state.advance(2, 4, page()));
+      assert!(!state.advance(2, 5, page()));
+      state.active = None;
+      assert!(!state.advance(4, 6, page()));
+      assert!(state.active.is_none());
+   }
+
+   #[test]
+   fn field_reloads_only_on_explicit_writes_and_reset() {
+      let (mut reset, mut a, mut b) = (true, 0, 0);
+      assert!(super::take_refill(&mut reset, &mut a, 0));
+      assert!(!super::take_refill(&mut reset, &mut a, 0));
+      assert!(super::take_refill(&mut reset, &mut a, 2));
+      assert!(!super::take_refill(&mut reset, &mut b, 0));
+      assert!(!super::take_refill(&mut reset, &mut a, 2));
+      reset = true;
+      assert!(super::take_refill(&mut reset, &mut a, 2));
+   }
+
    #[test]
    fn coalesce_folds_whitespace_and_same_colors() {
       let tokens = [

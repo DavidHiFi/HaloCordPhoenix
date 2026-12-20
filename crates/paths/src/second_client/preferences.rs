@@ -32,6 +32,7 @@ enum Rule {
    Boolean,
    Number(f64, f64),
    Choice(&'static [&'static str]),
+   ShortcutLabel,
    Rgb,
    PanelBackground,
    PaletteColour,
@@ -102,12 +103,17 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       ("hc-voice-buttons", "whichNameToShow") => Choice(&["both", "global", "username"]),
       ("hc-voice-buttons", "showButtonsSelf") => Choice(&["display", "hide", "disable"]),
       ("hc-voice-buttons", "buttonPosition") => Choice(&["left", "right"]),
+      ("hc-direct-message-opener", "button") => Choice(&["header", "account", "none"]),
+      ("hc-bulk-friend-remove", "spot") => Choice(&["header", "account", "both"]),
+      ("hc-halo-clips", "showWhen") => Choice(&["call", "always"]),
+      ("hc-plugins-shortcut", "buttonLabel") => Rule::ShortcutLabel,
 
       (
          "hc-fake-voice",
          "muteButton" | "deafenButton" | "cameraButton" | "fakesButton" | "streamButton"
          | "gameButton",
       )
+      | ("hc-halo-clips", "showClip" | "showRecord")
       | ("hc-better-user-tools", "micLoopbackButton" | "offTheRadarButton")
       | ("hc-stereo-loader", "showStereoModeButton")
       | ("hc-plugins-shortcut" | "hc-halo-stream-proof", "showAccountShortcut")
@@ -212,6 +218,19 @@ impl Rule {
    fn accept(self, value: &Value) -> Option<Value> {
       match self {
          Self::Boolean => value.as_bool().map(Value::Bool),
+         Self::ShortcutLabel => {
+            let label = value.as_str()?;
+            // Only a short single-line button name belongs on another
+            // profile. Exclude IDs, paths, links and formatting controls.
+            (label.chars().count() <= 32
+               && !label
+                  .split(|ch: char| !ch.is_ascii_digit())
+                  .any(|n| n.len() >= 15)
+               && label
+                  .chars()
+                  .all(|ch| ch.is_alphanumeric() || " -_&'’()".contains(ch)))
+            .then(|| Value::from(label))
+         },
          Self::Number(min, max) => {
             value
                .as_f64()
@@ -352,6 +371,35 @@ mod tests {
 
    use super::*;
    use crate::second_client::tests::Fixture;
+
+   #[test]
+   fn copies_button_placement_without_clip_data_or_contact_lists() {
+      let source = json!({"settings":{
+         "hc-direct-message-opener":{"button":"account","recipient":"private"},
+         "hc-bulk-friend-remove":{"spot":"both","accounts":["private"]},
+         "hc-halo-clips":{"showWhen":"call","showClip":true,"showRecord":false,"directory":"private"},
+         "hc-plugins-shortcut":{"buttonLabel":"My plug-ins","title":"private"}
+      }});
+      assert_eq!(
+         plugin_settings(&source),
+         json!({
+            "hc-direct-message-opener":{"button":"account"},
+            "hc-bulk-friend-remove":{"spot":"both"},
+            "hc-halo-clips":{"showWhen":"call","showClip":true,"showRecord":false},
+            "hc-plugins-shortcut":{"buttonLabel":"My plug-ins"}
+         })
+      );
+      for bad in [
+         "https://example.org",
+         "123456789012345678",
+         "a\nb",
+         "x\u{202e}bad",
+         "a@b.example",
+         "abcdefghijklmnopqrstuvwxyz1234567",
+      ] {
+         assert_eq!(Rule::ShortcutLabel.accept(&json!(bad)), None);
+      }
+   }
 
    #[test]
    fn individual_colours_import_without_copying_arbitrary_text() {

@@ -403,6 +403,35 @@ fn check_data(data: &Path) -> Result<()> {
    Ok(())
 }
 
+/// Show an existing tray window. A stale tray row must never install or
+/// launch a profile that has since closed.
+pub fn show_profile(number: u32) -> Result<()> {
+   let (base, current) = profiles::context()?;
+   if number == current || number < 2 {
+      return Err(PROFILE);
+   }
+   show_existing(&base, number)
+}
+
+fn show_existing(base: &Path, number: u32) -> Result<()> {
+   let (root, _guard) = profiles::existing(base, number)?;
+   let local = root.join("Local");
+   let data = local.join("DiscordPhoenix");
+   let app = data.join("client");
+   for dir in [&local, &data, &app] {
+      if !plain(dir, true)? {
+         return Err(PROFILE);
+      }
+   }
+   let snapshot = windows::Snapshot::capture()?;
+   match snapshot.client(&app) {
+      Some((image, ClientState::Hidden)) if windows::reopen_tray(image)? => Ok(()),
+      Some((_, ClientState::Open)) => Ok(()),
+      Some(_) => Err(BUSY),
+      None => Err("That window has closed. Choose Open to start it again."),
+   }
+}
+
 /// Refresh appearance only on explicit request from the main client.
 /// A private profile must already exist, be closed and have finished migration.
 pub fn copy_panel(number: u32) -> Result<()> {
@@ -411,6 +440,22 @@ pub fn copy_panel(number: u32) -> Result<()> {
       return Err("Copy a layout from the main HaloCord window.");
    }
    copy_panel_from(&base, number)
+}
+
+/// Add absent catalog plugins and unmodified bundled themes to a closed
+/// client. Returns the number of plugins and themes added, respectively.
+pub fn copy_missing(number: u32) -> Result<(usize, usize)> {
+   let (base, current) = profiles::context()?;
+   if current != 1 || number < 2 {
+      return Err("Copy plugins and themes from the main HaloCord window.");
+   }
+   let main = main_origin(&base, 1)?;
+   if !plain(&main.data, true)? {
+      return Err(PROFILE);
+   }
+   with_closed_peer(&base, number, |settings| {
+      appearance::copy_missing_packages(&main.data, settings)
+   })
 }
 
 /// Serialise a private launcher, including a native restart, with profile
@@ -535,9 +580,11 @@ fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usi
       {
          return Err(BUSY);
       }
-      appearance::import_panel(&dest, values)?;
+      appearance::import_panel(&dest, values, &settings)?;
    } else {
-      with_closed_peer(base, number, |dest| appearance::import_panel(dest, values))?;
+      with_closed_peer(base, number, |dest| {
+         appearance::import_panel(dest, values, &settings)
+      })?;
    }
    Ok(values.len())
 }
@@ -631,6 +678,20 @@ mod tests {
       fn drop(&mut self) {
          fs::remove_dir_all(&self.0).unwrap();
       }
+   }
+
+   #[test]
+   fn show_refuses_a_stale_tray_row_without_preparing_another_client() {
+      let f = Fixture::new();
+      let prep = prepare(&f.0).unwrap();
+      let image = prep.image.clone();
+      let number = prep.number;
+      drop(prep);
+      fs::write(&image, b"old private program").unwrap();
+      assert!(show_existing(&f.0, number).unwrap_err().contains("closed"));
+      assert_eq!(fs::read(image).unwrap(), b"old private program");
+      assert!(show_existing(&f.0, 1).is_err());
+      assert!(show_existing(&f.0, 999).is_err());
    }
 
    #[test]

@@ -1,7 +1,19 @@
 //! Native entry point even when the layout plugin is off or its button is
 //! hidden. Read the plugin registry on open or an explicit action, never on a
 //! frame.
-use std::sync::Arc;
+use std::{
+   sync::{
+      Arc,
+      atomic::{
+         AtomicBool,
+         Ordering,
+      },
+   },
+   time::{
+      Duration,
+      Instant,
+   },
+};
 
 use phoenix_runtime::{
    Control,
@@ -88,9 +100,13 @@ fn has_editor(p: &PluginInfo) -> bool {
          .any(|s| s.key == EDIT && matches!(s.control, Control::Button))
 }
 
-fn open_editor(id: u64, enable: bool) {
-   if enable {
-      phoenix_runtime::set_enabled(EDITOR, true);
+fn open_editor(id: u64) {
+   if !modal::page_visible(id) {
+      return;
+   }
+   if phoenix_runtime::wasm::host().is_some_and(|h| h.initializing(EDITOR)) {
+      change(id, EDITOR.to_owned(), true, true);
+      return;
    }
    let plugins = phoenix_runtime::plugins();
    let Some(p) = plugins.iter().find(|p| p.name == EDITOR) else {
@@ -107,15 +123,121 @@ fn open_editor(id: u64, enable: bool) {
    crate::settings::refresh();
 }
 
+// Compiling a plugin and waiting for its first mount must not hold the page
+// event queue. Serialise activations, including a repeated click on an old row.
+static STARTING: AtomicBool = AtomicBool::new(false);
+struct Startup;
+impl Drop for Startup {
+   fn drop(&mut self) {
+      STARTING.store(false, Ordering::Release);
+   }
+}
+
+fn change(id: u64, owner: String, on: bool, edit: bool) {
+   if !modal::page_visible(id)
+      || STARTING
+         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+         .is_err()
+   {
+      return;
+   }
+   let guard = Startup;
+   let message = if edit {
+      "Opening Panel Layout…"
+   } else if on {
+      "Starting plugin…"
+   } else {
+      "Turning off plugin…"
+   };
+   if !modal::replace_page(id, PageModalSpec {
+      title:    "User panel".into(),
+      sections: vec![ModalSection::Text {
+         title: None,
+         text:  message.into(),
+      }],
+   }) {
+      return;
+   }
+   if std::thread::Builder::new()
+      .name("halocord-panel".into())
+      .spawn(move || {
+         let _guard = guard;
+         phoenix_runtime::set_enabled(&owner, on);
+         let started = Instant::now();
+         while on && phoenix_runtime::wasm::host().is_some_and(|h| h.initializing(&owner)) {
+            if !modal::page_visible(id) {
+               return;
+            }
+            if started.elapsed() >= Duration::from_secs(5) {
+               let mut panel = build(id, &phoenix_runtime::plugins(), &account_owners());
+               panel.sections.insert(0, ModalSection::Text {
+                  title: None,
+                  text:  "Still starting. Choose Refresh to check again.".into(),
+               });
+               modal::replace_page(id, panel);
+               return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+         }
+         if modal::page_visible(id) {
+            // Restore a working page before dispatching an asynchronous editor
+            // action.
+            refresh(id);
+            if edit {
+               open_editor(id);
+            } else {
+               crate::settings::refresh();
+            }
+         }
+      })
+      .is_err()
+   {
+      refresh(id);
+   }
+}
+
+fn can_stop_solo(p: &PluginInfo) -> bool {
+   p.name == "hc-solo-audio"
+      && p.state.is_on()
+      && p.state.error().is_none()
+      && p
+         .settings
+         .iter()
+         .any(|s| s.key == "stopSoloAudio" && matches!(s.control, Control::Button))
+}
+
+fn audio_guidance(p: &PluginInfo) -> Option<&'static str> {
+   if !p.state.is_on() || p.state.error().is_some() {
+      return None;
+   }
+   match p.name.as_str() {
+      "hc-solo-audio" if can_stop_solo(p) => {
+         Some("Restore everyone’s volume before switching Solo Audio off.")
+      },
+      "hc-solo-audio" => {
+         Some("Stop solo listening from the panel before switching this plugin off.")
+      },
+      "hc-stereo-loader"
+         if p
+            .settings
+            .iter()
+            .any(|s| s.key == "enabled" && matches!(s.control, Control::Switch(true))) =>
+      {
+         Some("Switch off Stereo Loader in its settings before turning off the plugin.")
+      },
+      _ => None,
+   }
+}
+
 fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
    let layout = plugins.iter().find(|p| p.name == EDITOR);
    let primary = match layout {
       Some(p) if p.state.supported() && !p.state.is_on() => {
          page_button("Turn on and edit layout", true, move || {
-            open_editor(id, true)
+            change(id, EDITOR.into(), true, true)
          })
       },
-      Some(p) if has_editor(p) => page_button("Edit layout", true, move || open_editor(id, false)),
+      Some(p) if has_editor(p) => page_button("Edit layout", true, move || open_editor(id)),
       Some(_) => {
          page_button("Panel Layout settings", true, || {
             open_sunbird_settings(Some(EDITOR))
@@ -157,6 +279,24 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
          });
          continue;
       }
+      if let Some(guide) = audio_guidance(p) {
+         switches.push(ModalSection::Text {
+            title: Some(label),
+            text:  guide.into(),
+         });
+         if can_stop_solo(p) {
+            switches.push(ModalSection::Buttons {
+               title:   None,
+               buttons: vec![page_button("Stop Solo Audio", false, move || {
+                  if modal::page_visible(id) && phoenix_runtime::plugins().iter().any(can_stop_solo)
+                  {
+                     phoenix_runtime::press("hc-solo-audio", "stopSoloAudio");
+                  }
+               })],
+            });
+         }
+         continue;
+      }
       let description = if p.state.error().is_some() {
          "Couldn’t load. Check plugin settings."
       } else if mounted(p) {
@@ -172,9 +312,7 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
          description: Some(description.into()),
          checked: p.state.is_on(),
          on_toggle: Arc::new(move |on| {
-            phoenix_runtime::set_enabled(&owner, on);
-            refresh(id);
-            crate::settings::refresh();
+            change(id, owner.clone(), on, false);
          }),
       });
    }
@@ -242,6 +380,43 @@ mod tests {
       assert_eq!(primary(std::slice::from_ref(&p)), "Edit layout");
       p.state = PluginState::Failed("load failed".into());
       assert!(!has_editor(&p));
+   }
+
+   #[test]
+   fn do_not_remove_an_active_audio_controller_from_the_panel() {
+      let mut solo = plugin("hc-solo-audio");
+      assert_eq!(audio_guidance(&solo), None);
+      solo.state = PluginState::On;
+      assert!(audio_guidance(&solo).is_some());
+      assert!(!can_stop_solo(&solo));
+      solo.settings.push(Setting {
+         key:         "stopSoloAudio".into(),
+         title:       "Stop Solo Audio".into(),
+         description: None,
+         control:     Control::Button,
+         multiline:   false,
+      });
+      assert!(can_stop_solo(&solo));
+      let page = build(1, std::slice::from_ref(&solo), &[]);
+      assert!(page.sections.iter().any(|s| {
+         matches!(s,ModalSection::Buttons{buttons,..}
+           if buttons.iter().any(|button|button.label=="Stop Solo Audio"))
+      }));
+      solo.state = PluginState::Off;
+      assert!(!can_stop_solo(&solo));
+      let mut stereo = plugin("hc-stereo-loader");
+      stereo.state = PluginState::On;
+      assert_eq!(audio_guidance(&stereo), None);
+      stereo.settings.push(Setting {
+         key:         "enabled".into(),
+         title:       "Stereo Loader".into(),
+         description: None,
+         control:     Control::Switch(true),
+         multiline:   false,
+      });
+      assert!(audio_guidance(&stereo).is_some());
+      stereo.state = PluginState::Failed("missing".into());
+      assert_eq!(audio_guidance(&stereo), None);
    }
 
    #[test]

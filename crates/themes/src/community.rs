@@ -1,19 +1,30 @@
-//! First-run themes for the desktop client. Existing files and selections belong to the user.
+//! First-run themes for the desktop client. Existing files and selections
+//! belong to the user.
 
 use std::{
    fs,
-   io::{self, Write},
+   io::{
+      self,
+      Write,
+   },
    path::Path,
 };
 
 const PACK: &[(&str, &str)] = include!("../community/index.rs");
 const RECEIPT: &str = ".halocord-community-1";
 
+/// Original filenames and CSS for identifying unmodified bundled themes.
+#[must_use]
+pub const fn bundled() -> &'static [(&'static str, &'static str)] {
+   PACK
+}
+
 /// The legacy Mocha plugin sets inline colours every time it loads.
 /// Let it own the original Mocha profile, but never cover a selected preset.
 #[must_use]
 pub fn keep_selection(plugin: &str, active: Option<&str>) -> bool {
-   plugin == "hc-mocha-look" && active.is_some_and(|name| PACK.iter().any(|(file, _)| *file == name))
+   plugin == "hc-mocha-look"
+      && active.is_some_and(|name| PACK.iter().any(|(file, _)| *file == name))
 }
 
 /// Only seed once. Deleting a theme in Settings must survive the next launch.
@@ -49,7 +60,11 @@ pub fn install(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
    use super::*;
-   use crate::{ThemeMode, import, list_themes};
+   use crate::{
+      ThemeMode,
+      import,
+      list_themes,
+   };
    #[test]
    fn all_themes_import_and_user_choices_survive() {
       let dir = std::env::temp_dir().join(format!(
@@ -66,7 +81,10 @@ mod tests {
       install(&dir).unwrap();
       assert_eq!(PACK.len(), 56);
       assert!(keep_selection("hc-mocha-look", Some(PACK[0].0)));
-      assert!(!keep_selection("hc-mocha-look", Some("MochaCord.theme.css")));
+      assert!(!keep_selection(
+         "hc-mocha-look",
+         Some("MochaCord.theme.css")
+      ));
       assert!(!keep_selection("hc-mocha-look", None));
       assert!(!keep_selection("custom", Some(PACK[0].0)));
       assert_eq!(list_themes(&dir).len(), PACK.len());

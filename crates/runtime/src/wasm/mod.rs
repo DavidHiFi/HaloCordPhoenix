@@ -199,26 +199,29 @@ const GRANTED: [(&str, Option<Permission>); 25] = [
    reason = "each flag says whether the plugin exports that handler"
 )]
 pub struct Guest {
-   plugin:   Arc<Shared>,
+   plugin:             Arc<Shared>,
+   // Changes made during a panel Save stay private to the guest until
+   // its event handler returns successfully. A trap discards them all.
+   pending_settings:   Option<imports::PanelEdit>,
    /// The session that owns this store, which registrations hold.
-   session:  Weak<Session>,
-   table:    ResourceTable,
+   session:            Weak<Session>,
+   table:              ResourceTable,
    /// What each held switch holds, by setting key.
-   holds:    BTreeMap<String, imports::Held>,
-   gif_handler: bool,
-   role_handler: bool,
+   holds:              BTreeMap<String, imports::Held>,
+   gif_handler:        bool,
+   role_handler:       bool,
    decoration_handler: bool,
-   shortcut_handler: bool,
-   blocking: bool,
+   shortcut_handler:   bool,
+   blocking:           bool,
    /// Time the guest has run since its tasks last all waited on the host,
    /// for the async budget. Time queued behind other plugins doesn't count.
-   burst:    Duration,
+   burst:              Duration,
    /// The thread CPU time when the running call started, and how much of it
    /// the call may use.
-   cpu_at:   Duration,
-   allowed:  Duration,
+   cpu_at:             Duration,
+   allowed:            Duration,
    /// Why `init` refused, which the executor turns into the failed state.
-   refused:  Option<String>,
+   refused:            Option<String>,
 }
 
 /// A plugin's state that outlives its store across restarts.
@@ -226,7 +229,7 @@ pub struct Shared {
    name:        String,
    permissions: Arc<Permissions>,
    specs:       Mutex<Vec<bindings::sunbird::plugin::settings::Spec>>,
-   chosen:      Mutex<BTreeMap<String, Chosen>>,
+   chosen:      Arc<Mutex<BTreeMap<String, Chosen>>>,
    storage:     PathBuf,
    io:          Mutex<Io>,
    stored:      Arc<Mutex<imports::Stored>>,
@@ -323,11 +326,23 @@ type Job = Box<
 /// Where a plugin is in its life. Every start carries a token, so a restart
 /// or start that a stop or another start overtook never publishes.
 enum Lifecycle {
-   Unsupported { requested: bool },
+   Unsupported {
+      requested: bool,
+   },
    Off,
-   Starting { token: u64, traps: u32 },
-   Running { session: Arc<Session>, traps: u32 },
-   Backoff { token: u64, traps: u32 },
+   Starting {
+      token: u64,
+      traps: u32,
+   },
+   Running {
+      session: Arc<Session>,
+      traps:   u32,
+      ready:   Arc<AtomicBool>,
+   },
+   Backoff {
+      token: u64,
+      traps: u32,
+   },
    Failed(String),
 }
 
@@ -714,7 +729,7 @@ impl Host {
          permissions,
       } = checked;
       let Choices { enabled, chosen } = choices;
-      let requested = manifest.starts(enabled);
+      let default_request = manifest.starts(enabled);
       let header = Header {
          platform:    manifest.platform,
          title:       manifest.title,
@@ -727,22 +742,32 @@ impl Host {
          min_sunbird: manifest.min_sunbird,
       };
       let token = token();
+      let declared = crate::saved_settings(name);
+      let stored = imports::stored(&storage);
+      let bytes = bytes.into();
+      // A replacement may overtake the background settings writer. Share
+      // the live map across the swap, including an intentionally empty one.
+      let mut plugins = lock(&self.plugins);
+      let (requested, chosen) = match plugins.get(name) {
+         Some(active) => (active.requested(), Arc::clone(&active.shared.chosen)),
+         None => (default_request, Arc::new(Mutex::new(chosen))),
+      };
       let plugin = Arc::new(Plugin {
          shared: Arc::new(Shared {
-            name:        name.to_owned(),
+            name: name.to_owned(),
             permissions: Arc::new(permissions),
-            specs:       Mutex::new(Vec::new()),
-            chosen:      Mutex::new(chosen),
-            stored:      imports::stored(&storage),
+            specs: Mutex::new(Vec::new()),
+            chosen,
+            stored,
             storage,
-            io:          Mutex::default(),
-            usage:       crate::usage::Usage::default(),
-            pace:        pace::Pace::default(),
+            io: Mutex::default(),
+            usage: crate::usage::Usage::default(),
+            pace: pace::Pace::default(),
          }),
-         bytes: bytes.into(),
+         bytes,
          user_path,
          header,
-         declared: crate::saved_settings(name),
+         declared,
          state: Mutex::new(if matches!(code, Code::Foreign) {
             Lifecycle::Unsupported { requested }
          } else if requested {
@@ -751,14 +776,16 @@ impl Host {
             Lifecycle::Off
          }),
       });
-      let previous = lock(&self.plugins).insert(name.to_owned(), Arc::clone(&plugin));
+      let previous = plugins.insert(name.to_owned(), Arc::clone(&plugin));
+      drop(plugins);
       if let Some(previous) = previous {
          previous.stop(Lifecycle::Off);
       }
-      let (Code::Linked(pre), true) = (code, requested) else {
-         return false;
-      };
-      self.boot(&plugin, &pre, token);
+      match (code, requested) {
+         (Code::Linked(pre), true) => self.boot(&plugin, &pre, token),
+         (Code::Deferred, true) => self.restart(&plugin, token),
+         _ => return false,
+      }
       true
    }
 
@@ -769,19 +796,20 @@ impl Host {
          Arc::downgrade(plugin),
       ));
       let guest = Guest {
-         plugin:   Arc::clone(&plugin.shared),
-         session:  Arc::downgrade(&session),
-         table:    ResourceTable::new(),
-         holds:    BTreeMap::new(),
-         gif_handler: false,
-         role_handler: false,
+         plugin:             Arc::clone(&plugin.shared),
+         pending_settings:   None,
+         session:            Arc::downgrade(&session),
+         table:              ResourceTable::new(),
+         holds:              BTreeMap::new(),
+         gif_handler:        false,
+         role_handler:       false,
          decoration_handler: false,
-         shortcut_handler: false,
-         blocking: false,
-         burst:    Duration::ZERO,
-         cpu_at:   Duration::ZERO,
-         allowed:  Duration::ZERO,
-         refused:  None,
+         shortcut_handler:   false,
+         blocking:           false,
+         burst:              Duration::ZERO,
+         cpu_at:             Duration::ZERO,
+         allowed:            Duration::ZERO,
+         refused:            None,
       };
       let mut store = session::store(&self.engine, guest);
       session::arm(&mut store, INSTANTIATE_BUDGET);
@@ -796,6 +824,7 @@ impl Host {
             return;
          },
       };
+      let ready = Arc::new(AtomicBool::new(false));
       {
          let mut state = lock(&plugin.state);
          let Lifecycle::Starting { token: now, traps } = *state else {
@@ -811,6 +840,7 @@ impl Host {
          session.start(Live { store, instance });
          *state = Lifecycle::Running {
             session: Arc::clone(&session),
+            ready: Arc::clone(&ready),
             traps,
          };
       }
@@ -819,6 +849,10 @@ impl Host {
             let started = instance.lifecycle.call_init(accessor).await?;
             if let Err(message) = started {
                accessor.with(|mut access| access.get().refused = Some(message));
+            } else {
+               // Publish after init has registered settings and mounted
+               // controls. A superseded session can only signal its own flag.
+               ready.store(true, Ordering::Release);
             }
             Ok(())
          })
@@ -882,6 +916,14 @@ impl Host {
       lock(&self.plugins).contains_key(name)
    }
 
+   pub(super) fn live_choices(&self, name: &str) -> Option<Choices> {
+      let plugin = self.plugin(name)?;
+      Some(Choices {
+         enabled: Some(plugin.requested()),
+         chosen:  lock(&plugin.shared.chosen).clone(),
+      })
+   }
+
    pub(super) fn is_user_plugin(&self, name: &str) -> bool {
       self
          .plugin(name)
@@ -924,6 +966,18 @@ impl Host {
       }
       self.restart(&plugin, token);
       Ok(())
+   }
+
+   /// Whether a newly enabled plugin still has to finish registering its
+   /// controls.
+   pub fn initializing(&self, name: &str) -> bool {
+      self.plugin(name).is_some_and(|plugin| {
+         match &*lock(&plugin.state) {
+            Lifecycle::Starting { .. } | Lifecycle::Backoff { .. } => true,
+            Lifecycle::Running { ready, .. } => !ready.load(Ordering::Acquire),
+            _ => false,
+         }
+      })
    }
 
    /// Loads `bundled` and every `*.wasm` file in `dir`, a file replacing the
@@ -1262,13 +1316,13 @@ impl Host {
       }
    }
 
-   /// Each running plugin's settings choices, for `plugins.json`.
+   /// Each known plugin owns its settings, including an empty map after
+   /// Reset. That empty entry supersedes any copy read by JS at startup.
    #[must_use]
    pub fn chosen(&self) -> BTreeMap<String, BTreeMap<String, Chosen>> {
       lock(&self.plugins)
          .iter()
          .map(|(name, plugin)| (name.clone(), lock(&plugin.shared.chosen).clone()))
-         .filter(|(_, chosen)| !chosen.is_empty())
          .collect()
    }
 }
@@ -1330,7 +1384,12 @@ impl Plugin {
    fn trapped_in(self: &Arc<Self>, session: &Arc<Session>, err: &wasmtime::Error) {
       let name = &self.shared.name;
       let mut state = lock(&self.state);
-      let Lifecycle::Running { session: now, traps } = &*state else {
+      let Lifecycle::Running {
+         session: now,
+         traps,
+         ..
+      } = &*state
+      else {
          return;
       };
       if !Arc::ptr_eq(now, session) {
@@ -1422,7 +1481,7 @@ impl Plugin {
 pub struct Choices {
    /// `None` when the user never toggled it, so its default applies.
    pub(super) enabled: Option<bool>,
-   chosen:             BTreeMap<String, Chosen>,
+   pub(super) chosen:  BTreeMap<String, Chosen>,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -1612,6 +1671,19 @@ mod platform_tests {
       assert!(!plugin.info().state.supported());
       assert!(plugin.session().is_none());
       assert!(host.toggled().0.iter().any(|enabled| enabled == name));
+      // Simulate upgrading before the settings writer reaches disk.
+      host.set_setting(name, "iconSize", Chosen::Number(21.0));
+      let bytes = plugin.bytes.to_vec();
+      let checked = host.check(name, &bytes).unwrap();
+      let old = Choices {
+         enabled: Some(false),
+         chosen:  BTreeMap::from([("iconSize".into(), Chosen::Number(12.0))]),
+      };
+      assert!(!host.load_checked(name, bytes, old, checked, dir.join("storage.json")));
+      let live = host.live_choices(name).unwrap();
+      assert_eq!(live.enabled, Some(true));
+      assert_eq!(live.chosen.get("iconSize"), Some(&Chosen::Number(21.0)));
+      assert!(host.plugin(name).unwrap().session().is_none());
       host.unload(name);
    }
 }

@@ -261,7 +261,7 @@ type ChosenMap = BTreeMap<String, BTreeMap<String, Chosen>>;
 /// Which plugins the user turned off or on against their default and how
 /// they set each plugin's settings, kept in `home/plugins.json`.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Choices<'a> {
+pub(super) struct Choices<'a> {
    #[serde(default)]
    disabled:     BTreeSet<String>,
    #[serde(default)]
@@ -284,6 +284,18 @@ impl Default for Choices<'_> {
          remote_shell: false,
       }
    }
+}
+
+fn merged_choices(js: &ChosenMap, wasm: ChosenMap) -> ChosenMap {
+   let mut merged = js.clone();
+   for (name, settings) in wasm {
+      if settings.is_empty() {
+         merged.remove(&name);
+      } else {
+         merged.insert(name, settings);
+      }
+   }
+   merged
 }
 
 pub enum Before {
@@ -764,9 +776,40 @@ impl Engine {
 
    /// Unloads `name` for its wasm build, which keeps its settings and replaces
    /// a bundled copy too.
-   pub fn hand_over(&mut self, name: &str) {
-      self.unload(name);
-      self.plugins.remove(name);
+   pub(super) fn hand_over(&mut self, name: &str) -> Option<crate::wasm::Choices> {
+      let enabled = self
+         .plugins
+         .get(name)
+         .map(|plugin| plugin.state.requested());
+      if enabled.is_some() {
+         self.unload(name);
+         self.plugins.remove(name);
+      }
+      let chosen = self.with(|ctx| {
+         ctx.userdata::<Registry<'_>>()
+            .and_then(|registry| registry.chosen.borrow_mut().remove(name))
+            .unwrap_or_default()
+      });
+      enabled.map(|on| {
+         crate::wasm::Choices {
+            enabled: Some(on),
+            chosen,
+         }
+      })
+   }
+
+   /// Replace a startup copy rather than merging removed overrides back in.
+   pub(super) fn adopt(&self, name: &str, values: BTreeMap<String, Chosen>) {
+      self.with(|ctx| {
+         if let Some(registry) = ctx.userdata::<Registry<'_>>() {
+            let mut chosen = registry.chosen.borrow_mut();
+            if values.is_empty() {
+               chosen.remove(name);
+            } else {
+               chosen.insert(name.to_owned(), values);
+            }
+         }
+      });
    }
 
    pub fn reload(&mut self, name: &str) {
@@ -781,11 +824,10 @@ impl Engine {
    }
 
    pub fn save_choices(&self) {
-      // Safe mode's plugins are off only for this start; saving now would
-      // make that permanent.
-      if crate::safe_mode() {
-         return;
-      }
+      crate::saving::request(false);
+   }
+
+   pub(super) fn choices_snapshot(&self) -> Choices<'static> {
       let (mut disabled, mut enabled) = (BTreeSet::new(), BTreeSet::new());
       for (name, loaded) in &self.plugins {
          if loaded.header.default_off {
@@ -803,34 +845,20 @@ impl Engine {
          host.chosen()
       });
       let remote_shell = crate::remote_shell_enabled();
-      let json = self.with(|ctx| {
+      self.with(|ctx| {
          let registry = ctx.userdata::<Registry<'_>>();
          let chosen = registry.as_ref().map(|registry| registry.chosen.borrow());
          let empty = BTreeMap::new();
          let js = chosen.as_deref().unwrap_or(&empty);
-         let settings = match wasm {
-            Some(wasm) if !wasm.is_empty() => {
-               let mut merged = js.clone();
-               merged.extend(wasm);
-               Cow::Owned(merged)
-            },
-            _ => Cow::Borrowed(js),
-         };
-         serde_json::to_vec(&Choices {
+         let settings = Cow::Owned(merged_choices(js, wasm.unwrap_or_default()));
+         Choices {
             disabled,
             enabled,
             settings,
             staff: crate::staff_enabled(),
             remote_shell,
-         })
-      });
-      let path = state().choices_path();
-      let write = || -> std::io::Result<()> {
-         crate::atomic_file::write_if_changed(&path, &json?)
-      };
-      if let Err(err) = write() {
-         log::error!("{}: {err}", path.display());
-      }
+         }
+      })
    }
 
    /// The result as JSON when it has a JSON form, else as `String(result)`.
@@ -1263,6 +1291,45 @@ pub fn load_plugins(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn replacing_an_engine_transfers_switches_and_clears_stale_overrides() {
+      let mut engine = Engine::new(&GatewayRegistry::default()).unwrap();
+      engine.install("p", String::new(), false).unwrap();
+      let values = BTreeMap::from([("button".into(), Chosen::Switch(true))]);
+      engine.adopt("p", values.clone());
+      let live = engine.hand_over("p").unwrap();
+      assert_eq!(live.enabled, Some(false));
+      assert_eq!(live.chosen, values);
+      assert!(!engine.choices_snapshot().settings.contains_key("p"));
+      engine.adopt("p", values.clone());
+      engine.adopt("other", values.clone());
+      engine.adopt("p", BTreeMap::new());
+      let snapshot = engine.choices_snapshot();
+      assert!(!snapshot.settings.contains_key("p"));
+      assert_eq!(snapshot.settings.get("other"), Some(&values));
+   }
+
+   #[test]
+   fn resetting_the_last_wasm_override_removes_the_startup_copy() {
+      let values = BTreeMap::from([("iconSize".to_owned(), Chosen::Number(22.0))]);
+      let js = ChosenMap::from([
+         ("hc-panel-layout".into(), values.clone()),
+         ("other".into(), values.clone()),
+      ]);
+      let wasm = ChosenMap::from([("hc-panel-layout".into(), BTreeMap::new())]);
+      let merged = merged_choices(&js, wasm);
+      let bytes = serde_json::to_vec(&Choices {
+         settings: Cow::Owned(merged),
+         ..Default::default()
+      })
+      .unwrap();
+      let after: Choices<'_> = serde_json::from_slice(&bytes).unwrap();
+      assert_eq!(
+         after.settings.as_ref(),
+         &ChosenMap::from([("other".into(), values)])
+      );
+   }
 
    #[test]
    fn with_drains_chained_promises_after_a_synchronous_call() {

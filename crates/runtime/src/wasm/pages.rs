@@ -74,19 +74,22 @@ impl Made {
 pub struct NodeData {
    /// Names the node in drawings and [`PageEvent`]s, kept for its lifetime
    /// so a text box keeps its state while nodes around it change.
-   key:                  u32,
-   pub(crate) tag:       u32,
-   pub(crate) made:      Made,
-   pub(crate) children:  Vec<Arc<Mutex<Self>>>,
-   pub(crate) parent:    Weak<Mutex<Self>>,
+   key:                       u32,
+   pub(crate) tag:            u32,
+   pub(crate) made:           Made,
+   pub(crate) children:       Vec<Arc<Mutex<Self>>>,
+   pub(crate) parent:         Weak<Mutex<Self>>,
    /// The platform id while the node is mounted as a button slot's root.
-   pub(crate) mounted:   Option<u64>,
+   pub(crate) mounted:        Option<u64>,
    /// The page id while the node is an open page's root or footer.
-   pub(crate) page:      Option<u64>,
+   pub(crate) page:           Option<u64>,
    /// What the user typed into an input or picked in a select, which
    /// replaces the plugin's text or pick until the plugin sets it again.
-   pub(crate) typed:     Option<String>,
-   pub(crate) highlight: bool,
+   pub(crate) typed:          Option<String>,
+   /// Only explicit plugin writes advance this. An echoed keystroke must
+   /// never reset a focused edit control or move its caret.
+   pub(crate) input_revision: u64,
+   pub(crate) highlight:      bool,
 }
 
 impl NodeData {
@@ -102,6 +105,7 @@ impl NodeData {
          mounted: None,
          page: None,
          typed: None,
+         input_revision: 0,
          highlight: false,
       }))
    }
@@ -293,6 +297,7 @@ fn kind(data: &NodeData, component: &ui::Component) -> PageKind {
       ui::Component::Input(input) => {
          PageKind::Input {
             text:        data.typed.clone().unwrap_or_else(|| input.initial.clone()),
+            revision:    data.input_revision,
             placeholder: input.placeholder.clone(),
             search:      input.style == ui::InputStyle::Search,
             multiline:   input.multiline,
@@ -560,16 +565,28 @@ pub fn event(id: u64, event: PageEvent) {
    let Some(session) = session.upgrade() else {
       return;
    };
+   // Reserve the batch before enqueueing so an immediate restart also
+   // waits for accepted events still in the session queue.
+   let batch = (session.shared.name == "hc-panel-layout" && matches!(ui_event, UiEvent::Press))
+      .then(crate::saving::batch);
    let place = place_here();
    session.run(Box::new(move |accessor, exports| {
       Box::pin(async move {
+         let batch = batch;
          if let Some(node) = feedback {
             redraw(&node);
          }
-         match exports.ui.as_ref() {
+         if batch.is_some() {
+            accessor.with(|mut access| access.get().pending_settings = Some(Default::default()));
+         }
+         let result = match exports.ui.as_ref() {
             Some(handler) => handler.call_on_event(accessor, tag, ui_event, place).await,
             None => Ok(()),
+         };
+         if batch.is_some() {
+            accessor.with(|mut access| access.get().finish_panel_edit(result.is_ok()));
          }
+         result
       })
    }));
 }

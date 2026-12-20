@@ -903,6 +903,8 @@ impl Platform for Desktop {
             let icon = button.icon.as_ref().and_then(icons::path);
             buttons::set(place, buttons::Button {
                id,
+               tag: button.tag,
+               disabled: button.disabled,
                owner,
                label,
                tint,
@@ -911,48 +913,58 @@ impl Platform for Desktop {
                active: button.active && !danger,
             });
          },
-         Some(MountSlot::TitleBar) => title_bar::set(
-            buttons::Button {
-               id,
-               owner: owner.clone(),
-               label,
-               tint,
-               background,
-               // Every cell is an icon wide, which the strip's drag test
-               // counts on.
-               icon: button
-                  .icon
-                  .as_ref()
-                  .and_then(icons::path)
-                  .or_else(|| icons::path(&IconSpec::Mana("PuzzlePiecePlus".to_owned()))),
-               active: button.active && !danger,
-            },
-            toolbar_glyph(button),
-            owner,
-         ),
+         Some(MountSlot::TitleBar) => {
+            title_bar::set(
+               buttons::Button {
+                  id,
+                  tag: button.tag,
+                  disabled: button.disabled,
+                  owner: owner.clone(),
+                  label,
+                  tint,
+                  background,
+                  // Every cell is an icon wide, which the strip's drag test
+                  // counts on.
+                  icon: button
+                     .icon
+                     .as_ref()
+                     .and_then(icons::path)
+                     .or_else(|| icons::path(&IconSpec::Mana("PuzzlePiecePlus".to_owned()))),
+                  active: button.active && !danger,
+               },
+               toolbar_glyph(button),
+               owner,
+            )
+         },
          Some(MountSlot::HeaderActions) => {
             if let Some(icon) = toolbar_glyph(button) {
                toolbar::set(id, icon, label, 0);
             }
          },
-         Some(MountSlot::ServerList) => server_list::set(server_list::Button {
-            id,
-            label,
-            icon: button.icon.as_ref().and_then(icons::path),
-            name: owner,
-         }),
-         Some(MountSlot::GifPicker) => gif_picker::set_button(
-            buttons::Button {
+         Some(MountSlot::ServerList) => {
+            server_list::set(server_list::Button {
                id,
-               owner,
                label,
-               tint,
-               background,
                icon: button.icon.as_ref().and_then(icons::path),
-               active: button.active && !danger,
-            },
-            button.menu.clone(),
-         ),
+               name: owner,
+            })
+         },
+         Some(MountSlot::GifPicker) => {
+            gif_picker::set_button(
+               buttons::Button {
+                  id,
+                  tag: button.tag,
+                  disabled: button.disabled,
+                  owner,
+                  label,
+                  tint,
+                  background,
+                  icon: button.icon.as_ref().and_then(icons::path),
+                  active: button.active && !danger,
+               },
+               button.menu.clone(),
+            )
+         },
          None => {},
       }
    }

@@ -10,6 +10,7 @@ use std::{
 use serde_json::{
    Value,
    json,
+   map::Entry,
 };
 
 use super::{
@@ -35,7 +36,12 @@ const BAD_SETTINGS: &str =
 
 // Discover the full set first. No executable plugin is installed before its
 // settings are in place, including after an interrupted first launch.
-fn pending(source: &Path, dest: &Path, kind: &str) -> Result<Vec<(PathBuf, PathBuf)>> {
+fn pending(
+   source: &Path,
+   dest: &Path,
+   kind: &str,
+   eligible: impl Fn(&str) -> bool,
+) -> Result<Vec<(PathBuf, PathBuf)>> {
    let from = source.join(kind);
    let to = dest.join(kind);
    directory(&to)?;
@@ -51,12 +57,15 @@ fn pending(source: &Path, dest: &Path, kind: &str) -> Result<Vec<(PathBuf, PathB
          path
             .file_name()
             .and_then(|s| s.to_str())
-            .is_some_and(phoenix_themes::valid_theme_file)
+            .is_some_and(|file| phoenix_themes::valid_theme_file(file) && eligible(file))
       } else {
          matches!(
             path.extension().and_then(|s| s.to_str()),
             Some("wasm" | "js")
-         ) && path.file_stem().and_then(|s| s.to_str()).is_some_and(name)
+         ) && path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|id| name(id) && eligible(id))
       };
       if !valid
          || !entry.file_type().map_err(|_| COPY)?.is_file()
@@ -131,25 +140,84 @@ fn choices<'a>(value: &'a Value, key: &str) -> Result<BTreeSet<&'a str>> {
       .collect()
 }
 
+fn update_seed_file(path: &Path, before: &[u8], after: &[u8]) -> Result<()> {
+   save(
+      &path.with_added_extension("bak-before-profile-import"),
+      before,
+   )?;
+   replace(path, after)
+}
+
+fn fill_plugin_settings(local: &mut Value, incoming: Value) -> Result<bool> {
+   let Value::Object(incoming) = incoming else {
+      return Ok(false);
+   };
+   if incoming.is_empty() {
+      return Ok(false);
+   }
+   let Some(settings) = local
+      .as_object_mut()
+      .ok_or(BAD_SETTINGS)?
+      .entry("settings")
+      .or_insert_with(|| json!({}))
+      .as_object_mut()
+   else {
+      return Ok(false);
+   };
+
+   let mut changed = false;
+   for (plugin, values) in incoming {
+      let local = settings.entry(plugin).or_insert_with(|| json!({}));
+      let (Some(local), Value::Object(values)) = (local.as_object_mut(), values) else {
+         continue;
+      };
+      for (key, value) in values {
+         if let Entry::Vacant(entry) = local.entry(key) {
+            entry.insert(value);
+            changed = true;
+         }
+      }
+   }
+   Ok(changed)
+}
+
 const DECK: &str = "hc-deck";
 
-fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) -> Result<()> {
-   let input = source.join("plugins.json");
+fn package_ids(packages: &[(PathBuf, PathBuf)]) -> BTreeSet<&str> {
+   packages
+      .iter()
+      .filter_map(|(path, _)| path.file_stem()?.to_str())
+      .collect()
+}
+
+fn prepare_plugins(
+   source: &Path,
+   dest: &Path,
+   added: &BTreeSet<&str>,
+   missing_only: bool,
+) -> Result<()> {
+   if missing_only && added.is_empty() {
+      return Ok(());
+   }
+   let source = object(
+      current(&source.join("plugins.json"))?
+         .as_deref()
+         .unwrap_or(b"{}"),
+   )?;
    let output = dest.join("plugins.json");
-   let source = if plain(&input, false)? {
-      object(&fs::read(input).map_err(|_| BAD_SETTINGS)?)?
-   } else {
-      json!({})
-   };
+   let before = current(&output)?;
    let on = choices(&source, "enabled")?;
    let off = choices(&source, "disabled")?;
-   let added: BTreeSet<_> = packages
-      .iter()
-      .filter_map(|(p, _)| p.file_stem()?.to_str())
-      .collect();
+   let mut display = plugin_settings(&source);
+   if missing_only {
+      display
+         .as_object_mut()
+         .ok_or(BAD_SETTINGS)?
+         .retain(|id, _| added.contains(id.as_str()));
+   }
    // The physical Deck has one command queue. Only the main window owns it
    // unless the user deliberately switches the integration on here.
-   if !plain(&output, false)? {
+   if !missing_only && before.is_none() {
       let enabled: Vec<_> = on
          .iter()
          .copied()
@@ -159,55 +227,53 @@ fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) 
       if added.contains(DECK) {
          disabled.insert(DECK);
       }
-      let filtered =
-         json!({"enabled":enabled,"disabled":disabled,"settings":plugin_settings(&source)});
+      let filtered = json!({"enabled":enabled,"disabled":disabled,"settings":display});
       return save(
          &output,
          &serde_json::to_vec_pretty(&filtered).map_err(|_| COPY)?,
       );
    }
-   if added.is_empty() {
+   if added.is_empty() && display.as_object().is_some_and(serde_json::Map::is_empty) {
       return Ok(());
    }
-   let raw = fs::read(&output).map_err(|_| COPY)?;
-   let mut local = object(&raw)?;
-   let local_on = choices(&local, "enabled")?;
-   let local_off = choices(&local, "disabled")?;
-   let mut enable = Vec::new();
-   let mut disable = Vec::new();
-   for id in added {
-      if local_on.contains(id) || local_off.contains(id) {
-         continue;
-      }
-      // Unknown defaults must not silently start new code on an established
-      // account.
-      if id != DECK && on.contains(id) && !off.contains(id) {
-         enable.push(Value::from(id));
-      } else {
-         disable.push(Value::from(id));
-      }
-   }
-   if enable.is_empty() && disable.is_empty() {
-      return Ok(());
-   }
-   for (key, extra) in [("enabled", enable), ("disabled", disable)] {
-      if !extra.is_empty() {
-         if local.get(key).is_none() {
-            local[key] = json!([]);
+   let mut local = object(before.as_deref().unwrap_or(b"{}"))?;
+   let mut changed = fill_plugin_settings(&mut local, display)?;
+   if !added.is_empty() {
+      let local_on = choices(&local, "enabled")?;
+      let local_off = choices(&local, "disabled")?;
+      let mut enable = Vec::new();
+      let mut disable = Vec::new();
+      for &id in added {
+         if local_on.contains(id) || local_off.contains(id) {
+            continue;
          }
-         local[key].as_array_mut().ok_or(BAD_SETTINGS)?.extend(extra);
+         // Unknown defaults must not silently start new code on an established
+         // account.
+         if id != DECK && on.contains(id) && !off.contains(id) {
+            enable.push(Value::from(id));
+         } else {
+            disable.push(Value::from(id));
+         }
+      }
+      for (key, extra) in [("enabled", enable), ("disabled", disable)] {
+         if !extra.is_empty() {
+            if local.get(key).is_none() {
+               local[key] = json!([]);
+            }
+            local[key].as_array_mut().ok_or(BAD_SETTINGS)?.extend(extra);
+            changed = true;
+         }
       }
    }
-   // Only a local copy stays here. Never transport account settings between
-   // profiles.
-   save(
-      &output.with_added_extension("bak-before-profile-import"),
-      &raw,
-   )?;
-   replace(
-      &output,
-      &serde_json::to_vec_pretty(&local).map_err(|_| COPY)?,
-   )
+   if !changed {
+      return Ok(());
+   }
+   let after = serde_json::to_vec_pretty(&local).map_err(|_| COPY)?;
+   if let Some(before) = before {
+      update_seed_file(&output, &before, &after)
+   } else {
+      save(&output, &after)
+   }
 }
 
 fn merge_buttons(local: &mut Value, incoming: &Value) -> Result<()> {
@@ -312,15 +378,34 @@ fn finish_copy(dest: &Path, flags: &[u8]) -> Result<()> {
    Ok(())
 }
 
-fn buttons(source: &[u8], local: &[u8]) -> Result<Vec<u8>> {
+fn account_button_key(line: &str) -> Option<&str> {
+   let (key, _) = line.split_once('=')?;
+   let key = key.trim();
+   matches!(key, "above" | "chevrons" | "order" | "inline").then_some(key)
+}
+
+fn buttons(source: &[u8], local: &[u8], fill_missing: bool) -> Result<Vec<u8>> {
    let source = std::str::from_utf8(source).map_err(|_| BAD_SETTINGS)?;
    let local = std::str::from_utf8(local).map_err(|_| BAD_SETTINGS)?;
-   let mut updated = String::new();
-   for line in local
-      .lines()
-      .filter(|line| !allowed_line(true, line))
-      .chain(source.lines().filter(|line| allowed_line(true, line)))
-   {
+   let mut existing = BTreeSet::new();
+   let mut updated = if fill_missing {
+      existing.extend(local.lines().filter_map(account_button_key));
+      local.to_owned()
+   } else {
+      // A recognised local key can shadow an incoming setting even when
+      // its value is invalid. Keep the other lines byte for byte.
+      local
+         .split_inclusive('\n')
+         .filter(|line| account_button_key(line).is_none())
+         .collect()
+   };
+   for line in source.lines().filter(|line| allowed_line(true, line)) {
+      if account_button_key(line).is_some_and(|key| !existing.insert(key)) {
+         continue;
+      }
+      if !updated.is_empty() && !updated.ends_with('\n') {
+         updated.push('\n');
+      }
       updated.push_str(line);
       updated.push('\n');
    }
@@ -331,7 +416,11 @@ fn buttons(source: &[u8], local: &[u8]) -> Result<Vec<u8>> {
 /// account-specific settings. It can safely be repeated after a layout edit.
 // Exports can be sparse. Keep all options the user did not export, including
 // controls from newer versions and locally chosen enablement.
-pub(super) fn import_panel(dest: &Path, incoming: &serde_json::Map<String, Value>) -> Result<()> {
+pub(super) fn import_panel(
+   dest: &Path,
+   incoming: &serde_json::Map<String, Value>,
+   source: &Value,
+) -> Result<()> {
    let path = dest.join("plugins.json");
    let before = current(&path)?;
    let mut local = object(before.as_deref().unwrap_or(b"{}"))?;
@@ -346,13 +435,27 @@ pub(super) fn import_panel(dest: &Path, incoming: &serde_json::Map<String, Value
       .or_insert_with(|| json!({}))
       .as_object_mut()
       .ok_or(BAD_SETTINGS)?;
-   if incoming
-      .iter()
-      .all(|(key, value)| panel.get(key) == Some(value))
-   {
+   // An exported button can explicitly turn off a colour or unhide one
+   // member of a group. Apply those edits to the local list, never an
+   // empty list that would discard unrelated private choices.
+   let mut merged = panel.clone();
+   super::testcord::apply_buttons(source, &mut merged);
+   for (key, value) in incoming {
+      if !matches!(
+         key.as_str(),
+         "buttonOrder"
+            | "hiddenButtons"
+            | "colorfulButtons"
+            | "buttonActiveColors"
+            | "buttonInactiveColors"
+      ) {
+         merged.insert(key.clone(), value.clone());
+      }
+   }
+   if *panel == merged {
       return Ok(());
    }
-   panel.extend(incoming.clone());
+   *panel = merged;
    let after = serde_json::to_vec_pretty(&local).map_err(|_| COPY)?;
    if let Some(saved) = before {
       let backup = path.with_added_extension("bak-before-testcord");
@@ -387,7 +490,7 @@ pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
          }
          serde_json::to_vec_pretty(&local).map_err(|_| COPY)?
       } else {
-         buttons(source, before)?
+         buttons(source, before, false)?
       };
       if after == before {
          continue;
@@ -459,28 +562,45 @@ fn copy_preferences(source: &Path, dest: &Path) -> Result<()> {
          &serde_json::to_vec_pretty(&filtered).map_err(|_| COPY)?,
       )?;
    }
-   for filename in ["account-buttons.conf", "window.conf"] {
-      let input = source.join(filename);
-      let path = dest.join(filename);
-      if !plain(&path, false)? && plain(&input, false)? {
-         let raw = fs::read_to_string(input).map_err(|_| BAD_SETTINGS)?;
-         let mut output = String::new();
-         for line in raw.lines() {
-            if allowed_line(filename == "account-buttons.conf", line) {
-               output.push_str(line);
-               output.push('\n');
-            }
-         }
-         if !output.is_empty() {
-            save(&path, output.as_bytes())?;
-         }
+   seed_buttons(source, dest)?;
+
+   let input = source.join("window.conf");
+   let path = dest.join("window.conf");
+   if !plain(&path, false)? && plain(&input, false)? {
+      let raw = fs::read_to_string(input).map_err(|_| BAD_SETTINGS)?;
+      let mut output = String::new();
+      for line in raw.lines().filter(|line| allowed_line(false, line)) {
+         output.push_str(line);
+         output.push('\n');
+      }
+      if !output.is_empty() {
+         save(&path, output.as_bytes())?;
       }
    }
    Ok(())
 }
 
+fn seed_buttons(source: &Path, dest: &Path) -> Result<()> {
+   let Some(incoming) = current(&source.join(PARTS[1]))? else {
+      return Ok(());
+   };
+   let path = dest.join(PARTS[1]);
+   let before = current(&path)?;
+   let local = before.as_deref().unwrap_or_default();
+   let after = buttons(&incoming, local, true)?;
+   if after == local {
+      return Ok(());
+   }
+   if before.is_some() {
+      update_seed_file(&path, local, &after)
+   } else {
+      save(&path, &after)
+   }
+}
+
 pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    let marker = dest.join(SEEDED);
+   // Missing choices after an earlier seed can be deliberate resets.
    if plain(&marker, false)? {
       return Ok(());
    }
@@ -491,22 +611,128 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    if !plain(&home, true)? {
       return Ok(());
    }
-   let plugins = pending(&home, dest, "plugins")?;
-   let themes = pending(&home, dest, "themes")?;
-   let pending_ids = plugins
-      .iter()
-      .filter_map(|(path, _)| path.file_stem()?.to_str())
-      .collect();
+   let plugins = pending(&home, dest, "plugins", |_| true)?;
+   let themes = pending(&home, dest, "themes", |_| true)?;
+   let pending_ids = package_ids(&plugins);
    super::sources::prepare(&home, dest, &pending_ids)?;
    for (from, to) in themes {
       mirror_file(&from, &to)?;
    }
    copy_preferences(&home, dest)?;
-   prepare_plugins(&home, dest, &plugins)?;
+   prepare_plugins(&home, dest, &pending_ids, false)?;
    for (from, to) in plugins {
       mirror_file(&from, &to)?;
    }
    save(&marker, b"1\n")
+}
+
+// The themes crate seeds this same pack. A local edit with one of these
+// filenames does not qualify as a bundled theme.
+const MANAGED_THEMES: &[(&str, &str)] = phoenix_themes::community::bundled();
+
+fn managed_theme(file: &str) -> Option<&'static str> {
+   MANAGED_THEMES
+      .iter()
+      .find_map(|&(name, css)| (name == file).then_some(css))
+}
+
+// The Windows publish helper fails if a destination appeared while staging.
+// An interruption leaves only a non-loadable staging file to discard on retry.
+fn publish_package(to: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
+   let staging = to.with_added_extension("package-copy-next");
+   let had_staging = crate::file_guard(&staging).map_err(|_| COPY)?.is_some();
+   if had_staging {
+      fs::remove_file(&staging).map_err(|_| COPY)?;
+   }
+   let mut file = File::create_new(&staging).map_err(|_| COPY)?;
+   write(&mut file).map_err(|_| COPY)?;
+   file.sync_all().map_err(|_| COPY)?;
+   drop(file);
+   crate::publish_new(&staging, to).map_err(|_| COPY)
+}
+
+/// Copy missing managed files on explicit request. Returns (plugins, themes).
+/// The caller holds the write lock for a closed, migrated peer.
+/// First-run markers and installed files are left alone. The peer keeps its
+/// active theme and quick CSS. The bundled themes have no saved parameters.
+/// On error, any files already published can be kept and the action retried.
+pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usize, usize)> {
+   let _original = crate::directory_guard(original)
+      .map_err(|_| COPY)?
+      .ok_or(COPY)?;
+   let _dest = crate::directory_guard(dest)
+      .map_err(|_| COPY)?
+      .ok_or(COPY)?;
+   for name in [crate::DATA, crate::LEGACY_DATA] {
+      plain(&original.join(name), true)?;
+   }
+   let home = crate::data_dir(original);
+   let Some(_home) = crate::directory_guard(&home).map_err(|_| COPY)? else {
+      return Ok((0, 0));
+   };
+   let catalogues = super::sources::Catalogues::read(&home)?;
+   let plugins = pending(&home, dest, "plugins", |id| catalogues.manages(id))?;
+   let themes = pending(&home, dest, "themes", |file| managed_theme(file).is_some())?;
+   let _package_dirs = (
+      crate::directory_guard(&home.join("plugins")).map_err(|_| COPY)?,
+      crate::directory_guard(&home.join("themes")).map_err(|_| COPY)?,
+      crate::directory_guard(&dest.join("plugins"))
+         .map_err(|_| COPY)?
+         .ok_or(COPY)?,
+      crate::directory_guard(&dest.join("themes"))
+         .map_err(|_| COPY)?
+         .ok_or(COPY)?,
+   );
+   let copies = plugins
+      .iter()
+      .map(|(from, to)| {
+         let input = crate::file_guard(from).map_err(|_| COPY)?.ok_or(COPY)?;
+         let len = input.metadata().map_err(|_| COPY)?.len();
+         if len == 0 {
+            return Err(COPY);
+         }
+         Ok((input, len, to))
+      })
+      .collect::<Result<Vec<_>>>()?;
+
+   let mut managed = Vec::new();
+   for (from, to) in themes {
+      let css = from
+         .file_name()
+         .and_then(|s| s.to_str())
+         .and_then(managed_theme)
+         .ok_or(COPY)?;
+      let input = crate::file_guard(&from).map_err(|_| COPY)?.ok_or(COPY)?;
+      let mut bytes = Vec::new();
+      io::Read::read_to_end(&mut io::Read::take(input, css.len() as u64 + 1), &mut bytes)
+         .map_err(|_| COPY)?;
+      if bytes == css.as_bytes() {
+         managed.push((css, to));
+      }
+   }
+
+   // Finish provenance and safe plugin choices before making any executable
+   // package visible. Retrying keeps any choices that already reached disk.
+   let ids = package_ids(&plugins);
+   catalogues.prepare(dest, &ids)?;
+   prepare_plugins(&home, dest, &ids, true)?;
+   let count = (copies.len(), managed.len());
+   for (css, to) in managed {
+      publish_package(&to, |file| io::Write::write_all(file, css.as_bytes()))?;
+   }
+   for (mut input, len, to) in copies {
+      publish_package(to, |output| {
+         if io::copy(
+            &mut io::Read::take(&mut input, len.saturating_add(1)),
+            output,
+         )? != len
+         {
+            return Err(io::Error::other("package changed during copy"));
+         }
+         Ok(())
+      })?;
+   }
+   Ok(count)
 }
 
 #[cfg(test)]
@@ -516,6 +742,296 @@ mod tests {
       prepare,
       tests::Fixture,
    };
+
+   const OFFICIAL: &str =
+      "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json";
+
+   fn late_packages(fixture: &Fixture) -> (PathBuf, PathBuf, PathBuf) {
+      let original = fixture.0.join("DiscordPhoenix");
+      let source = original.join(crate::DATA);
+      let peer = fixture.0.join("package-copy-peer");
+      fs::create_dir_all(source.join("plugins")).unwrap();
+      fs::create_dir(&peer).unwrap();
+      seed(&original, &peer).unwrap();
+      fs::create_dir(source.join("themes")).unwrap();
+      fs::write(source.join("repos.json"), json!([OFFICIAL]).to_string()).unwrap();
+      (original, source, peer)
+   }
+
+   #[test]
+   fn missing_packages_copy_only_managed_files_and_new_plugin_choices() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      let third_party = "https://example.invalid/catalog.json";
+      let unregistered =
+         "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Sunbird/catalog/index.json";
+      fs::write(
+         source.join("plugin-sources.json"),
+         json!({
+            "hc-panel-layout": OFFICIAL,
+            "hc-fake-voice": OFFICIAL,
+            "hc-deck": OFFICIAL,
+            "peer-off": OFFICIAL,
+            "local-folder": OFFICIAL,
+            "third-party": third_party,
+            "unregistered": unregistered
+         })
+         .to_string(),
+      )
+      .unwrap();
+      fs::write(
+         source.join("repos.json"),
+         json!([OFFICIAL, third_party]).to_string(),
+      )
+      .unwrap();
+      for id in [
+         "hc-panel-layout",
+         "hc-fake-voice",
+         "hc-deck",
+         "peer-off",
+         "hc-halo-clips",
+         "third-party",
+         "unregistered",
+      ] {
+         fs::write(source.join(format!("plugins/{id}.wasm")), b"package").unwrap();
+      }
+      fs::create_dir(source.join("userplugins")).unwrap();
+      fs::write(source.join("userplugins/local-folder.js"), b"local plugin").unwrap();
+      fs::create_dir(source.join("storage")).unwrap();
+      fs::write(source.join("storage/deck.json"), b"private actions").unwrap();
+      for file in [
+         "native.json",
+         "session.json",
+         "window.conf",
+         "account-buttons.conf",
+      ] {
+         fs::write(source.join(file), b"private or unrelated").unwrap();
+      }
+      fs::write(peer.join("plugins/hc-fake-voice.js"), b"keep peer plugin").unwrap();
+      let (theme, css) = MANAGED_THEMES[0];
+      let (existing_theme, existing_css) = MANAGED_THEMES[1];
+      let (edited_theme, _) = MANAGED_THEMES[2];
+      fs::write(source.join("themes").join(theme), css).unwrap();
+      fs::write(source.join("themes").join(existing_theme), existing_css).unwrap();
+      fs::write(source.join("themes").join(edited_theme), b"edited").unwrap();
+      fs::write(source.join("themes/custom.theme.css"), b"custom import").unwrap();
+      fs::write(peer.join("themes").join(existing_theme), b"keep peer theme").unwrap();
+      fs::write(
+         source.join("themes.json"),
+         json!({"active":theme,"quick_css":"main"}).to_string(),
+      )
+      .unwrap();
+      let peer_theme =
+         json!({"active":existing_theme,"quick_css":"peer","quick_css_on":false}).to_string();
+      fs::write(peer.join("themes.json"), &peer_theme).unwrap();
+      let peer_repos = json!([]).to_string();
+      fs::write(peer.join("repos.json"), &peer_repos).unwrap();
+
+      fs::write(
+         source.join("plugins.json"),
+         json!({
+            "enabled": ["hc-panel-layout", "hc-deck", "peer-off", "hc-halo-clips"],
+            "disabled": ["hc-fake-voice"],
+            "settings": {
+               "hc-panel-layout": {"iconSize": 24, "buttonGap": 8, "credential": "private"},
+               "hc-fake-voice": {"muteButton": true},
+               "hc-halo-clips": {"showClip": true},
+               "hc-deck": {"actions": ["private"]}
+            },
+            "native": ["hc-panel-layout"],
+            "js_debug": true
+         })
+         .to_string(),
+      )
+      .unwrap();
+      fs::write(
+         peer.join("plugins.json"),
+         json!({
+            "enabled": ["hc-fake-voice"],
+            "disabled": ["peer-off"],
+            "settings": {"hc-panel-layout": {"iconSize": 18}, "local": {"saved": true}}
+         })
+         .to_string(),
+      )
+      .unwrap();
+
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((3, 1)));
+      let installed = current(&peer.join("plugins.json")).unwrap().unwrap();
+      assert_eq!(
+         object(&installed).unwrap(),
+         json!({
+            "enabled": ["hc-fake-voice", "hc-panel-layout"],
+            "disabled": ["peer-off", "hc-deck"],
+            "settings": {
+               "hc-panel-layout": {"iconSize": 18, "buttonGap": 8},
+               "local": {"saved": true}
+            }
+         })
+      );
+      for id in ["hc-panel-layout", "hc-deck", "peer-off"] {
+         assert_eq!(
+            fs::read(peer.join(format!("plugins/{id}.wasm"))).unwrap(),
+            b"package"
+         );
+      }
+      for id in [
+         "hc-fake-voice",
+         "hc-halo-clips",
+         "third-party",
+         "unregistered",
+      ] {
+         assert!(!peer.join(format!("plugins/{id}.wasm")).exists());
+      }
+      assert_eq!(
+         fs::read(peer.join("plugins/hc-fake-voice.js")).unwrap(),
+         b"keep peer plugin"
+      );
+      for file in [
+         "native.json",
+         "session.json",
+         "window.conf",
+         "account-buttons.conf",
+         "storage",
+         "userplugins",
+      ] {
+         assert!(!peer.join(file).exists(), "{file}");
+      }
+      assert_eq!(
+         fs::read(peer.join("themes").join(theme)).unwrap(),
+         css.as_bytes()
+      );
+      assert_eq!(
+         fs::read(peer.join("themes").join(existing_theme)).unwrap(),
+         b"keep peer theme"
+      );
+      assert!(!peer.join("themes").join(edited_theme).exists());
+      assert!(!peer.join("themes/custom.theme.css").exists());
+      assert_eq!(
+         fs::read_to_string(peer.join("themes.json")).unwrap(),
+         peer_theme
+      );
+      assert_eq!(
+         fs::read_to_string(peer.join("repos.json")).unwrap(),
+         peer_repos
+      );
+      let bindings = current(&peer.join("plugin-sources.json")).unwrap().unwrap();
+      assert_eq!(
+         object(&bindings).unwrap(),
+         json!({
+            "hc-panel-layout": OFFICIAL, "hc-deck": OFFICIAL, "peer-off": OFFICIAL
+         })
+      );
+
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((0, 0)));
+      assert_eq!(fs::read(peer.join("plugins.json")).unwrap(), installed);
+      fs::remove_file(peer.join("plugins/hc-panel-layout.wasm")).unwrap();
+      fs::remove_file(peer.join("themes").join(theme)).unwrap();
+      seed(&original, &peer).unwrap();
+      assert!(!peer.join("plugins/hc-panel-layout.wasm").exists());
+      assert!(!peer.join("themes").join(theme).exists());
+   }
+
+   #[test]
+   fn missing_packages_retry_after_partial_install_keeps_choices_and_finished_files() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      fs::write(
+         source.join("plugin-sources.json"),
+         json!({"hc-panel-layout": OFFICIAL}).to_string(),
+      )
+      .unwrap();
+      fs::write(source.join("plugins/hc-panel-layout.wasm"), b"full package").unwrap();
+      fs::write(
+         source.join("plugins.json"),
+         json!({"enabled":["hc-panel-layout"], "settings":{"hc-panel-layout":{"iconSize":24}}})
+            .to_string(),
+      )
+      .unwrap();
+      let (theme, css) = MANAGED_THEMES[0];
+      fs::write(source.join("themes").join(theme), css).unwrap();
+      let file = peer.join("plugins/hc-panel-layout.wasm");
+      let staging = file.with_added_extension("package-copy-next");
+      fs::create_dir(&staging).unwrap();
+
+      assert_eq!(copy_missing_packages(&original, &peer), Err(COPY));
+      assert!(!file.exists());
+      assert_eq!(
+         fs::read(peer.join("themes").join(theme)).unwrap(),
+         css.as_bytes()
+      );
+      let before = current(&peer.join("plugins.json")).unwrap().unwrap();
+      assert_eq!(
+         object(&before).unwrap()["settings"]["hc-panel-layout"]["iconSize"],
+         24
+      );
+      let choices =
+         br#"{"disabled":["hc-panel-layout"],"settings":{"hc-panel-layout":{"iconSize":18}}}"#;
+      fs::write(peer.join("plugins.json"), choices).unwrap();
+      fs::write(
+         peer.join("themes").join(theme),
+         b"peer edit after interruption",
+      )
+      .unwrap();
+      fs::remove_dir(&staging).unwrap();
+      fs::write(&staging, b"incomplete write").unwrap();
+
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((1, 0)));
+      assert_eq!(fs::read(&file).unwrap(), b"full package");
+      assert!(!staging.exists());
+      assert_eq!(fs::read(peer.join("plugins.json")).unwrap(), choices);
+      assert_eq!(
+         fs::read(peer.join("themes").join(theme)).unwrap(),
+         b"peer edit after interruption"
+      );
+   }
+
+   #[test]
+   fn missing_packages_refuse_shared_files_and_never_replace_a_late_destination() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      fs::write(
+         source.join("plugin-sources.json"),
+         json!({"managed": OFFICIAL}).to_string(),
+      )
+      .unwrap();
+      let shared = f.0.join("shared");
+      fs::write(&shared, b"outside package folders").unwrap();
+      let main_file = source.join("plugins/managed.wasm");
+      fs::hard_link(&shared, &main_file).unwrap();
+      assert_eq!(copy_missing_packages(&original, &peer), Err(COPY));
+      assert!(!peer.join("plugin-sources.json").exists());
+      assert!(!peer.join("plugins/managed.wasm").exists());
+      fs::remove_file(&main_file).unwrap();
+
+      match std::os::windows::fs::symlink_file(&shared, &main_file) {
+         Ok(()) => {
+            assert_eq!(copy_missing_packages(&original, &peer), Ok((0, 0)));
+            assert!(!peer.join("plugin-sources.json").exists());
+            fs::remove_file(&main_file).unwrap();
+         },
+         // Windows runners may lack permission to create symlinks.
+         Err(err) if err.raw_os_error() == Some(1314) => {},
+         Err(err) => panic!("creating package symlink: {err}"),
+      }
+
+      let file = peer.join("plugins/managed.wasm");
+      let staging = file.with_added_extension("package-copy-next");
+      fs::hard_link(&shared, &staging).unwrap();
+      assert_eq!(
+         publish_package(&file, |out| io::Write::write_all(out, b"new")),
+         Err(COPY)
+      );
+      assert!(!file.exists());
+      assert_eq!(fs::read(&shared).unwrap(), b"outside package folders");
+      fs::remove_file(&staging).unwrap();
+
+      fs::write(&file, b"arrived while preparing").unwrap();
+      assert_eq!(
+         publish_package(&file, |out| io::Write::write_all(out, b"new")),
+         Err(COPY)
+      );
+      assert_eq!(fs::read(&file).unwrap(), b"arrived while preparing");
+   }
 
    #[test]
    fn new_package_keeps_its_update_source_and_a_local_type_change_wins() {
@@ -617,6 +1133,28 @@ mod tests {
    }
 
    #[test]
+   fn a_sparse_export_edits_only_the_named_buttons_and_keeps_the_backup_on_retry() {
+      let f = Fixture::new();
+      let path = f.0.join("plugins.json");
+      let before=br#"{"settings":{"hc-panel-layout":{"hiddenButtons":"hc-fake-voice.mute, other","custom":true}}}"#;
+      fs::write(&path, before).unwrap();
+      let source = json!({"dataStore":[["panel-layout-configs", {"Fake Mute":{"hidden":false}}]],"settings":{"plugins":{"PanelLayout":{"iconSize":22}}}});
+      let values = super::super::testcord::convert(&source).unwrap();
+      for _ in 0..2 {
+         import_panel(&f.0, values.as_object().unwrap(), &source).unwrap();
+         let saved = object(&fs::read(&path).unwrap()).unwrap();
+         let layout = &saved["settings"]["hc-panel-layout"];
+         assert_eq!(layout["hiddenButtons"], "other");
+         assert_eq!(layout["iconSize"].as_f64(), Some(22.0));
+         assert_eq!(layout["custom"], true);
+         assert_eq!(
+            fs::read(path.with_added_extension("bak-before-testcord")).unwrap(),
+            before
+         );
+      }
+   }
+
+   #[test]
    fn manual_panel_copy_is_idempotent_and_never_transfers_activity_or_plugin_code() {
       use crate::second_client::copy_panel_from;
       let f = Fixture::new();
@@ -628,7 +1166,7 @@ mod tests {
       fs::write(source.join("plugins/extra.js"), b"// plugin").unwrap();
       fs::write(
          source.join("account-buttons.conf"),
-         "inline=\nabove=1\nprivate=hidden\n",
+         "inline=\nabove=1\norder=two,one\nprivate=hidden\n",
       )
       .unwrap();
       fs::write(source.join("plugins.json"),br#"{"enabled":["new"],"settings":{"hc-panel-layout":{"iconSize":24},"hc-fake-voice":{"muteButton":false,"fakeMute":true},"hc-mocha-look":{"radius":2}}}"#).unwrap();
@@ -636,7 +1174,7 @@ mod tests {
       fs::write(home.join("plugins.json"), local).unwrap();
       fs::write(
          home.join("account-buttons.conf"),
-         "inline=one\nprivate=mine\n",
+         "inline=../old\norder=../old\nprivate=mine\n",
       )
       .unwrap();
       assert_eq!(copy_panel_from(&f.0, 2).err(), Some(super::super::BUSY));
@@ -655,7 +1193,7 @@ mod tests {
       );
       assert_eq!(
          fs::read_to_string(home.join("account-buttons.conf")).unwrap(),
-         "private=mine\ninline=\nabove=1\n"
+         "private=mine\ninline=\nabove=1\norder=two,one\n"
       );
       assert!(!home.join("plugins/extra.js").exists());
    }
@@ -742,14 +1280,14 @@ mod tests {
          json!({"settings":{"hc-fake-voice":{"fakeMute":true},"hc-panel-layout":{"custom":4},"hc-voice-vu-meters":{"showMeters":false}}})
       );
       assert_eq!(
-         buttons(b"", b"above=1\nprivate=keep\n").unwrap(),
-         b"private=keep\n"
+         buttons(b"", b"above=1\nprivate=keep", false).unwrap(),
+         b"private=keep"
       );
       assert_eq!(
-         buttons(b"order=one,two,\n", b"").unwrap(),
+         buttons(b"order=one,two,\n", b"", false).unwrap(),
          b"order=one,two,\n"
       );
-      assert_eq!(buttons(b"inline=../skip,\n", b"").unwrap(), b"");
+      assert_eq!(buttons(b"inline=../skip,\n", b"", false).unwrap(), b"");
    }
 
    #[test]
@@ -793,6 +1331,129 @@ mod tests {
    }
 
    #[test]
+   fn first_seed_fills_missing_display_keys_in_existing_plugin_files() {
+      let f = Fixture::new();
+      let original = f.0.join("DiscordPhoenix");
+      let source = original.join("halocord");
+      fs::create_dir_all(&source).unwrap();
+      let main = json!({
+         "enabled": ["main"],
+         "disabled": ["other"],
+         "remote_shell": true,
+         "native": {"main": true},
+         "settings": {
+            "hc-panel-layout": {"iconSize": 24, "buttonGap": 6, "buttonRadius": -1},
+            "hc-fake-voice": {"muteButton": true, "fakeMute": true},
+            "hc-stereo-loader": {"showStereoModeButton": true},
+            "other": {"private": "main"},
+         },
+      });
+      fs::write(source.join(PARTS[0]), main.to_string()).unwrap();
+      let partial = json!({
+         "enabled": ["mine"],
+         "disabled": ["main"],
+         "remote_shell": false,
+         "native": {"local": true},
+         "settings": {
+            "hc-panel-layout": {"iconSize": 18},
+            "hc-fake-voice": {"muteButton": false, "fakeMute": false},
+            "hc-stereo-loader": null,
+            "other": {"private": "peer"},
+         },
+      });
+      let mut filled = partial.clone();
+      filled["settings"]["hc-panel-layout"]["buttonGap"] = json!(6);
+      let fresh = json!({
+         "settings": {
+            "hc-panel-layout": {"iconSize": 24, "buttonGap": 6},
+            "hc-fake-voice": {"muteButton": true},
+            "hc-stereo-loader": {"showStereoModeButton": true},
+         },
+      });
+      for (profile, before, expected) in [("empty", json!({}), fresh), ("partial", partial, filled)]
+      {
+         let dest = f.0.join(profile);
+         fs::create_dir(&dest).unwrap();
+         let path = dest.join(PARTS[0]);
+         let before = before.to_string();
+         fs::write(&path, before.as_bytes()).unwrap();
+         seed(&original, &dest).unwrap();
+         assert_eq!(object(&fs::read(&path).unwrap()).unwrap(), expected);
+         assert_eq!(
+            fs::read(path.with_added_extension("bak-before-profile-import")).unwrap(),
+            before.as_bytes()
+         );
+      }
+   }
+
+   #[test]
+   fn first_seed_fills_only_missing_account_button_keys() {
+      let f = Fixture::new();
+      let original = f.0.join("DiscordPhoenix");
+      let source = original.join("halocord");
+      let dest = f.0.join("peer");
+      fs::create_dir_all(&source).unwrap();
+      fs::create_dir(&dest).unwrap();
+      fs::write(
+         source.join(PARTS[1]),
+         b"above=1\ninline=one\norder=../invalid\norder=two,one\nchevrons=invalid\nprivate=main\n",
+      )
+      .unwrap();
+      let path = dest.join(PARTS[1]);
+      let before = b"above=0\r\ninline=\r\nprivate=peer";
+      fs::write(&path, before).unwrap();
+      seed(&original, &dest).unwrap();
+      assert_eq!(
+         fs::read(&path).unwrap(),
+         b"above=0\r\ninline=\r\nprivate=peer\norder=two,one\n"
+      );
+      assert_eq!(
+         fs::read(path.with_added_extension("bak-before-profile-import")).unwrap(),
+         before
+      );
+   }
+
+   #[test]
+   fn covered_choices_and_previously_seeded_resets_need_no_write() {
+      let f = Fixture::new();
+      let original = f.0.join("DiscordPhoenix");
+      let source = original.join("halocord");
+      let dest = f.0.join("peer");
+      fs::create_dir_all(&source).unwrap();
+      fs::create_dir(&dest).unwrap();
+      fs::write(
+         source.join(PARTS[0]),
+         br#"{"settings":{"hc-panel-layout":{"iconSize":24}}}"#,
+      )
+      .unwrap();
+      fs::write(source.join(PARTS[1]), b"above=1\n").unwrap();
+      let settings = dest.join(PARTS[0]);
+      let buttons = dest.join(PARTS[1]);
+      let local = br#"{ "settings": { "hc-panel-layout": { "iconSize": 18 } } }"#;
+      fs::write(&settings, local).unwrap();
+      fs::write(&buttons, b"above=0").unwrap();
+      seed(&original, &dest).unwrap();
+      assert_eq!(fs::read(&settings).unwrap(), local);
+      assert_eq!(fs::read(&buttons).unwrap(), b"above=0");
+      assert!(
+         !settings
+            .with_added_extension("bak-before-profile-import")
+            .exists()
+      );
+      assert!(
+         !buttons
+            .with_added_extension("bak-before-profile-import")
+            .exists()
+      );
+
+      fs::write(&settings, b"{}").unwrap();
+      fs::remove_file(&buttons).unwrap();
+      seed(&original, &dest).unwrap();
+      assert_eq!(fs::read(&settings).unwrap(), b"{}");
+      assert!(!buttons.exists());
+   }
+
+   #[test]
    fn bad_local_choices_leave_the_package_uninstalled() {
       let f = Fixture::new();
       let prep = prepare(&f.0).unwrap();
@@ -822,6 +1483,11 @@ mod tests {
       let src = f.0.join("DiscordPhoenix/halocord/plugins");
       fs::create_dir_all(&src).unwrap();
       fs::write(src.join("new.js"), b"// test").unwrap();
+      fs::write(
+         src.with_file_name("plugins.json"),
+         br#"{"settings":{"hc-panel-layout":{"iconSize":24}}}"#,
+      )
+      .unwrap();
       drop(prepare(&f.0).unwrap());
       assert!(data.join("halocord/plugins.json").exists());
       assert!(data.join("halocord/appearance-v1").exists());
@@ -830,6 +1496,7 @@ mod tests {
       let local = object(&fs::read(data.join("halocord/plugins.json")).unwrap()).unwrap();
       assert_eq!(local["enabled"], json!(["mine"]));
       assert_eq!(local["disabled"], json!(["new"]));
+      assert_eq!(local["settings"]["hc-panel-layout"]["iconSize"], 24);
    }
 
    #[test]

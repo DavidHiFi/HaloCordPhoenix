@@ -106,6 +106,7 @@ pub struct Session {
    held:              Mutex<bool>,
    released:          Condvar,
    jobs:              Mutex<VecDeque<Job>>,
+   max_in_flight:     usize,
    in_flight:         AtomicUsize,
    scheduled:         AtomicBool,
 }
@@ -113,6 +114,13 @@ pub struct Session {
 impl Session {
    pub(crate) fn new(shared: Arc<Shared>, plugin: Weak<Plugin>) -> Self {
       Self {
+         // The layout editor reads its pending changes during Save. Preserve
+         // event order until it publishes the whole edit, even across a yield.
+         max_in_flight: if shared.name == "hc-panel-layout" {
+            1
+         } else {
+            IN_FLIGHT
+         },
          shared,
          plugin,
          live: Mutex::new(None),
@@ -162,7 +170,7 @@ impl Session {
    /// Whether queued jobs wait on a free in-flight slot, which a finished
    /// task frees without waking anything.
    fn startable(&self) -> bool {
-      !lock(&self.jobs).is_empty() && self.in_flight.load(Ordering::Acquire) < IN_FLIGHT
+      !lock(&self.jobs).is_empty() && self.in_flight.load(Ordering::Acquire) < self.max_in_flight
    }
 
    /// Runs `call` on the caller's thread within [`BLOCKING_BUDGET`]. `None`
@@ -271,7 +279,7 @@ impl Session {
 
    fn drive(self: &Arc<Self>, live: &mut Live, clock: &Clock) -> Option<wasmtime::Error> {
       let Live { store, instance } = live;
-      while self.in_flight.load(Ordering::Acquire) < IN_FLIGHT {
+      while self.in_flight.load(Ordering::Acquire) < self.max_in_flight {
          let Some(job) = lock(&self.jobs).pop_front() else {
             break;
          };

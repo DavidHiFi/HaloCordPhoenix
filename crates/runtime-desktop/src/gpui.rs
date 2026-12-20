@@ -355,6 +355,14 @@ unsafe fn profile_press(
 
 static ICON_VTBL: RcFnVtbl = RcFnVtbl::zst(icon_press as *const c_void);
 
+/// A primary click. The caller must pass a live GPUI MouseDownEvent or null.
+pub(crate) unsafe fn left_press(event: *const u8) -> bool {
+   const BUTTON: usize = 0x10;
+   const LEFT: u8 = 2;
+   // SAFETY: the caller supplies the same MouseDownEvent as double_click.
+   !event.is_null() && unsafe { event.add(BUTTON).read() } == LEFT
+}
+
 /// Rust ABI like the `Fn::call` slot it fills, see [`element_press`].
 unsafe fn icon_press(
    data: *const u8,
@@ -364,14 +372,11 @@ unsafe fn icon_press(
    window: *const c_void,
    app: *mut u8,
 ) {
-   /// The `MouseButton` byte of `gpui::MouseDownEvent`, as in `double_click`.
-   const BUTTON: usize = 0x10;
-   const LEFT: u8 = 2;
    let _ = std::panic::catch_unwind(|| {
       // SAFETY: GPUI passes the live `MouseDownEvent`.
       if phase == crate::modal::PHASE_BUBBLE
          && crate::modal::hovered(hitbox, window)
-         && unsafe { event.add(BUTTON).read() } == LEFT
+         && unsafe { left_press(event) }
       {
          // SAFETY: GPUI hands the listener its live `App`.
          unsafe { crate::modal::stop_propagation(app) };

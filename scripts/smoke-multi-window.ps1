@@ -135,6 +135,11 @@ try {
     if (!$packages.Count) {throw 'Missing the required plugin fixture.'}
     Invoke-Companion $true 2 @('--profile','1')
     Invoke-Companion $false 2 @('--copy-panel')
+    Invoke-Companion $false 2 @('--copy-missing')
+    Invoke-Companion $false 2 @('--profile','2','--copy-panel','--copy-missing')
+    Invoke-Companion $true 2 @('--copy-missing','--profile','2')
+    Invoke-Companion $false 2 @('--new','--copy-missing')
+    Invoke-Companion $false 1 @('--copy-missing','--profile','2')
     Invoke-Companion $false 2 @('--new','--copy-panel')
     Invoke-Companion $true 2 @('--copy-panel','--profile','2')
     Invoke-Companion $false 1 @('--copy-panel','--profile','2')
@@ -186,6 +191,32 @@ try {
             Invoke-Companion $false 0 @('--profile','2','--import-panel',$exportArg,'--apply')
             Assert-ImportedPanel $copyTarget
             if ((Get-FileHash "$copyTarget.bak-before-panel-copy").Hash -ne $expectedBackup) {throw 'Import replaced the original rollback file.'}
+            # Add one managed plugin after setup and check that a private
+            # plugin and an edited local theme stay out of the copy.
+            $catalog='https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json'
+            $repos="$primaryHome\repos.json"
+            $bindings="$primaryHome\plugin-sources.json"
+            $registered=if(Test-Path -LiteralPath $repos) {@(Get-Content -LiteralPath $repos -Raw -Encoding utf8 | ConvertFrom-Json)}
+            $sources=if(Test-Path -LiteralPath $bindings) {Get-Content -LiteralPath $bindings -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable} else {@{}}
+            $sources['fleet-late']=$catalog
+            [IO.File]::WriteAllText($bindings,($sources|ConvertTo-Json -Depth 8))
+            [IO.File]::WriteAllText($repos,(ConvertTo-Json -InputObject @(@($registered)+$catalog | Where-Object {$_} | Select-Object -Unique)))
+            [IO.File]::WriteAllText("$primaryHome\plugins\fleet-late.js","// @enabled false")
+            [IO.File]::WriteAllText("$primaryHome\plugins\fleet-private.js","// @enabled false")
+            [IO.File]::WriteAllText("$primaryHome\themes\fleet-private.theme.css","/* private */")
+            $late="$next\halocord\plugins\fleet-late.js"
+            Invoke-Companion $false 0 @('--profile','2','--copy-missing')
+            if ((Get-FileHash "$primaryHome\plugins\fleet-late.js").Hash -ne (Get-FileHash $late).Hash -or
+                (Test-Path "$next\halocord\plugins\fleet-private.js") -or
+                (Test-Path "$next\halocord\themes\fleet-private.theme.css")) {throw 'Copy included unmanaged files or missed the new catalog package.'}
+            $afterCopy=Get-Content -LiteralPath $copyTarget -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            if ('fleet-late' -notin $afterCopy.disabled -or 'fleet-late' -in $afterCopy.enabled) {throw 'New plugin with no explicit choice started automatically.'}
+            $copyHash=(Get-FileHash $copyTarget).Hash
+            [IO.File]::WriteAllText($late,"// @enabled false"+[char]10+"// private edit")
+            $modifiedHash=(Get-FileHash $late).Hash
+            Invoke-Companion $false 0 @('--profile','2','--copy-missing')
+            if ((Get-FileHash $late).Hash -ne $modifiedHash -or (Get-FileHash $copyTarget).Hash -ne $copyHash) {throw 'Second package copy replaced private edits.'}
+            'Late catalog package, disabled default, local changes and repeat copy passed.'
         }
         elseif ((Get-FileHash "$next\halocord\plugins\fleet-disabled.js").Hash -ne (Get-FileHash "$primaryHome\plugins\fleet-disabled.js").Hash) {throw 'Plugin lost on reopen.'}
         Assert-ImportedPanel $copyTarget
@@ -235,6 +266,7 @@ try {
             if (@($main,$other,$thirdHandle | Sort-Object -Unique).Count -ne 3) {throw 'Expected three independent native windows.'}
             Invoke-Companion $true 1 @('--profile','3')
             Invoke-Companion $false 1 @('--copy-panel','--profile','3')
+            Invoke-Companion $false 1 @('--copy-missing','--profile','3')
             Invoke-Companion $true 1 @('--profile','2')
             Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
             Assert-Native $Primary $firstPath $dll

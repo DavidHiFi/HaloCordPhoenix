@@ -66,16 +66,18 @@ mod platform;
 mod plugin_platform;
 pub mod remote;
 pub mod repos;
+mod saving;
+pub mod sound;
 pub mod store;
 pub mod traffic;
 pub mod update;
 pub mod usage;
-pub mod sound;
 pub mod wasm;
 pub mod wav;
 pub mod websocket;
 
 pub use platform::{
+   AccountLayoutSpec,
    Align,
    BannerJump,
    BannerPicture,
@@ -1095,9 +1097,14 @@ pub fn press(plugin: &str, key: &str) {
 }
 
 fn save_choices() {
-   if let Some(engine) = engine() {
-      engine.save_choices();
-   }
+   saving::request(false);
+}
+
+/// Allow the writer to finish before an explicit client restart. Never
+/// silently restart if the last write failed or is still in progress.
+#[must_use]
+pub fn flush_settings() -> bool {
+   saving::flush(std::time::Duration::from_secs(2))
 }
 
 /// Runs `code` in the plugin runtime's global scope and logs it with its
@@ -1186,15 +1193,23 @@ fn save_wasm_locked(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
    let pending = dir.join(format!(".{name}.pending"));
    // A copy this host can't run leaves the running one in place.
    let checked = host.check(name, &bytes).map_err(Error::Wasm)?;
-   let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
+   let mut choices = match host.live_choices(name) {
+      Some(current) => current,
+      None => wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?,
+   };
    std::fs::create_dir_all(&dir).map_err(io_error(&dir))?;
    atomic_file::replace(&pending, &bytes).map_err(io_error(&pending))?;
    // Unloading the JS copy forgets every hook registered under its name, so
    // it goes before the component's `init` registers its own.
-   if let Some(mut engine) = engine() {
-      engine.hand_over(name);
+   let transfer = saving::batch();
+   if let Some(mut engine) = engine()
+      && let Some(js) = engine.hand_over(name)
+   {
+      choices = js;
    }
    host.load_checked(name, bytes, choices, checked, state.storage_path(name));
+   save_choices();
+   drop(transfer);
    plugins_changed();
    std::fs::rename(&pending, &file).map_err(io_error(&file))?;
    let js = dir.join(format!("{name}.js"));
@@ -1226,8 +1241,15 @@ fn save_source_locked(name: &str, source: String, enable_new: bool) -> Result<()
       handle.sync_all()
    };
    write().map_err(io_error(&pending))?;
+   let transfer = saving::batch();
+   let previous = wasm_owner(name).and_then(|host| host.live_choices(name));
    let started = engine().map_or(Ok(()), |mut engine| {
-      engine.install(name, source, enable_new)
+      if let Some(previous) = previous {
+         engine.adopt(name, previous.chosen);
+         engine.install(name, source, previous.enabled.unwrap_or(enable_new))
+      } else {
+         engine.install(name, source, enable_new)
+      }
    });
    if let Err(error) = started {
       let _ = std::fs::remove_file(&pending);
@@ -1240,6 +1262,7 @@ fn save_source_locked(name: &str, source: String, enable_new: bool) -> Result<()
    std::fs::rename(&pending, &file).map_err(io_error(&file))?;
    if let Some(host) = wasm_owner(name) {
       host.unload(name);
+      save_choices();
       let component = dir.join(format!("{name}.wasm"));
       match std::fs::remove_file(&component) {
          Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
@@ -1248,6 +1271,7 @@ fn save_source_locked(name: &str, source: String, enable_new: bool) -> Result<()
          _ => {},
       }
    }
+   drop(transfer);
    update::discard_staged(&state.home, name)
 }
 
@@ -1300,14 +1324,20 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
       let file = state.plugins_dir().join(format!("{name}.wasm"));
       std::fs::remove_file(&file).map_err(io_error(&file))?;
       repos::record(name, None);
-      host.unload(name);
+      let _transfer = saving::batch();
       let Some(bundled) = host.bundled(name) else {
+         host.unload(name);
+         if let Some(engine) = engine() {
+            engine.adopt(name, BTreeMap::new());
+         }
+         save_choices();
          return Ok(Uninstalled::Removed);
       };
-      let choices = wasm::choices(&state.choices_path(), name).map_err(Error::Wasm)?;
+      let choices = host.live_choices(name).ok_or(Error::NotStarted)?;
       host
          .load(name, bundled.to_vec(), choices)
          .map_err(Error::Wasm)?;
+      save_choices();
       return Ok(Uninstalled::RestoredBundled);
    }
    let file = state.plugins_dir().join(format!("{name}.js"));
@@ -1406,6 +1436,9 @@ pub fn start_hooked(
       home,
       js: Mutex::new(engine),
    };
+   // Init callbacks may change settings. Snapshot both engines only once
+   // the entire list is registered, including user plugins.
+   let registration = saving::batch();
    STATE.set(state).map_err(|_| Error::AlreadyStarted)?;
    let state = STATE.get().expect("STATE was set above");
 
@@ -1443,6 +1476,7 @@ pub fn start_hooked(
       },
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
+   drop(registration);
    platform.started(first_run, &plugins);
    Ok(Started {
       target: state.image.path.clone(),

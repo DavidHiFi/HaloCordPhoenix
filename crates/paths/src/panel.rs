@@ -26,7 +26,10 @@ pub fn button_colours(text: &str) -> Option<Vec<(&str, &str, u32)>> {
       let Some((id, rgb)) = item.split_once('=') else {
          continue;
       };
-      let id = id.trim();
+      let id = match id.trim() {
+         "hc-stereo-mode" => "hc-stereo-loader",
+         current => current,
+      };
       let rgb = rgb.trim();
       let Some(hex) = rgb.strip_prefix('#') else {
          continue;
@@ -57,6 +60,13 @@ pub fn button_colours(text: &str) -> Option<Vec<(&str, &str, u32)>> {
 #[cfg(test)]
 mod tests {
    use super::*;
+   #[test]
+   fn legacy_profile_colour_is_the_same_button() {
+      assert_eq!(
+         button_colours("hc-stereo-mode=#fee,hc-stereo-loader=#007").unwrap(),
+         [("hc-stereo-loader", "#fee", 0xFFFF_EEEE)]
+      );
+   }
    #[test]
    fn keeps_first_valid_colour_per_button() {
       let input = "a=#g00, a= #AbC ,a=#000000, foo..x=#ada, 42=#f00,\nb.mic=#FFBB11, b.radar=#fff";

@@ -19,7 +19,6 @@ use std::{
       PoisonError,
       Weak,
       atomic::{
-         AtomicBool,
          AtomicU64,
          Ordering,
       },
@@ -502,9 +501,6 @@ fn chosen_for(kind: &settings::Kind, value: settings::Value) -> Option<Chosen> {
    }
 }
 
-/// Set while a thread is on its way to save settings a plugin set itself.
-static SAVING_SETTINGS: AtomicBool = AtomicBool::new(false);
-
 /// The setting as the platform's settings page shows it.
 #[must_use]
 pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
@@ -555,6 +551,45 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
    }
 }
 
+#[derive(Default)]
+pub(super) struct PanelEdit {
+   changes: BTreeMap<String, Option<Chosen>>,
+   invalid: bool,
+}
+
+impl PanelEdit {
+   fn publish(self, success: bool, values: &mut BTreeMap<String, Chosen>) -> bool {
+      if !success || self.invalid || self.changes.is_empty() {
+         return false;
+      }
+      let mut changed = false;
+      for (key, next) in self.changes {
+         if values.get(&key) == next.as_ref() {
+            continue;
+         }
+         changed = true;
+         if let Some(value) = next {
+            values.insert(key, value);
+         } else {
+            values.remove(&key);
+         }
+      }
+      changed
+   }
+}
+
+impl Guest {
+   pub(super) fn finish_panel_edit(&mut self, success: bool) {
+      let Some(edit) = self.pending_settings.take() else {
+         return;
+      };
+      if edit.publish(success, &mut lock(&self.plugin.chosen)) {
+         self.sync_holds();
+         crate::saving::request(true);
+      }
+   }
+}
+
 impl settings::Host for Guest {
    fn define(&mut self, specs: Vec<settings::Spec>) {
       crate::save_plugin_settings(
@@ -574,7 +609,12 @@ impl settings::Host for Guest {
       else {
          return settings::Value::None;
       };
-      let chosen = lock(&self.plugin.chosen).get(&key).cloned();
+      let chosen = self
+         .pending_settings
+         .as_ref()
+         .and_then(|pending| pending.changes.get(&key))
+         .cloned()
+         .unwrap_or_else(|| lock(&self.plugin.chosen).get(&key).cloned());
       match setting_of(&spec, chosen.as_ref()).control {
          Control::Switch(on) => settings::Value::Switch(on),
          Control::Text(text) | Control::Secret(text) => settings::Value::Text(text),
@@ -590,32 +630,35 @@ impl settings::Host for Guest {
          .find(|spec| spec.key == key)
          .map(|spec| spec.kind.clone())
       else {
+         if let Some(edit) = &mut self.pending_settings {
+            edit.invalid = true;
+         }
          return false;
       };
-      if matches!(value, settings::Value::None) {
-         lock(&self.plugin.chosen).remove(&key);
+      let change = if matches!(value, settings::Value::None) {
+         None
       } else {
          let Some(chosen) = chosen_for(&kind, value) else {
+            if let Some(edit) = &mut self.pending_settings {
+               edit.invalid = true;
+            }
             return false;
          };
+         Some(chosen)
+      };
+      if let Some(pending) = &mut self.pending_settings {
+         pending.changes.insert(key, change);
+         return true;
+      }
+      if let Some(chosen) = change {
          lock(&self.plugin.chosen).insert(key, chosen);
+      } else {
+         lock(&self.plugin.chosen).remove(&key);
       }
       self.sync_holds();
-      // Saving takes the JS engine, which may be waiting on this plugin, so
-      // it happens on its own thread, one at a time; one already on its way
-      // saves this change too.
-      if !SAVING_SETTINGS.swap(true, Ordering::AcqRel) {
-         let spawned = std::thread::Builder::new()
-            .name("sunbird-wasm-settings".to_owned())
-            .spawn(|| {
-               SAVING_SETTINGS.store(false, Ordering::Release);
-               crate::save_choices();
-               crate::refresh_settings();
-            });
-         if spawned.is_err() {
-            SAVING_SETTINGS.store(false, Ordering::Release);
-         }
-      }
+      // This acknowledges the in-memory change. The shared writer reports
+      // failed disk writes and can retry the newest choices.
+      crate::saving::request(true);
       true
    }
 }
@@ -2582,8 +2625,9 @@ impl<T: Send> native::HostWithStore<T> for HasSelf<Guest> {
 
 /// Which mounted node a platform id belongs to.
 struct Mount {
-   session: Weak<Session>,
-   tag:     u32,
+   session:  Weak<Session>,
+   tag:      u32,
+   disabled: bool,
 }
 
 static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
@@ -2919,6 +2963,7 @@ impl Guest {
          mounts.insert(button, Mount {
             session: self.session.clone(),
             tag,
+            disabled: false,
          });
       }
       for button in &before {
@@ -2977,6 +3022,7 @@ impl Guest {
       }
       data.made = made;
       data.typed = None;
+      data.input_revision = data.input_revision.wrapping_add(1);
       drop(data);
       pages::redraw(&tree);
       Ok(())
@@ -3016,22 +3062,27 @@ fn button_of(node: &NodeData) -> Option<ButtonSpec> {
       })
       .collect();
    Some(ButtonSpec {
-      label:    button.label.clone(),
-      icon:     button.icon.clone().map(IconSpec::from),
-      style:    button.style.into(),
-      active:   button.active,
+      tag: node.tag,
+      label: button.label.clone(),
+      icon: button.icon.clone().map(IconSpec::from),
+      style: button.style.into(),
+      active: button.active,
       disabled: button.disabled,
       menu,
    })
 }
 
-/// Redraws the mounted button at or above `tree`, whose dropdown rows come from its children.
+/// Redraws the mounted button at or above `tree`, whose dropdown rows come from
+/// its children.
 fn update_mounted(tree: &Arc<Mutex<NodeData>>) {
    let mut at = Some(Arc::clone(tree));
    while let Some(node) = at {
       let data = lock(&node);
       if let Some(id) = data.mounted {
          let button = button_of(&data);
+         if let Some(mounted) = lock(&MOUNTS).get_mut(&id) {
+            mounted.disabled = button.as_ref().is_none_or(|spec| spec.disabled);
+         }
          drop(data);
          if let (Some(button), Some(platform)) = (button, crate::platform()) {
             platform.update_button(id, &button);
@@ -3158,7 +3209,10 @@ impl ui::HostNode for Guest {
       let Ok(tree) = self.tree(&node) else {
          return;
       };
-      lock(&tree).typed = Some(text);
+      let mut data = lock(&tree);
+      data.typed = Some(text);
+      data.input_revision = data.input_revision.wrapping_add(1);
+      drop(data);
       pages::redraw(&tree);
    }
 
@@ -3331,8 +3385,9 @@ impl ui::Host for Guest {
          .map_err(refusal)?;
       node.mounted = Some(id);
       lock(&MOUNTS).insert(id, Mount {
-         session: self.session.clone(),
-         tag:    node.tag,
+         session:  self.session.clone(),
+         tag:      node.tag,
+         disabled: button.disabled,
       });
       drop(node);
       self
@@ -3381,6 +3436,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         disabled: false,
       });
       self
          .table
@@ -3409,6 +3465,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         disabled: false,
       });
       self
          .table
@@ -3440,6 +3497,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         disabled: false,
       });
       self
          .table
@@ -3518,7 +3576,20 @@ impl ui::Host for Guest {
       }
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let id = next_id();
+      let mut panel_option = |key: &str| {
+         if self.plugin.name == "hc-panel-layout" {
+            match settings::Host::get(self, key.to_owned()) {
+               settings::Value::Text(mode) => Some(mode),
+               _ => None,
+            }
+         } else {
+            None
+         }
+      };
       let spec = crate::platform::AccountLayoutSpec {
+         position:         panel_option("userPanelLayout"),
+         active_colours:   panel_option("buttonActiveColors").unwrap_or_default(),
+         inactive_colours: panel_option("buttonInactiveColors").unwrap_or_default(),
          above:            layout.above,
          hidden:           layout.hidden,
          order:            layout.order,
@@ -3831,6 +3902,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         disabled: false,
       });
       let mounted = Mounted::Banner(id);
       platform
@@ -3949,6 +4021,9 @@ pub fn menu_toggled(id: u64, tag: u32, on: bool) {
 fn send_mounted(id: u64, row: Option<u32>, event: UiEvent) {
    let Some((session, tag)) = lock(&MOUNTS)
       .get(&id)
+      // Cover stale frames and alternate surfaces, including a title-bar
+      // button routed through the channel header.
+      .filter(|mount| !mount.disabled)
       .and_then(|mount| Some((mount.session.upgrade()?, row.unwrap_or(mount.tag))))
    else {
       return;
@@ -3967,6 +4042,39 @@ fn send_mounted(id: u64, row: Option<u32>, event: UiEvent) {
 #[cfg(test)]
 mod tests {
    use std::sync::Arc;
+
+   #[test]
+   fn a_panel_save_is_all_or_nothing_on_trap_or_invalid_value() {
+      use std::collections::BTreeMap;
+
+      use super::{
+         Chosen,
+         PanelEdit,
+      };
+      let original = BTreeMap::from([
+         ("size".into(), Chosen::Number(28.0)),
+         ("theme".into(), Chosen::Text("private".into())),
+      ]);
+      for (success, invalid) in [(false, false), (true, true), (true, false)] {
+         let mut now = original.clone();
+         let edit = PanelEdit {
+            changes: BTreeMap::from([
+               ("size".into(), None),
+               ("above".into(), Some(Chosen::Switch(true))),
+            ]),
+            invalid,
+         };
+         let applied = success && !invalid;
+         assert_eq!(edit.publish(success, &mut now), applied);
+         if applied {
+            assert!(!now.contains_key("size"));
+            assert_eq!(now.get("above"), Some(&Chosen::Switch(true)));
+            assert_eq!(now.get("theme"), original.get("theme"));
+         } else {
+            assert_eq!(now, original);
+         }
+      }
+   }
 
    use phoenix_sigs::registry::{
       GatewayEntry,

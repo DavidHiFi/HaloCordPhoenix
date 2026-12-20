@@ -67,6 +67,9 @@ pub enum IconSpec {
 /// A wasm plugin's button, as the platform draws it.
 #[derive(Clone, Debug)]
 pub struct ButtonSpec {
+   /// Stable plugin-local ID, independent of its current tooltip or toggle
+   /// state.
+   pub tag:      u32,
    pub label:    String,
    pub icon:     Option<IconSpec>,
    /// `Danger` draws an icon button in the theme's danger color.
@@ -121,6 +124,11 @@ pub struct PanelSpec {
 /// colours ARGB.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccountLayoutSpec {
+   /// Preserves richer host-side placement on the existing layout ABI.
+   pub position:         Option<String>,
+   /// Read at mount time, along with the position, for older layout guests.
+   pub active_colours:   String,
+   pub inactive_colours: String,
    pub above:            Option<bool>,
    pub hidden:           Vec<String>,
    pub order:            Vec<String>,
@@ -586,6 +594,7 @@ pub enum PageKind {
    },
    Input {
       text:        String,
+      revision:    u64,
       placeholder: String,
       search:      bool,
       multiline:   bool,
