@@ -127,6 +127,7 @@ enum Task {
    RefreshAfter(Resume),
    Open(Option<ProfileKey>),
    Show(ProfileKey),
+   Switch(ProfileKey),
    Rename(ProfileKey, String),
    CopyPanel(ProfileKey),
    CopyMissing(ProfileKey),
@@ -189,6 +190,7 @@ impl Task {
          Self::Refresh | Self::RefreshAfter(_) | Self::Open(None) => None,
          Self::Open(Some(key))
          | Self::Show(key)
+         | Self::Switch(key)
          | Self::Rename(key, _)
          | Self::CopyPanel(key)
          | Self::CopyMissing(key)
@@ -203,6 +205,7 @@ impl Task {
          Self::Open(None) => "Preparing a new profile with your plugins and theme…",
          Self::Open(Some(_)) => "Opening this client…",
          Self::Show(_) => "Showing the open window…",
+         Self::Switch(_) => "Switching windows…",
          Self::Rename(..) => "Saving the name…",
          Self::CopyPanel(_) => "Copying the main window’s panel layout…",
          Self::CopyMissing(_) => "Adding missing plugins and themes…",
@@ -240,6 +243,9 @@ impl Task {
          },
          Self::Show(n) => {
             second_client::show_profile(n.number()).map(|()| Outcome::Select(n.number()))
+         },
+         Self::Switch(n) => {
+            second_client::switch_profile(n.number()).map(|()| Outcome::Select(n.number()))
          },
          Self::Rename(n, label) => {
             second_client::rename(n.number(), label).map(|()| Outcome::Select(n.number()))
@@ -608,6 +614,11 @@ fn inventory(
       let key = row.key();
       let n = row.number;
       let mut buttons = Vec::new();
+      if !row.current && row.state == ClientState::Open {
+         buttons.push(button("Switch", false, move || {
+            run(id, index, Task::Switch(key))
+         }));
+      }
       if !row.current && matches!(row.state, ClientState::Hidden | ClientState::Minimized) {
          buttons.push(button("Show", false, move || {
             run(id, index, Task::Show(key))
@@ -852,6 +863,7 @@ mod tests {
       assert_eq!(labels(&overview(1, 0, &rows, None)), [
          "New window",
          "Refresh",
+         "Switch",
          "Rename",
          "Rename",
          "Show",
@@ -933,7 +945,7 @@ mod tests {
    fn missing_fields_keep_other_controls_and_explain_rename() {
       let rows = [client(1, ClientState::Open), client(3, ClientState::Closed)];
       let page = inventory(1, 0, rows.into(), None, false);
-      assert_eq!(labels(&page), ["New window", "Refresh", "Open"]);
+      assert_eq!(labels(&page), ["New window", "Refresh", "Switch", "Open"]);
       assert!(page.sections.iter().any(|section|matches!(section,ModalSection::Text{text,..} if text.contains("Rename is unavailable"))));
    }
 

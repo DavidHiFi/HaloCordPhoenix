@@ -5,6 +5,7 @@ pub mod http;
 mod intercept;
 mod lockdown;
 pub mod messages;
+mod ptt;
 mod settings;
 mod source_error;
 mod storage;
@@ -596,6 +597,7 @@ impl Engine {
    /// Runs every `phoenix.onAccountSwitch` handler with `user`'s id.
    pub fn account_switched(&self, user: u64) {
       self.with(|ctx| {
+         ptt::retire();
          let Some(registry) = ctx.userdata::<Registry<'_>>() else {
             return;
          };
@@ -623,6 +625,10 @@ impl Engine {
          let Some(registry) = ctx.userdata::<Registry<'_>>() else {
             return;
          };
+         if name == "hc-deck" {
+            registry.granted.borrow_mut().remove(name);
+            ptt::retire();
+         }
          let cleanups = registry
             .unloads
             .borrow_mut()
@@ -1057,6 +1063,7 @@ fn api<'js>(
       halocord_paths::second_client::current_number().unwrap_or(0),
    )?;
    api.set("gateway", gateway_object(ctx, plugin, permissions)?)?;
+   add_deck_voice(ctx, &api, plugin, permissions)?;
 
    add_gateway_api(ctx, plugin, &api, permissions)?;
 
@@ -1144,6 +1151,47 @@ fn api<'js>(
       })?,
    )?;
    Ok(api)
+}
+
+/// Local to the running profile. Revisions are strings so JS does not round
+/// them.
+fn add_deck_voice<'js>(
+   ctx: &Ctx<'js>,
+   api: &Object<'js>,
+   plugin: &str,
+   permissions: &Permissions,
+) -> rquickjs::Result<()> {
+   use crate::wasm::deck_voice;
+
+   if plugin != "hc-deck"
+      || !permissions.allows(Permission::GatewaySend)
+      || !permissions.allows(Permission::DiscordWrite)
+   {
+      return Ok(());
+   }
+   let controls = Object::new(ctx.clone())?;
+   controls.set(
+      "read",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+         let snapshot = deck_voice::read();
+         let state = Object::new(ctx)?;
+         state.set("status", snapshot.status)?;
+         state.set("mute", snapshot.mute)?;
+         state.set("deafen", snapshot.deafen)?;
+         state.set("cutMic", snapshot.cut_mic)?;
+         state.set("guard", snapshot.guard.to_string())?;
+         state.set("revision", snapshot.revision.to_string())?;
+         Ok::<_, rquickjs::Error>(state)
+      })?,
+   )?;
+   controls.set(
+      "set",
+      Function::new(
+         ctx.clone(),
+         |kind: String, enabled: bool, expected: String| deck_voice::set(&kind, enabled, &expected),
+      )?,
+   )?;
+   api.set("deckVoice", controls)
 }
 
 /// `phoenix.log`, whose lines carry the plugin's name.
@@ -1296,6 +1344,36 @@ pub fn load_plugins(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn deck_needs_both_grants_and_cannot_disarm_cut_mic() {
+      let engine = Engine::new(&GatewayRegistry::default()).unwrap();
+      engine.with(|ctx| {
+         for (name, grants, allowed) in [
+            ("other", "gateway discord http hooks", false),
+            ("hc-deck", "gateway-send", false),
+            ("hc-deck", "discord-write", false),
+            ("hc-deck", "gateway discord http hooks", true),
+         ] {
+            let banner = format!("// @permissions {grants}\n");
+            let grants = banner.parse::<Permissions>().unwrap();
+            let api = Object::new(ctx.clone()).unwrap();
+            add_deck_voice(&ctx, &api, name, &grants).unwrap();
+            assert_eq!(api.contains_key("deckVoice").unwrap(), allowed);
+            if allowed {
+               let controls: Object<'_> = api.get("deckVoice").unwrap();
+               let view: Object<'_> = controls
+                  .get::<_, Function<'_>>("read")
+                  .unwrap()
+                  .call(())
+                  .unwrap();
+               let revision: String = view.get("revision").unwrap();
+               let write: Function<'_> = controls.get("set").unwrap();
+               assert!(!write.call::<_, bool>(("cutMic", false, revision)).unwrap());
+            }
+         }
+      });
+   }
 
    #[test]
    fn replacing_an_engine_transfers_switches_and_clears_stale_overrides() {

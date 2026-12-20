@@ -47,6 +47,11 @@ use windows_sys::Win32::{
    UI::WindowsAndMessaging::{
       EnumWindows,
       GetClassNameW,
+      GetForegroundWindow,
+      SetForegroundWindow,
+      SendMessageTimeoutW,
+      WM_NULL,
+      SMTO_BLOCK, SMTO_ABORTIFHUNG, SMTO_ERRORONEXIT,
       GetWindowThreadProcessId,
       IsIconic,
       IsWindowVisible,
@@ -67,7 +72,7 @@ use super::{
 struct Search<'a> {
    image:            &'a Path,
    expected_runtime: Option<&'a Path>,
-   visible:          bool,
+   visible:          HWND,
    hidden:           HWND,
    minimized:        HWND,
 }
@@ -77,8 +82,11 @@ impl Search<'_> {
       same_path(image, self.image)
    }
 
-   const fn found_window(&self) -> bool {
-      self.visible || !self.minimized.is_null() || !self.hidden.is_null()
+   fn responsive_window(&self, responds: impl FnOnce(HWND) -> bool) -> bool {
+      [self.visible, self.minimized, self.hidden]
+         .into_iter()
+         .find(|window| !window.is_null())
+         .is_some_and(responds)
    }
 }
 
@@ -97,7 +105,7 @@ unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> i32 {
             search.minimized = window;
             return 1;
          }
-         search.visible = true;
+         search.visible = window;
          return 0;
       }
       search.hidden = window;
@@ -415,14 +423,14 @@ fn locate<'a>(image: &'a Path, expected_runtime: Option<&'a Path>) -> super::Res
    let mut search = Search {
       image,
       expected_runtime,
-      visible: false,
+      visible: std::ptr::null_mut(),
       hidden: std::ptr::null_mut(),
       minimized: std::ptr::null_mut(),
    };
    // SAFETY: EnumWindows calls inspect with the unique pointer to our stack
    // value.
    let complete = unsafe { EnumWindows(Some(inspect), (&raw mut search) as LPARAM) };
-   if complete == 0 && !search.visible {
+   if complete == 0 && search.visible.is_null() {
       return Err(super::START);
    }
    Ok(search)
@@ -432,14 +440,55 @@ fn locate<'a>(image: &'a Path, expected_runtime: Option<&'a Path>) -> super::Res
 /// All three states require the exact prepared image and loaded runtime.
 pub(super) fn ready(image: &Path, expected_runtime: &Path) -> super::Result<bool> {
    let found = locate(image, Some(expected_runtime))?;
-   Ok(found.found_window())
+   Ok(found.responsive_window(responds))
+}
+
+// A window can be created before startup stalls. WM_NULL observes the
+// message loop without changing focus or sending input. Never wait forever.
+fn responds(window: HWND) -> bool {
+   let Some(owner) = native_window_owner(window) else { return false };
+   // SAFETY: a single top-level client window, no data passed in either
+   // direction. Discard a response if the owner exited during the call.
+   let answered = unsafe {
+      SendMessageTimeoutW(
+         window, WM_NULL, 0, 0,
+         SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 500, std::ptr::null_mut(),
+      )
+   };
+   answered != 0 && native_window_owner(window) == Some(owner)
+}
+
+/// Used only from the manager's explicit Switch button. Show, startup,
+/// Setup and CLI retries never request activation. If the user moved to
+/// another app while the manager was busy, leave that app in front.
+pub(super) fn switch_visible(image: &Path) -> Result<()> {
+   const CHANGED: &str = "Couldn’t switch windows. Check the taskbar or refresh the list.";
+   let found = locate(image, None)?;
+   let target = found.visible;
+   if target.is_null() || !responds(target) {
+      return Err(CHANGED);
+   }
+   let owner = native_window_owner(target).ok_or(CHANGED)?;
+   if !matches_process(owner, &found) || owner == std::process::id() {
+      return Err(CHANGED);
+   }
+   // SAFETY: only an explicit action in this process's foreground native
+   // client can ask Windows to switch to the verified, already visible peer.
+   let current = unsafe { GetForegroundWindow() };
+   if native_window_owner(current) != Some(std::process::id())
+      || native_window_owner(target) != Some(owner)
+      || unsafe { SetForegroundWindow(target) } == 0
+   {
+      return Err(CHANGED);
+   }
+   Ok(())
 }
 
 /// A user launching a second time after Close may have a tray-only window.
 /// Never switch to a visible client or take keyboard focus from another app.
 pub(super) fn show_inactive(image: &Path) -> super::Result<bool> {
    let found = locate(image, None)?;
-   if found.visible {
+   if !found.visible.is_null() {
       return Ok(false);
    }
    let (window, mode) = if !found.minimized.is_null() {
@@ -456,7 +505,7 @@ pub(super) fn show_inactive(image: &Path) -> super::Result<bool> {
    }
    for _ in 0..20 {
       std::thread::sleep(std::time::Duration::from_millis(100));
-      if locate(image, None)?.visible {
+      if !locate(image, None)?.visible.is_null() {
          return Ok(true);
       }
    }
@@ -540,18 +589,19 @@ mod tests {
       let mut search = Search {
          image:            Path::new("Discord.exe"),
          expected_runtime: Some(Path::new("phoenix.dll")),
-         visible:          false,
+         visible: std::ptr::null_mut(),
          hidden:           std::ptr::null_mut(),
          minimized:        std::ptr::null_mut(),
       };
-      assert!(!search.found_window());
+      assert!(!search.responsive_window(|_| true));
       search.hidden = std::ptr::dangling_mut();
-      assert!(search.found_window());
+      assert!(search.responsive_window(|_| true));
       search.minimized = std::mem::replace(&mut search.hidden, std::ptr::null_mut());
-      assert!(search.found_window());
+      assert!(search.responsive_window(|_| true));
       search.minimized = std::ptr::null_mut();
-      search.visible = true;
-      assert!(search.found_window());
+      search.visible = std::ptr::dangling_mut();
+      assert!(search.responsive_window(|_| true));
+      assert!(!search.responsive_window(|_| false));
    }
 
    #[test]
@@ -620,7 +670,7 @@ mod tests {
       let mut search = Search {
          image:            &prepared,
          expected_runtime: Some(runtime),
-         visible:          false,
+         visible: std::ptr::null_mut(),
          hidden:           std::ptr::null_mut(),
          minimized:        std::ptr::null_mut(),
       };

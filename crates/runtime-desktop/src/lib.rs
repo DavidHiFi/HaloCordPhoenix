@@ -508,7 +508,16 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
    located::prefetch(&ix);
-   // Leave account access and expiry decisions to the official app.
+   // Leave account access decisions to the official app.
+   match config::read(home) {
+      Some(config) if config.patch_build_expiry => {
+         feature("build_expiry", || remove_build_expiry(&image, &ix));
+      },
+      Some(_) => {},
+      None => log::warn!(
+         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
+      ),
+   }
    #[cfg(target_os = "macos")]
    if !X86_CODE {
       feature("webview_pages", || keep_pages_over_frame(&image, &ix));
@@ -787,6 +796,36 @@ fn route_direct_calls(image: &Image<'static>) {
       "desktop: {hooked} of {} gateway handlers hooked for direct calls",
       handlers.len()
    );
+}
+
+/// Rewrites `build_expiry`'s state functions to their own "not expiring" path,
+/// so a build past its 14-day window keeps connecting instead of dropping the
+/// gateway, showing expiry banners, or blocking on "Build expired".
+fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let found = match located::BUILD_EXPIRY.get(ix) {
+      Ok(found) => found,
+      Err(err) => {
+         log::warn!("build expiry: {err}, leaving it");
+         return;
+      },
+   };
+   for entry in found {
+      // The function's own "not expiring" tail, which reads nothing relative to
+      // where it runs.
+      let Some(never) = image.read(entry.tail, entry.len).map(<[u8]>::to_vec) else {
+         log::warn!(
+            "build expiry: the tail at {:#x} is not mapped, leaving it",
+            entry.tail
+         );
+         continue;
+      };
+      // SAFETY: Discord's own code, written from `DllMain` or the constructor
+      // before it runs.
+      match unsafe { image.write_code(entry.state, &never) } {
+         Ok(()) => log::info!("build expiry: off ({:#x})", entry.state),
+         Err(err) => log::error!("build expiry: {err}"),
+      }
+   }
 }
 
 impl Platform for Desktop {

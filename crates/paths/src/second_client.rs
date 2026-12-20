@@ -90,7 +90,17 @@ pub fn save_signal(home: &Path) -> Result<File> {
 }
 
 // Opening Client 3 from Client 2 cannot flush Client 1's in-memory queue.
-// Probe the writer before copying. Never keep it waiting on a package copy.
+// Only hold the lock across reads of the small settings files. Never keep
+// the writer waiting during package verification or writes to another profile.
+fn with_saved<T>(home: &Path, read: impl FnOnce() -> Result<T>) -> Result<T> {
+   if !plain(home, true)? {
+      return read();
+   }
+   let file = save_signal(home)?;
+   file.try_lock().map_err(|_| PENDING)?;
+   read()
+}
+
 fn require_saved(home: &Path) -> Result<()> {
    let path = home.join(SAVING);
    if !plain(&path, false)? {
@@ -225,27 +235,28 @@ fn stable_install(local: &Path) -> Result<File> {
 }
 
 fn runtime_source(local: &Path) -> Result<PathBuf> {
-   // Older launchers can take over Windows startup. On those PCs the
-   // companion must have its own matching, multi-instance aware runtime.
-   let install =
-      if plain(&local.join(HOME), true)? && plain(&local.join(HOME).join(LAUNCHER), false)? {
-         local.join(HOME)
-      } else {
+   let companion_runtime = local.join("HaloCord").join("SecondClient").join("Runtime");
+   let candidates = [
+      local.join(HOME),
+      companion_runtime.clone(),
+      local.join(crate::LEGACY_HOME),
+   ];
+   for install in candidates {
+      if install == companion_runtime {
          let base = local.join("HaloCord");
          let companion = base.join("SecondClient");
          if !plain(&base, true)? || !plain(&companion, true)? {
-            return Err(INSTALL);
+            continue;
          }
-         companion.join("Runtime")
-      };
-   if !plain(&install, true)?
-      || !plain(&install.join(LAUNCHER), false)?
-      || !plain(&install.join("phoenix.dll"), false)?
-   {
-      return Err(INSTALL);
+      }
+      if plain(&install, true)?
+         && plain(&install.join(LAUNCHER), false)?
+         && plain(&install.join("phoenix.dll"), false)?
+      {
+         return Ok(install);
+      }
    }
-
-   Ok(install)
+   Err(INSTALL)
 }
 
 fn main_origin(local: &Path, current: u32) -> Result<origin::Origin> {
@@ -262,13 +273,21 @@ fn observed_main(
    snapshot: &windows::Snapshot,
 ) -> Result<origin::Origin> {
    let main = main_origin(local, current)?;
-   Ok(origin::observed(local, main, |path| {
+   Ok(active_build(local, main, snapshot))
+}
+
+fn active_build(
+   local: &Path,
+   main: origin::Origin,
+   snapshot: &windows::Snapshot,
+) -> origin::Origin {
+   origin::observed(local, main, |path| {
       let (image, state) = snapshot.client(path)?;
       if state == ClientState::Starting {
          return None;
       }
       allowed_client_name(image.file_name()?)
-   }))
+   })
 }
 
 fn prepare_or_reopen(
@@ -282,13 +301,12 @@ fn prepare_or_reopen(
       return Err(PROFILE);
    }
    let _install = stable_install(local)?;
-   // Reject bad origins without creating the profile container. Re-resolve
-   // under the launcher's lock in case the active build just changed.
+   // Reject a bad origin before creating the profile container. Resolve
+   // it again under the launcher lock in case the installation changed.
    main_origin(local, current)?;
    let install = runtime_source(local)?;
    let _release = profiles::main_read_lock(local)?;
    let main = main_origin(local, current)?;
-   let client = main.client;
 
    let (root, guard) = profiles::claim(local, number)?;
    let number = root
@@ -310,6 +328,7 @@ fn prepare_or_reopen(
    for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
       plain(dir, true)?;
    }
+   // Inventory the main and target once, under the profile lock.
    let snapshot = windows::Snapshot::capture()?;
    if snapshot.launcher(&runtime.join(LAUNCHER)) {
       return Err(BUSY);
@@ -324,6 +343,8 @@ fn prepare_or_reopen(
       return Err(BUSY);
    }
    snapshot.require_readable_images()?;
+   let main = active_build(local, main, &snapshot);
+   let client = main.client;
    check_data(&data)?;
    installation::recover(&root)?;
    appearance::recover(&settings)?;
@@ -465,6 +486,18 @@ pub fn main_window_state(local: &Path, show: bool) -> Result<ClientState> {
 /// Show an existing inactive window. A stale row must never install or
 /// launch a profile that has since closed.
 pub fn show_profile(number: u32) -> Result<()> {
+   find_profile(number, WindowAction::Show)
+}
+
+/// Explicit manager action only. A hidden or replaced client is not opened.
+pub fn switch_profile(number: u32) -> Result<()> {
+   find_profile(number, WindowAction::Switch)
+}
+
+#[derive(Clone, Copy)]
+enum WindowAction { Show, Switch }
+
+fn find_profile(number: u32, action: WindowAction) -> Result<()> {
    let (base, current) = profiles::context()?;
    if number == current || number == 0 {
       return Err(PROFILE);
@@ -476,13 +509,14 @@ pub fn show_profile(number: u32) -> Result<()> {
       return reveal(
          &snapshot,
          &main.app,
+         action,
          "The main window closed. Start it from your HaloCord shortcut.",
       );
    }
-   show_existing(&base, number)
+   show_existing(&base, number, action)
 }
 
-fn show_existing(base: &Path, number: u32) -> Result<()> {
+fn show_existing(base: &Path, number: u32, action: WindowAction) -> Result<()> {
    let (root, _guard) = profiles::existing(base, number)?;
    let local = root.join("Local");
    let data = local.join("DiscordPhoenix");
@@ -495,18 +529,22 @@ fn show_existing(base: &Path, number: u32) -> Result<()> {
    reveal(
       &windows::Snapshot::capture()?,
       &app,
+      action,
       "That window has closed. Choose Open to start it again.",
    )
 }
 
-fn reveal(snapshot: &windows::Snapshot, app: &Path, closed: &'static str) -> Result<()> {
+fn reveal(snapshot: &windows::Snapshot, app: &Path, action: WindowAction, closed: &'static str) -> Result<()> {
    match snapshot.client(app) {
       Some((image, ClientState::Hidden | ClientState::Minimized))
-         if windows::show_inactive(image)? =>
+         if matches!(action, WindowAction::Show) && windows::show_inactive(image)? =>
       {
          Ok(())
       },
-      Some((_, ClientState::Open)) => Ok(()),
+      Some((image, ClientState::Open)) => match action {
+         WindowAction::Switch => windows::switch_visible(image),
+         WindowAction::Show => Ok(()),
+      },
       Some(_) => Err(BUSY),
       None => Err(closed),
    }
@@ -522,9 +560,14 @@ pub fn copy_panel(number: u32) -> Result<()> {
    copy_panel_from(&base, number)
 }
 
-/// Add absent catalog plugins and unmodified bundled themes to a closed
-/// client. Returns the number of plugins and themes added, respectively.
+/// Sync missing plugins, themes, native modules, icons, and settings from
+/// the main client to a closed peer profile. Returns `(plugins, themes)`.
 pub fn copy_missing(number: u32) -> Result<(usize, usize)> {
+   with_main_and_peer(number, appearance::copy_missing_packages)
+}
+
+/// Alias for [`copy_missing`] used by `--sync-main`.
+pub fn sync_from_main(number: u32) -> Result<(usize, usize)> {
    with_main_and_peer(number, appearance::copy_missing_packages)
 }
 
@@ -864,10 +907,12 @@ mod tests {
       let number = prep.number;
       drop(prep);
       fs::write(&image, b"old private program").unwrap();
-      assert!(show_existing(&f.0, number).unwrap_err().contains("closed"));
+      for action in [WindowAction::Show, WindowAction::Switch] {
+         assert!(show_existing(&f.0, number, action).unwrap_err().contains("closed"));
+      }
       assert_eq!(fs::read(image).unwrap(), b"old private program");
-      assert!(show_existing(&f.0, 1).is_err());
-      assert!(show_existing(&f.0, 999).is_err());
+      assert!(show_existing(&f.0, 1, WindowAction::Show).is_err());
+      assert!(show_existing(&f.0, 999, WindowAction::Switch).is_err());
    }
 
    #[test]
@@ -900,6 +945,22 @@ mod tests {
             local
          );
       }
+   }
+
+   #[test]
+   fn settings_snapshot_blocks_writes_only_until_the_bytes_are_read() {
+      let f = Fixture::new();
+      let home = f.0.join("DiscordPhoenix/sunbird");
+      let writer = save_signal(&home).unwrap();
+      with_saved(&home, || {
+         assert!(matches!(writer.try_lock_shared(), Err(fs::TryLockError::WouldBlock)));
+         Ok(())
+      }).unwrap();
+      writer.try_lock_shared().unwrap();
+      assert_eq!(with_saved(&home, || Ok(())), Err(PENDING));
+      writer.unlock().unwrap();
+      assert_eq!(with_saved::<()>(&home, || Err(COPY)), Err(COPY));
+      writer.try_lock_shared().unwrap();
    }
 
    #[test]
@@ -1108,7 +1169,7 @@ mod tests {
    }
 
    #[test]
-   fn older_install_needs_a_dedicated_runtime() {
+   fn runtime_source_supports_home_companion_and_legacy_sunbird_fallback() {
       let f = Fixture::new();
       let runtime = f.0.join("HaloCord/SecondClient/Runtime");
       fs::create_dir_all(runtime.parent().unwrap()).unwrap();
@@ -1121,7 +1182,20 @@ mod tests {
       );
       assert!(copied.join("phoenix.dll").is_file());
       drop(launch);
-      fs::rename(runtime, f.0.join(crate::LEGACY_HOME)).unwrap();
+      let legacy = f.0.join(crate::LEGACY_HOME);
+      fs::rename(runtime, &legacy).unwrap();
+      let fallback = prepare(&f.0).unwrap();
+      assert!(
+         fallback
+            .data
+            .parent()
+            .unwrap()
+            .join(HOME)
+            .join("phoenix.dll")
+            .is_file()
+      );
+      drop(fallback);
+      fs::remove_file(legacy.join(LAUNCHER)).unwrap();
       assert_eq!(prepare(&f.0).err(), Some(INSTALL));
    }
 

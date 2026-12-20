@@ -4,13 +4,7 @@ use std::{
    path::Path,
 };
 
-use phoenix_themes::{
-   ParamKind,
-   ThemeSpec,
-   params::parse_hex,
-   read_contained_theme,
-   valid_theme_file,
-};
+use phoenix_themes::params::parse_hex;
 use serde_json::{
    Map,
    Value,
@@ -325,64 +319,88 @@ pub(super) fn plugin_settings(source: &Value) -> Value {
    Value::Object(settings)
 }
 
-/// Keeps the selected installed theme and its typed overrides in themes.json.
-pub(super) fn theme_settings(source: &Value, dest: &Path) -> Result<Value> {
-   let mut output = Map::new();
-   let Some(active) = source["active"].as_str().filter(|file| {
-      valid_theme_file(file)
-         && file.encode_utf16().count() <= 255
-         && !file.contains(['<', '>', '"', '|', '?', '*'])
-         && !file.contains(char::is_control)
-   }) else {
-      return Ok(Value::Object(output));
-   };
-   let themes = dest.join("themes");
-   if !plain(&themes, true)? || !plain(&themes.join(active), false)? {
-      return Ok(Value::Object(output));
-   }
-   let Ok(content) = read_contained_theme(&themes, active) else {
-      return Ok(Value::Object(output));
-   };
-   let Ok(spec) = ThemeSpec::parse_file(active, &content) else {
-      return Ok(Value::Object(output));
-   };
+fn is_account_setting_key(key: &str) -> bool {
+   matches!(
+      key.to_ascii_lowercase().as_str(),
+      "token" | "password" | "credential" | "voiceaccount" | "session"
+   )
+}
 
-   output.insert("active".into(), Value::from(active));
-   if let Some(saved) = source["settings"].get(active).and_then(Value::as_object) {
-      let picked: Map<_, _> = spec
-         .meta
-         .params
+/// Takes the whole plugins.json and returns all non-account plugin settings.
+pub(super) fn full_plugin_settings(source: &Value) -> Value {
+   let mut settings = Map::new();
+   for (plugin, values) in source["settings"].as_object().into_iter().flatten() {
+      let Some(obj) = values.as_object() else {
+         continue;
+      };
+      let kept: Map<_, _> = obj
          .iter()
-         .filter_map(|param| {
-            let accepted = param.accept(saved.get(&param.name)?)?;
-            match &param.kind {
-               // Some themes omit one or both range ends. Still cap the size
-               // of a number we carry into the new profile.
-               ParamKind::Number { .. } if accepted.as_f64()?.abs() > 1_000_000.0 => return None,
-               ParamKind::Select { .. } => {
-                  let option = accepted.as_str()?;
-                  // Selections can be expanded into CSS custom properties.
-                  if option.len() > 32
-                     || !option
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-                     || !(option.bytes().any(|byte| byte.is_ascii_alphabetic())
-                        || option.len() <= 6 && option.bytes().all(|byte| byte.is_ascii_digit()))
-                  {
-                     return None;
-                  }
-               },
-               _ => {},
-            }
-            Some((param.name.clone(), accepted))
-         })
+         .filter(|(key, _)| !is_account_setting_key(key))
+         .map(|(key, value)| (key.clone(), value.clone()))
          .collect();
-      if !picked.is_empty() {
-         let mut themes = Map::new();
-         themes.insert(active.to_owned(), Value::Object(picked));
-         output.insert("settings".into(), Value::Object(themes));
+      if !kept.is_empty() {
+         settings.insert(plugin.clone(), Value::Object(kept));
       }
    }
+   if let Some(visible) = settings
+      .get("hc-stereo-mode")
+      .and_then(|v| v["button"].as_bool())
+   {
+      let loader = settings
+         .entry("hc-stereo-loader")
+         .or_insert_with(|| Value::Object(Map::new()));
+      if loader.get("showStereoModeButton").is_none() {
+         loader["showStereoModeButton"] = Value::Bool(visible);
+      }
+   }
+   Value::Object(settings)
+}
+
+/// Preserves `active`, `settings`, `params`, `quick_css`, and `quick_css_on` in themes.json.
+pub(super) fn theme_settings(source: &Value, dest: &Path) -> Result<Value> {
+   let mut output = Map::new();
+   let themes = dest.join("themes");
+   let themes_ok = plain(&themes, true)?;
+
+   if themes_ok
+      && let Some(active) = source["active"]
+         .as_str()
+         .filter(|file| super::appearance::valid_theme_name(file))
+      && plain(&themes.join(active), false)?
+   {
+      output.insert("active".into(), Value::from(active));
+   }
+
+   if let Some(saved_all) = source.get("settings").and_then(Value::as_object) {
+      let mut kept = Map::new();
+      for (file, values) in saved_all {
+         if super::appearance::valid_theme_name(file)
+            && themes_ok
+            && plain(&themes.join(file), false)?
+            && values.is_object()
+         {
+            kept.insert(file.clone(), values.clone());
+         }
+      }
+      if !kept.is_empty() {
+         output.insert("settings".into(), Value::Object(kept));
+      }
+   }
+
+   if let Some(params) = source.get("params")
+      && !params.is_null()
+   {
+      output.insert("params".into(), params.clone());
+   }
+
+   if let Some(quick_css) = source.get("quick_css").and_then(Value::as_str) {
+      output.insert("quick_css".into(), Value::from(quick_css));
+   }
+
+   if let Some(quick_css_on) = source.get("quick_css_on").and_then(Value::as_bool) {
+      output.insert("quick_css_on".into(), Value::Bool(quick_css_on));
+   }
+
    Ok(Value::Object(output))
 }
 
@@ -610,89 +628,70 @@ mod tests {
    }
 
    #[test]
-   fn copies_only_active_css_theme_overrides() {
+   fn full_plugin_settings_keeps_all_non_account_settings() {
+      let source = json!({"settings":{
+         "hc-panel-layout":{"iconSize":22,"customOption":"hello"},
+         "custom-plugin":{"enabledMode":"ultra","threshold":42,"token":"secret","password":"pw"},
+         "hc-fake-voice":{"muteButton":true,"fakeMute":true,"voiceAccount":"12345678901234567"},
+         "hc-stereo-mode":{"button":false}
+      }});
+      assert_eq!(
+         full_plugin_settings(&source),
+         json!({
+            "hc-panel-layout":{"iconSize":22,"customOption":"hello"},
+            "custom-plugin":{"enabledMode":"ultra","threshold":42},
+            "hc-fake-voice":{"muteButton":true,"fakeMute":true},
+            "hc-stereo-mode":{"button":false},
+            "hc-stereo-loader":{"showStereoModeButton":false}
+         })
+      );
+   }
+
+   #[test]
+   fn preserves_active_theme_params_and_quick_css() {
       let f = Fixture::new();
       let themes = f.0.join("themes");
       fs::create_dir(&themes).unwrap();
-      fs::write(
-         themes.join("Mocha test.theme.css"),
-         "/*\n * @param speed number 1 0.25..4 Speed\n * @param tint color #fff Tint\n * @param \
-          trails switch on Trails\n * @param mood select calm|wild Mood\n */\n:root { \
-          --text-default: var(--param-tint); }",
-      )
-      .unwrap();
+      fs::write(themes.join("MochaCord.theme.css"), ":root { --accent: #cba6f7; }").unwrap();
+      fs::write(themes.join("custom.css"), ":root {}").unwrap();
       let source = json!({
-         "active": "Mocha test.theme.css",
-         "quick_css": "@import \"https://example.invalid/test.css\";",
+         "active": "MochaCord.theme.css",
+         "quick_css": ".app { opacity: 0.95; }",
          "quick_css_on": true,
+         "params": {"blur": 12},
          "settings": {
-            "Mocha test.theme.css": {
-               "speed": 500, "tint": " #AbC ", "trails": false, "mood": "wild", "notes": "private"
-            },
-            "other.theme.css": {"color": "#000"}
+            "MochaCord.theme.css": {"speed": 2.0, "tint": "#aabbcc"},
+            "missing.theme.css": {"color": "#000"}
          }
       });
       assert_eq!(
          theme_settings(&source, &f.0).unwrap(),
-         json!({"active": "Mocha test.theme.css", "settings": {
-            "Mocha test.theme.css": {"speed": 4.0, "tint": "#aabbcc", "trails": false, "mood": "wild"}
-         }})
-      );
-   }
-
-   #[test]
-   fn uses_json_theme_schema_and_rejects_free_form_selects_and_large_numbers() {
-      let f = Fixture::new();
-      let themes = f.0.join("themes");
-      fs::create_dir(&themes).unwrap();
-      let file = "Mocha.theme.JSON";
-      fs::write(
-         themes.join(file),
          json!({
-            "tokens": {"text-default": "var(--param-text)"},
-            "params": [
-               {"name": "text", "kind": "color", "default": "#fff"},
-               {"name": "mode", "kind": "select", "options": ["first", "other_mode"]},
-               {"name": "glyph", "kind": "select", "options": ["star", "private note"]},
-               {"name": "account", "kind": "select", "options": ["12345678901234567"]},
-               {"name": "speed", "kind": "number", "default": 1},
-               {"name": "limit", "kind": "switch", "default": false},
-               {"name": "level", "kind": "number", "default": 1}
-            ]
+            "active": "MochaCord.theme.css",
+            "quick_css": ".app { opacity: 0.95; }",
+            "quick_css_on": true,
+            "params": {"blur": 12},
+            "settings": {
+               "MochaCord.theme.css": {"speed": 2.0, "tint": "#aabbcc"}
+            }
          })
-         .to_string(),
-      )
-      .unwrap();
-      let source = json!({"active": file, "settings": {(file): {
-         "text": "#F1A",
-         "mode": "other_mode",
-         "glyph": "private note",
-         "account": "12345678901234567",
-         "speed": 12_345_678_901_234_567_u64,
-         "limit": "true",
-         "level": 2.5
-      }}});
-      assert_eq!(
-         theme_settings(&source, &f.0).unwrap(),
-         json!({"active": file, "settings": {(file): {
-            "text": "#ff11aa", "mode": "other_mode", "level": 2.5
-         }}})
       );
    }
 
    #[test]
-   fn omits_missing_invalid_and_non_theme_files() {
+   fn omits_missing_and_traversal_theme_names() {
       let f = Fixture::new();
       let themes = f.0.join("themes");
       fs::create_dir(&themes).unwrap();
-      fs::write(themes.join("broken.theme.json"), "{").unwrap();
       fs::write(themes.join("private.json"), "{}").unwrap();
       fs::write(themes.join("quick.css"), ":root {}").unwrap();
+      assert_eq!(
+         theme_settings(&json!({"active": "quick.css"}), &f.0).unwrap(),
+         json!({"active": "quick.css"})
+      );
       for name in [
-         "broken.theme.json",
          "missing.theme.css",
          "private.json",
-         "quick.css",
          "../Mocha.theme.css",
          "dir\\Mocha.theme.json",
          "other:Mocha.theme.css",

@@ -680,10 +680,17 @@ impl settings::Host for Guest {
          pending.changes.insert(key, change);
          return true;
       }
-      if let Some(chosen) = change {
-         lock(&self.plugin.chosen).insert(key, chosen);
+      if super::deck_voice::is_switch(&self.plugin.name, &key) {
+         if !super::deck_voice::guest_write(&self.session, key, change) {
+            return false;
+         }
       } else {
-         lock(&self.plugin.chosen).remove(&key);
+         let mut values = lock(&self.plugin.chosen);
+         if let Some(chosen) = change {
+            values.insert(key, chosen);
+         } else {
+            values.remove(&key);
+         }
       }
       self.sync_holds();
       // This acknowledges the in-memory change. The shared writer reports

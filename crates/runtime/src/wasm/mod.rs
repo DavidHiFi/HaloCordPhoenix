@@ -18,6 +18,7 @@ mod bindings;
 pub mod commands;
 pub mod completions;
 pub mod composer;
+pub(crate) mod deck_voice;
 pub mod decorations;
 pub mod endpoint;
 pub mod entities;
@@ -1246,27 +1247,45 @@ impl Host {
       let _guard = self
          .is_user_plugin(name)
          .then(crate::initial_plugins::file_lock);
+      if deck_voice::is_switch(name, key) {
+         if !deck_voice::panel(self, key, value) {
+            crate::toast("Fake Voice is busy. The switch hasn’t changed. Try again.");
+            crate::refresh_settings();
+         }
+         return;
+      }
       let Some(plugin) = self.plugin(name) else {
          return;
       };
-      lock(&plugin.shared.chosen).insert(key.to_owned(), value.clone());
+      {
+         let mut chosen = lock(&plugin.shared.chosen);
+         chosen.insert(key.to_owned(), value.clone());
+      }
       let key = key.to_owned();
       let Some(session) = plugin.session() else {
          return;
       };
-      session.run(Box::new(move |accessor, instance| {
+      session.run(Self::setting_notification(key, value, None));
+   }
+
+   fn setting_notification(key: String, value: Chosen, ticket: Option<deck_voice::Ticket>) -> Job {
+      Box::new(move |accessor, instance| {
          Box::pin(async move {
             accessor.with(|mut access| access.get().sync_holds());
-            match instance.settings.as_ref() {
-               Some(handler) => {
-                  handler
-                     .call_on_change(accessor, key, imports::value_of(&value))
-                     .await
-               },
-               None => Ok(()),
+            if ticket.as_ref().is_some_and(|change| !change.current()) {
+               return Ok(());
             }
+            if let Some(handler) = instance.settings.as_ref() {
+               handler
+                  .call_on_change(accessor, key, imports::value_of(&value))
+                  .await?;
+               if let Some(change) = ticket {
+                  change.confirm();
+               }
+            }
+            Ok(())
          })
-      }));
+      })
    }
 
    pub fn press(&self, name: &str, key: &str) {

@@ -7,6 +7,7 @@ fn main() -> std::process::ExitCode {
    let mut prepare_only = false;
    let mut copy_panel = false;
    let mut copy_missing = false;
+   let mut sync_main = false;
    let mut import = None;
    let mut apply = false;
    let mut number = Some(2);
@@ -14,8 +15,11 @@ fn main() -> std::process::ExitCode {
    while let Some(arg) = args.next() {
       match arg.to_str() {
          Some("--prepare") if !prepare_only => prepare_only = true,
-         Some("--copy-panel") if !copy_panel && !copy_missing => copy_panel = true,
-         Some("--copy-missing") if !copy_missing && !copy_panel => copy_missing = true,
+         Some("--copy-panel") if !copy_panel && !copy_missing && !sync_main => copy_panel = true,
+         Some("--copy-missing") if !copy_missing && !copy_panel && !sync_main => {
+            copy_missing = true;
+         },
+         Some("--sync-main") if !sync_main && !copy_panel && !copy_missing => sync_main = true,
          Some("--import-panel") if import.is_none() => {
             let Some(file) = args.next().map(std::path::PathBuf::from) else {
                return 2.into();
@@ -42,7 +46,7 @@ fn main() -> std::process::ExitCode {
    }
    if let Some(file) = import {
       let Some(profile) =
-         number.filter(|_| selected && !copy_panel && !copy_missing && !prepare_only)
+         number.filter(|_| selected && !copy_panel && !copy_missing && !sync_main && !prepare_only)
       else {
          return 2.into();
       };
@@ -65,12 +69,16 @@ fn main() -> std::process::ExitCode {
    if apply || number == Some(1) {
       return 2.into();
    }
-   let result = if copy_panel || copy_missing {
-      let Some(n) = number.filter(|_| selected && !prepare_only) else {
+   let result = if copy_panel || copy_missing || sync_main {
+      let Some(n) = number.filter(|_| (selected || sync_main) && !prepare_only) else {
          return 2.into();
       };
       if copy_panel {
          halocord_paths::second_client::copy_panel(n)
+      } else if sync_main {
+         halocord_paths::second_client::sync_from_main(n).map(|(plugins, themes)| {
+            println!("Synced {plugins} plugins and {themes} themes to profile {n}.");
+         })
       } else {
          halocord_paths::second_client::copy_missing(n).map(|(plugins, themes)| {
             println!("Added {plugins} plugins and {themes} themes to profile {n}.");
@@ -83,7 +91,7 @@ fn main() -> std::process::ExitCode {
       Ok(()) => std::process::ExitCode::SUCCESS,
       Err(why) => {
          eprintln!("{why}");
-         if !prepare_only && !copy_panel && !copy_missing {
+         if !prepare_only && !copy_panel && !copy_missing && !sync_main {
             notify(why);
          }
          std::process::ExitCode::FAILURE

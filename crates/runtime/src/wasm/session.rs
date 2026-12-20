@@ -99,6 +99,7 @@ pub(crate) struct Live {
 
 pub struct Session {
    pub(crate) shared: Arc<Shared>,
+   pub(super) voice: Option<super::deck_voice::Local>,
    pub(crate) plugin: Weak<Plugin>,
    live:              Mutex<Option<Live>>,
    /// Whether the executor or a blocking caller holds `live`. Blocking
@@ -114,6 +115,7 @@ pub struct Session {
 impl Session {
    pub(crate) fn new(shared: Arc<Shared>, plugin: Weak<Plugin>) -> Self {
       Self {
+         voice: super::deck_voice::new_session(&shared.name),
          // The layout editor reads its pending changes during Save. Preserve
          // event order until it publishes the whole edit, even across a yield.
          max_in_flight: if shared.name == "hc-panel-layout" {
@@ -145,6 +147,12 @@ impl Session {
 
    /// Queues async work, run by the executor.
    pub(crate) fn run(self: &Arc<Self>, job: Job) {
+      let _ = self.try_run(job);
+   }
+
+   /// A caller changing a local switch can leave the previous value intact
+   /// when the callback cannot be queued.
+   pub(super) fn try_run(self: &Arc<Self>, job: Job) -> bool {
       {
          let mut jobs = lock(&self.jobs);
          if jobs.len() >= QUEUED {
@@ -152,11 +160,12 @@ impl Session {
                "[{}] {QUEUED} callbacks queued, dropped one",
                self.shared.name
             );
-            return;
+            return false;
          }
          jobs.push_back(job);
       }
       self.schedule();
+      true
    }
 
    fn schedule(self: &Arc<Self>) {

@@ -20,6 +20,7 @@ use crate::{
          in_background,
       },
       intercept::add_discord_hooks,
+      ptt,
       state,
    },
    permissions::{
@@ -191,6 +192,15 @@ fn add_command<'js>(
                },
                None => "{}".to_owned(),
             };
+            if owner == "hc-deck" && name == ptt::COMMAND {
+               if !super::granted(&ctx, &owner).is_some_and(|live| Arc::ptr_eq(&live, &granted)) {
+                  return Err(Exception::throw_message(&ctx, "Deck has been reloaded"));
+               }
+               let request = ptt::Request::new(&args).ok_or_else(|| {
+                  Exception::throw_type(&ctx, "Expected one active or value switch")
+               })?;
+               return in_background(&ctx, &owner, move || Settlement::Command(request.run()));
+            }
             in_background(&ctx, &owner, move || {
                Settlement::Command(discord::command(&name, &args))
             })

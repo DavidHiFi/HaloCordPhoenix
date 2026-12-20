@@ -19,10 +19,11 @@ use super::{
 use crate::plugin_receipt;
 
 pub(super) struct Verified {
-   input:             File,
-   len:               u64,
-   record:            String,
-   pub(super) legacy: bool,
+   input:                  File,
+   len:                    u64,
+   record:                 String,
+   pub(super) legacy:      bool,
+   pub(super) has_receipt: bool,
 }
 
 impl Verified {
@@ -57,6 +58,9 @@ impl Verified {
    }
 
    pub(super) fn save_record(&self, to: &Path) -> Result<()> {
+      if !self.has_receipt {
+         return Ok(());
+      }
       let path = plugin_receipt::path(to);
       drop(crate::file_guard(&path).map_err(|_| COPY)?);
       replace(&path, self.record.as_bytes())
@@ -77,9 +81,33 @@ enum Package {
    Local(Verified),
 }
 
+/// Open any valid plugin package (catalogue-receipted or local/unreceipted),
+/// keeping its `.catalogue` receipt only when the source has a valid one.
+pub(super) fn open_any(from: &Path, repo: Option<&str>) -> Result<Option<Verified>> {
+   if repo.is_some_and(|url| !plugin_receipt::CATALOGUES.contains(&url)) {
+      let _guard = crate::file_guard(from).map_err(|_| COPY)?.ok_or(COPY)?;
+      return inspect(from, None);
+   }
+   Ok(match classify(from, repo)? {
+      Some(Package::Catalogue(mut file)) => {
+         file.has_receipt = true;
+         Some(file)
+      },
+      Some(Package::Local(mut file)) => {
+         file.has_receipt = false;
+         Some(file)
+      },
+      None => None,
+   })
+}
+
+#[cfg(test)]
 pub(super) fn verified(from: &Path, repo: Option<&str>) -> Result<Option<Verified>> {
    Ok(match classify(from, repo)? {
-      Some(Package::Catalogue(file)) => Some(file),
+      Some(Package::Catalogue(mut file)) => {
+         file.has_receipt = true;
+         Some(file)
+      },
       _ => None,
    })
 }
@@ -150,5 +178,6 @@ fn inspect(from: &Path, repo: Option<&str>) -> Result<Option<Verified>> {
       len,
       record,
       legacy: false,
+      has_receipt: false,
    }))
 }

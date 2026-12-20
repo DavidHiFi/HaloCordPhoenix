@@ -932,6 +932,22 @@ impl ModalState {
       self.active = Some(modal);
    }
 
+   // Check the identity and take the callback under the same modal lock.
+   // An old header can still receive its mouse-up after navigation.
+   fn dismiss_view(&mut self, expected: Option<u64>) -> Option<Option<PageClose>> {
+      if expected.is_some_and(|view| view != self.view) || self.active.is_none() {
+         return None;
+      }
+      self.cancel_choice();
+      let handler = if matches!(self.active, Some(ActiveModal::Page { .. })) {
+         self.on_close.take()
+      } else {
+         None
+      };
+      self.close(Instant::now());
+      Some(handler)
+   }
+
    fn close(&mut self, now: Instant) -> bool {
       let Some(taken) = self.active.take() else {
          return false;
@@ -1897,11 +1913,17 @@ pub fn listen_mouse_down(div: &mut RawDiv, data: *mut u8, vtbl: &'static RcFnVtb
 /// `Modal::on_close` invokes `Fn::call(&self, window, cx)` — 3 arguments, no
 /// click event argument.
 unsafe extern "C" fn modal_close_callback(
-   _self_ptr: *const u64,
+   self_ptr: *const u64,
    _window: *mut c_void,
    _cx: *mut c_void,
 ) {
-   let _ = std::panic::catch_unwind(close_active);
+   if self_ptr.is_null() {
+      return;
+   }
+   let _ = std::panic::catch_unwind(|| {
+      // SAFETY: the close action holds this rendered view's Rc<u64>.
+      close_view(Some(unsafe { *self_ptr }));
+   });
 }
 
 /// A modal `Switch`'s `on_change`, with the Rust ABI of the `Fn::call` slot
@@ -2456,21 +2478,16 @@ fn save_setting(app: *mut c_void, field: &SettingField) {
 }
 
 fn close_active() {
-   let mut guard = active_modal();
-   guard.cancel_choice();
-   let closing = if matches!(guard.active, Some(ActiveModal::Page { .. })) {
-      guard.on_close.take()
-   } else {
-      None
-   };
-   let changed = guard.close(Instant::now());
-   drop(guard);
+   close_view(None);
+}
+
+fn close_view(expected: Option<u64>) {
+   let result = active_modal().dismiss_view(expected);
+   let Some(closing) = result else { return };
    if let Some(handler) = closing {
       page_work(move || (handler.run)());
    }
-   if changed {
-      refresh_overlays();
-   }
+   refresh_overlays();
 }
 
 fn set_editor_status(status: FieldStatus) {
@@ -5139,7 +5156,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    };
 
    let mut body_div = body_opt?;
-   let close_rc = gpui::alloc_rc_u64(0)?;
+   let close_rc = gpui::alloc_rc_u64(view)?;
 
    // Build `mana_html::hosted::modal::Modal`.
    let at = &msym.layout;
@@ -5263,8 +5280,13 @@ mod tests {
       assert!(actions.visible(&state, first).is_none());
       actions.bind(state.view, Some(1));
       let second = actions.register(ModalAction::Close);
+      let header = state.view;
       assert!(state.advance(1, 2, empty()));
       assert!(actions.visible(&state, second).is_none());
+      assert!(state.dismiss_view(Some(header)).is_none());
+      assert!(state.contains_page(2));
+      assert!(state.dismiss_view(Some(state.view)).is_some());
+      assert!(!state.contains_page(2));
    }
 
    #[test]

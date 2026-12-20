@@ -234,8 +234,8 @@ pub(super) fn shares_channel(main: &Origin, build: &Path) -> bool {
 }
 
 /// The updater can install a newer build before the running one closes.
-/// Inventory and Show follow that window. Never change the source chosen
-/// for a fresh launch or search a different channel or a peer's directory.
+/// Inventory, Show and new windows follow that same window. Never search
+/// a different channel or a peer's directory.
 pub(super) fn observed(
    local: &Path,
    main: Origin,
@@ -480,7 +480,7 @@ mod tests {
    }
 
    #[test]
-   fn inventory_follows_a_running_build_only_in_the_selected_channel() {
+   fn inventory_and_new_windows_follow_only_the_running_build_in_the_selected_channel() {
       let fixture = Fixture::new();
       let channel = fixture.0.join("Programs/DiscordCanary");
       let current = channel.join("phoenix-2.0.10");

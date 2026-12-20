@@ -1062,6 +1062,19 @@ declare namespace Phoenix {
   interface Api {
     /** Local Clients number on Windows. Main is 1. Zero means the profile could not be validated. */
     readonly profileNumber?: number;
+    /** Private to the Stream Deck integration in this profile. */
+    readonly deckVoice?: {
+        read(): {
+            status: "off" | "ready" | "unavailable";
+            mute: boolean;
+            deafen: boolean;
+            cutMic: boolean;
+            guard: string;
+            revision: string;
+        };
+        /** Returns false if the session changed or could not accept the change. */
+        set(kind: "mute" | "deafen", enabled: boolean, revision: string): boolean;
+    };
     /// Holds every hook point with `gateway`, and none without.
     readonly gateway: Gateway;
     /// Observes a hook point after the client handled it.

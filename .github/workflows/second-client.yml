@@ -59,7 +59,7 @@ jobs:
           if ($p.ExitCode){throw "Installer failed with $($p.ExitCode)"}
           ./scripts/smoke-multi-window.ps1 -Exe "$pwd/target/release/second-client.exe" -FixtureStartedUtc $fixtureStartedUtc
       - name: Keep the tested native companion
-        if: startsWith(github.ref, 'refs/heads/qa/second-native/')
+        if: startsWith(github.ref, 'refs/heads/qa/second-native/') || startsWith(github.ref, 'refs/heads/swarm/multi20')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: second-client
