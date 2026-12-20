@@ -62,13 +62,18 @@ function Wait-Native([string]$Image,[string]$Root) {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $label=if ($Root -eq $first) {'main'} elseif ($Root -eq $next) {'second'} else {'third'}
     Write-Host "Checking the $label native window."
+    $previous=$null
     do {
         Start-Sleep 2
         $active=@(Find-Native $Image)
         if ($active.Count -gt 1) {throw 'Duplicate client detected.'}
-        if ($active.Count -eq 1 -and (Test-Path "$Root\session.json") -and (Test-Path "$Root\device_prefs.json")) {
-            return $active[0]
-        }
+        # A signed-out client need not write session.json. Require the same
+        # responsive window and loaded runtime on consecutive samples instead.
+        if ($active.Count -eq 1 -and (Test-Path "$Root\device_prefs.json" -PathType Leaf)) {
+            $key="$($active[0].Id)-$($active[0].MainWindowHandle)"
+            if ($key -eq $previous) { return $active[0] }
+            $previous=$key
+        } else { $previous=$null }
     } until ($timer.Elapsed.TotalSeconds -ge 100)
     $processes=@(Get-Process DiscordDevelopment -ErrorAction Ignore|Where-Object Path -eq $Image)
     foreach ($proc in $processes) {
@@ -163,7 +168,7 @@ try {
         if ($peer.MainWindowHandle -ne $other -or $Primary.MainWindowHandle -ne $main -or $peers.Count -ne 1) {throw 'A duplicate changed the active pair.'}
         if (((Get-LoginEntry) -join '|') -ne $baseline) {throw 'Second client changed a Windows startup entry.'}
         foreach ($root in $first,$next) {
-            foreach ($f in 'session.json','device_prefs.json','halocord\plugins') {
+            foreach ($f in 'device_prefs.json','halocord\plugins') {
                 if (!(Test-Path -LiteralPath "$root\$f")){throw "Missing $f in $root"}
             }
         }
