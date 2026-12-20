@@ -60,6 +60,8 @@ function Get-LoginEntry {
 }
 function Wait-Native([string]$Image,[string]$Root) {
     $timer=[Diagnostics.Stopwatch]::StartNew()
+    $label=if ($Root -eq $first) {'main'} elseif ($Root -eq $next) {'second'} else {'third'}
+    Write-Host "Checking the $label native window."
     do {
         Start-Sleep 2
         $active=@(Find-Native $Image)
@@ -68,7 +70,13 @@ function Wait-Native([string]$Image,[string]$Root) {
             return $active[0]
         }
     } until ($timer.Elapsed.TotalSeconds -ge 100)
-    throw 'Client did not finish starting.'
+    $processes=@(Get-Process DiscordDevelopment -ErrorAction Ignore|Where-Object Path -eq $Image)
+    foreach ($proc in $processes) {
+        Write-Host "$label process $($proc.Id) has window $($proc.MainWindowHandle -ne [IntPtr]::Zero), responsive $($proc.Responding), runtime $($proc.Modules.ModuleName -contains 'phoenix.dll')"
+    }
+    $session=Test-Path -LiteralPath "$Root\session.json"
+    $prefs=Test-Path -LiteralPath "$Root\device_prefs.json"
+    throw "The $label client did not finish starting. Processes $($processes.Count), ready $($active.Count), session file $session, device preferences $prefs."
 }
 $startedHere=$null -eq $Primary
 try {
