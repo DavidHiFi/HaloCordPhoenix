@@ -43,6 +43,9 @@ pub const DATA: &str = "halocord";
 pub const LEGACY_DATA: &str = "sunbird";
 /// The launcher's file name in [`HOME`].
 pub const LAUNCHER: &str = "HaloCordPhoenix.exe";
+/// Setup takes exclusive access while replacing program files. Peer launches
+/// hold compatible read handles while copying one consistent release.
+pub const SETUP_LOCK: &str = "HaloCordPhoenix-Setup.lock";
 /// The launcher's file name in [`LEGACY_HOME`].
 pub const LEGACY_LAUNCHER: &str = "sunbird.exe";
 /// Written into a new folder once everything from the old one is in it.

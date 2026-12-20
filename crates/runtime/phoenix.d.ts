@@ -1060,6 +1060,8 @@ declare namespace Phoenix {
   }
 
   interface Api {
+    /** Local Clients number on Windows. Main is 1. Zero means the profile could not be validated. */
+    readonly profileNumber?: number;
     /// Holds every hook point with `gateway`, and none without.
     readonly gateway: Gateway;
     /// Observes a hook point after the client handled it.

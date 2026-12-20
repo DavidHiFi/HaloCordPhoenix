@@ -52,6 +52,7 @@ const INSTALL: &str =
 const COPY: &str =
    "Couldn't prepare this client. Check disk space and close that window before trying again.";
 const BUSY: &str = "This HaloCord client is already open or starting. Check the taskbar.";
+const SETUP_BUSY: &str = "HaloCord Setup is busy. Wait for it to finish and try again.";
 const START: &str = "This client didn't finish starting. Check the HaloCord installation.";
 const SECOND: &str = "HALOCORD_SECONDARY";
 /// Applied on both first launch and native relaunch.
@@ -102,6 +103,14 @@ fn require_saved(home: &Path) -> Result<()> {
 #[must_use]
 pub fn is_secondary() -> bool {
    env::var_os(SECOND).is_some()
+}
+
+/// Only a registered local profile can receive controls. Never substitute
+/// the main client on a malformed or incomplete peer launch.
+#[must_use]
+pub fn current_number() -> Option<u32> {
+   static PROFILE_NUMBER: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+   *PROFILE_NUMBER.get_or_init(|| profiles::context().ok().map(|(_, number)| number))
 }
 
 fn plain(path: &Path, directory: bool) -> Result<bool> {
@@ -254,6 +263,36 @@ fn prepare(local: &Path) -> Result<Prepared> {
    prepare_or_reopen(local, 1, Some(2), false, &mut None)?.ok_or(BUSY)
 }
 
+fn stable_install(local: &Path) -> Result<File> {
+   use std::os::windows::fs::OpenOptionsExt as _;
+
+   // Hold the same path as Setup's exclusive, delete-on-close handle.
+   // Create without truncating and deny deletion until every reader exits.
+   let path = local.join(crate::SETUP_LOCK);
+   plain(&path, false)?;
+   let file = OpenOptions::new()
+      .read(true)
+      .write(true)
+      .create(true)
+      .truncate(false)
+      .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE
+      .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+      .open(path)
+      .map_err(|e| {
+         if e.raw_os_error() == Some(32) {
+            SETUP_BUSY
+         } else {
+            PROFILE
+         }
+      })?;
+   if !crate::has_one_link(&file).map_err(|_| PROFILE)?
+      || file.metadata().map_err(|_| PROFILE)?.file_attributes() & 0x400 != 0
+   {
+      return Err(PROFILE);
+   }
+   Ok(file)
+}
+
 fn runtime_source(local: &Path) -> Result<PathBuf> {
    // Older launchers can take over Windows startup. On those PCs the
    // companion must have its own matching, multi-instance aware runtime.
@@ -296,6 +335,7 @@ fn prepare_or_reopen(
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);
    }
+   let _install = stable_install(local)?;
    let main = main_origin(local, current)?;
    let client = main.client;
    let install = runtime_source(local)?;
@@ -751,6 +791,40 @@ mod tests {
    impl Drop for Fixture {
       fn drop(&mut self) {
          fs::remove_dir_all(&self.0).unwrap();
+      }
+   }
+
+   #[test]
+   fn setup_cannot_split_a_release_between_clients() {
+      use std::os::windows::fs::OpenOptionsExt as _;
+
+      let fixture = Fixture::new();
+      let local = &fixture.0;
+      let begin_setup = || {
+         OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .share_mode(0)
+            .open(local.join(crate::SETUP_LOCK))
+      };
+      let first = stable_install(local).unwrap();
+      let second = stable_install(local).unwrap();
+      drop(first);
+      assert!(begin_setup().is_err());
+      drop(second);
+      let setup = begin_setup().unwrap();
+      fs::write(local.join(HOME).join("phoenix.dll"), b"new release").unwrap();
+      assert!(matches!(prepare(local), Err(SETUP_BUSY)));
+      assert!(!local.join(profiles::PROFILES).exists());
+      fs::write(local.join(HOME).join(LAUNCHER), b"new release").unwrap();
+      drop(setup);
+      let prepared = prepare(local).unwrap();
+      for file in [
+         prepared.expected_runtime,
+         PathBuf::from(prepared.command.get_program()),
+      ] {
+         assert_eq!(fs::read(file).unwrap(), b"new release");
       }
    }
 

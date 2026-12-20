@@ -1051,6 +1051,11 @@ fn api<'js>(
       .borrow_mut()
       .insert(plugin.to_owned(), Arc::clone(permissions));
    let api = Object::new(ctx.clone())?;
+   #[cfg(windows)]
+   api.set(
+      "profileNumber",
+      halocord_paths::second_client::current_number().unwrap_or(0),
+   )?;
    api.set("gateway", gateway_object(ctx, plugin, permissions)?)?;
 
    add_gateway_api(ctx, plugin, &api, permissions)?;
