@@ -144,7 +144,7 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
         }
         if($worker) {
             "Portable shell exited=$($worker.HasExited), code=$($worker.ExitCode)"
-            Get-Process HaloCordPhoenix -ErrorAction Ignore | Select-Object ProcessName,MainWindowTitle,Responding | Out-Host
+            Get-Process HaloCordPhoenix -ErrorAction Ignore | Select-Object ProcessName,Responding | Out-Host
         }
         throw "$Name did not keep a responding window for 20 seconds ($($clients.Count) processes left)"
     } finally {

@@ -31,7 +31,23 @@ $details = Get-HcNoticeFlags 'This build expires in 6 days. Please update to the
 $action = Get-HcNoticeFlags 'Log In'
 $identity = Get-HcNoticeFlags 'Email or phone number'
 $password = Get-HcNoticeFlags 'Password *'
-$login = $action -bor $identity -bor $password
+$labels = $action -bor $identity -bor $password
+$submit = Get-HcFormControlFlags $action 'ControlType.Button' $true $false
+$inputEmail = Get-HcFormControlFlags $identity 'ControlType.Edit' $true $false
+$inputPassword = Get-HcFormControlFlags 0 'ControlType.Edit' $true $true
+$controls = $submit -bor $inputEmail -bor $inputPassword
+$login = $controls -bor 32768
+Assert-Equal 28672 $controls 'all required controls'
+Assert-Equal 0 (Get-HcFormControlFlags $action 'ControlType.Button' $false $false) 'disabled button'
+Assert-Equal 0 (Get-HcFormControlFlags $password 'ControlType.Edit' $true $false) 'unprotected password'
+Assert-Equal 0 (Get-HcFormControlFlags $identity 'ControlType.Text' $true $false) 'input label alone'
+Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + $labels)) 'static labels'
+Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + $controls)) 'controls from different windows'
+Assert-Equal 'Dialog' (Resolve-HcWindowNotice (10 + ($login -bor 65536))) 'modal over form'
+Assert-Equal 'Dialog' (Resolve-HcWindowNotice (10 + 65536)) 'dialog alone'
+Assert-Equal 'BrowserPending' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags 'Check your browser'))) 'browser handoff'
+Assert-Equal 'ErrorScreen' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags 'HaloCord - Patch Error'))) 'patch error dialog'
+Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + 131072)) 'no recognised controls'
 foreach ($partial in @($action, $identity, $password, ($action -bor $password), ($action -bor $identity), ($password -bor $identity), (Get-HcNoticeFlags 'Welcome back!'))) {
     Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + $partial)) 'a partial form is not a login'
 }
@@ -39,7 +55,7 @@ Assert-Equal 'SignedOut' (Resolve-HcWindowNotice (10 + $login)) 'complete sign-i
 Assert-Equal 'Loading' (Resolve-HcWindowNotice (10 + ($login -bor (Get-HcNoticeFlags 'Loading...')))) 'loading can cover a login form'
 Assert-Equal 'ErrorScreen' (Resolve-HcWindowNotice (10 + ($login -bor (Get-HcNoticeFlags 'Retry')))) 'retry can cover a login form'
 Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + ($action -bor (Get-HcNoticeFlags 'Register')))) 'landing page is not a complete form'
-Assert-Equal 'SignedOut' (Resolve-HcWindowNotice (10 + ($identity -bor $password -bor (Get-HcNoticeFlags 'Forgot your password?')))) 'recovery action'
+Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + ($inputEmail -bor $inputPassword -bor (Get-HcNoticeFlags 'Forgot your password?')))) 'recovery action is not submit'
 Assert-Equal 'SignedOutExpiring' (Resolve-HcWindowNotice (10 + ($details -bor $login))) 'advance warning is observable'
 Assert-Equal 'UnknownScreenExpiring' (Resolve-HcWindowNotice (10 + $details)) 'notice alone is not readiness'
 Assert-Equal 'Expired' (Resolve-HcWindowNotice (10 + ($details -bor $login -bor 1 -bor 4))) 'blocked beats ready or partial'

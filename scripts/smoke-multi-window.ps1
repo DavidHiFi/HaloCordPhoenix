@@ -340,8 +340,8 @@ try {
             throw 'Missing a responsive, visible window for each test profile.'
         }
         if ($observations.Notice -contains 'Expired') {throw 'Discord reported an expired build in a test client.'}
-        if ($observations.Notice -notmatch '^SignedOut') {
-            throw 'Could not confirm a signed-out page in all three windows. Capture skipped.'
+        if ($observations.Notice -ne 'SignedOut') {
+            throw 'Not all three profiles showed an unobstructed sign-in form. Capture skipped.'
         }
         $paint = @(Invoke-HcPaintProbe @windowProbe -Windows @($main, $other, $thirdHandle) -FixtureStartedUtc $FixtureStartedUtc -FreshSignedOut)
         foreach ($sample in $paint) {
@@ -359,7 +359,7 @@ try {
             $notice = Get-HcWindowNotice -Window $handle -ClientId $client.Id
             $sample = Get-HcWindowSample $client $windowProbe.Images[$i] $windowProbe.Loaders[$i]
             Write-Host "After paint, profile $i reported $notice."
-            if ($notice -notmatch '^SignedOut' -or $sample.Identity -ne 'Matched' -or
+            if ($notice -ne 'SignedOut' -or $sample.Identity -ne 'Matched' -or
                 $sample.Health -ne 'NotHung' -or $sample.Geometry -ne 'Visible' -or
                 $sample.Window -ne $handle) {
                 throw 'A profile changed or lost its usable sign-in form during paint sampling.'

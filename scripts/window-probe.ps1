@@ -93,18 +93,33 @@ function Get-HcNoticeFlags([string]$Name) {
     if ($Name -match '^(?:Log in (?:with|using) (?:a |your )?passkey|Use (?:a |your )?passkey)$') { return 512 }
     if ($Name -match '^(?:Connecting|Starting|Loading|Downloading update|Checking for updates|Updating)(?:\.{1,3}|…)?$') { return 1024 }
     if ($Name -match '^(?:Retry|Try again|Connection failed|Something went wrong|Update required|Check your connection)[.!]?$') { return 2048 }
+    if ($Name -match '^(?:Discord|HaloCord|Sunbird)? ?-? ?(?:Patch Error|Fatal Error|Application Error|Crash Report|An error occurred|Unexpected error|Discord has crashed)[.!]?$') { return 2048 }
+    if ($Name -match '^(?:OK|Close|Quit|Exit|Cancel|Dismiss)$') { return 4194304 }
+    if ($Name -match '^(?:Check your browser|Continue in browser|Open browser|Launch browser|Waiting for login)[.!…]*$') { return 8388608 }
+    if ($Name -match '^(?:Check for updates|Download update|Install update|Update now|Update Discord|Restart to update)[.!…]*$') { return 2 }
+    return 0
+}
+
+function Get-HcFormControlFlags([int]$Label, [string]$Role, [bool]$Enabled, [bool]$Protected) {
+    if (!$Enabled) { return 0 }
+    if ($Role -eq 'ControlType.Button' -and ($Label -band 16)) { return 4096 }
+    if ($Role -ne 'ControlType.Edit') { return 0 }
+    if ($Protected) { return 16384 }
+    if ($Label -band 32) { return 8192 }
     return 0
 }
 
 function Resolve-HcWindowNotice([int]$Code) {
-    if ($Code -lt 10 -or $Code -gt 4105) { return 'Unavailable' }
+    if ($Code -lt 10 -or $Code -gt 16777225) { return 'Unavailable' }
     $bits = $Code - 10
     if ($bits -band 1) { return 'Expired' }
+    if ($bits -band 65536) { return 'Dialog' }
     if ($bits -band 4) { return 'Inconclusive' }
     if ($bits -band 2048) { return 'ErrorScreen' }
     if ($bits -band 1024) { return 'Loading' }
-    # A lone sign-in button can belong to a splash or failure page.
-    $form = ($bits -band 96) -eq 96 -and ($bits -band 144) -ne 0
+    if ($bits -band 8388608) { return 'BrowserPending' }
+    # Require all three enabled controls in one window or UIA document.
+    $form = ($bits -band 61440) -eq 61440
     $result = if ($form) { 'SignedOut' } else { 'UnknownScreen' }
     if ($bits -band 8) { $result += 'Expiring' }
     if ($bits -band 2) { $result += 'Update' }
@@ -127,18 +142,44 @@ try {
     if ($null -eq $root -or $root.Current.ProcessId -ne $targetProcess) { exit 14 }
     $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
     $pending = New-Object 'System.Collections.Generic.Queue[object]'
-    $pending.Enqueue($root)
+    $pending.Enqueue(@($root, 0))
+    $forms = @{}
     $visited = 0
     $limit = 256
     while ($pending.Count -gt 0 -and $timer.ElapsedMilliseconds -lt 2500) {
-        $element = $pending.Dequeue()
+        $entry = $pending.Dequeue()
+        $element = $entry[0]
+        $document = $entry[1]
         $visited++
         $properties = $element.Current
-        # Walk the entire bounded subtree, including embedded documents.
+        $role = $properties.ControlType.ProgrammaticName
+        if ($role -in 'ControlType.Document','ControlType.Window') { $document = $visited }
         # Classify only visible labels, never a field's Value or text range.
         if (!$properties.IsOffscreen) {
-            $name = $properties.Name
-            $flags = $flags -bor (Get-HcNoticeFlags $name)
+            if ($visited -gt 1) { $flags = $flags -bor 131072 }
+            if ($role -eq 'ControlType.Window') {
+                $pattern = $null
+                if ($element.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$pattern) -and $pattern.Current.IsModal) {
+                    $flags = $flags -bor 65536
+                }
+            }
+            if ($role -eq 'ControlType.Document') { $flags = $flags -bor 262144 }
+            if ($role -eq 'ControlType.Button') { $flags = $flags -bor 524288 }
+            if ($role -eq 'ControlType.Edit') { $flags = $flags -bor 1048576 }
+            if ($role -eq 'ControlType.Text') { $flags = $flags -bor 2097152 }
+            $label = 0
+            if (!$properties.IsPassword) {
+                $label = Get-HcNoticeFlags $properties.Name
+                if ($role -eq 'ControlType.Edit' -and !$label -and $null -ne $properties.LabeledBy) {
+                    $label = Get-HcNoticeFlags $properties.LabeledBy.Current.Name
+                }
+            }
+            $control = Get-HcFormControlFlags $label $role $properties.IsEnabled $properties.IsPassword
+            $flags = $flags -bor $label -bor $control
+            if ($control) {
+                $forms[$document] = ([int]$forms[$document]) -bor $control
+                if ($forms[$document] -eq 28672) { $flags = $flags -bor 32768 }
+            }
             if ($flags -band 1) { exit 11 }
         }
         $child = $walker.GetFirstChild($element)
@@ -147,7 +188,7 @@ try {
                 $flags = $flags -bor 4
                 break
             }
-            $pending.Enqueue($child)
+            $pending.Enqueue(@($child, $document))
             $child = $walker.GetNextSibling($child)
         }
     }
@@ -163,6 +204,7 @@ exit (10 + $flags)
         $seed = '$targetWindow = [long]' + $Window.ToInt64().ToString($inv) + [Environment]::NewLine +
             '$targetProcess = [int]' + $ClientId.ToString($inv) + [Environment]::NewLine
         $seed += 'function Get-HcNoticeFlags {' + ${function:Get-HcNoticeFlags}.ToString() + '}' + [Environment]::NewLine
+        $seed += 'function Get-HcFormControlFlags {' + ${function:Get-HcFormControlFlags}.ToString() + '}' + [Environment]::NewLine
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($seed + $workerBody))
         $start = New-Object Diagnostics.ProcessStartInfo
         $start.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -174,13 +216,19 @@ exit (10 + $flags)
         $worker = [Diagnostics.Process]::Start($start)
         if (!$worker.WaitForExit(5000)) { return 'TimedOut' }
         $notice = Resolve-HcWindowNotice $worker.ExitCode
+        if ($Window -ne [IntPtr]::Zero -and $notice -ne 'Expired' -and
+            [HaloCord.Smoke.WindowProbe]::HasDialog($Window, $ClientId)) { return 'Dialog' }
         if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $notice -like 'UnknownScreen*') {
             $bits = $worker.ExitCode - 10
             $hints = @('action','identity','password','heading','register','passkey')
             $present = for ($i = 0; $i -lt $hints.Count; $i++) {
                 if ($bits -band (16 -shl $i)) { $hints[$i] }
             }
-            Write-Host "Test window markers [$($present -join ',')]."
+            $types = @('submit','identity-input','protected-input','form','dialog','children','document','button','edit','text','dismiss','browser')
+            $roles = for ($i = 0; $i -lt $types.Count; $i++) {
+                if ($bits -band (4096 -shl $i)) { $types[$i] }
+            }
+            Write-Host "Test window markers [$($present -join ',')] roles [$($roles -join ',')]."
         }
         return $notice
     } catch {
@@ -263,6 +311,10 @@ namespace HaloCord.Smoke
 
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+        private delegate bool Visitor(IntPtr window, IntPtr data);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(Visitor callback, IntPtr data);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsHungAppWindow(IntPtr window);
@@ -279,6 +331,17 @@ namespace HaloCord.Smoke
         {
             uint owner;
             return GetWindowThreadProcessId(window, out owner) != 0 && owner == (uint)processId;
+        }
+
+        public static bool HasDialog(IntPtr window, int processId)
+        {
+            if (!OwnedBy(window, processId) || !IsWindowEnabled(window)) return true;
+            const uint Owner = 4;
+            // A form behind an owned popup is not usable.
+            return !EnumWindows(delegate(IntPtr candidate, IntPtr unused) {
+                return !IsWindowVisible(candidate) || !OwnedBy(candidate, processId) ||
+                       GetWindow(candidate, Owner) != window;
+            }, IntPtr.Zero);
         }
 
         public static Sample Read(IntPtr window, int processId)
