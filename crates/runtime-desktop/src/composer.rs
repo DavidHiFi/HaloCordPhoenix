@@ -237,6 +237,13 @@ pub mod buttons {
       /// A tooltip changes with state and language. Use the plugin's stable
       /// event tags.
       fn action(&self) -> Option<&'static str> {
+         if self.owner == "hc-halo-stream" {
+            return match self.tag {
+               17 => Some("hc-halo-stream.settings"),
+               19 => Some("hc-halo-stream.preview"),
+               _ => None,
+            };
+         }
          if self.owner == "hc-halo-clips" {
             return match self.tag {
                1 => Some("hc-halo-clips.clip"),
@@ -311,6 +318,7 @@ pub mod buttons {
       file_order:       Vec<String>,
       file_inline:      Vec<String>,
       explicit_inline:  bool,
+      split_positions:  std::collections::HashMap<String, bool>,
       active_colours:   Colours,
       inactive_colours: Colours,
       #[cfg(all(windows, x86_desktop))]
@@ -319,6 +327,8 @@ pub mod buttons {
 
    impl Account {
       fn apply(&mut self, layout: AccountLayoutSpec) {
+         self.split_positions =
+            halocord_paths::panel::split_positions(&layout.inline_buttons, &layout.above_buttons);
          self.active_colours = colours(&layout.active_colours);
          self.inactive_colours = colours(&layout.inactive_colours);
          #[cfg(all(windows, x86_desktop))]
@@ -362,7 +372,11 @@ pub mod buttons {
                   Some("default") => true,
                   Some("all_top" | "vertical" | "grid2" | "grid3") => false,
                   Some("split_grid2" | "split_grid3" | "split_grid4" | "split_row") => {
-                     self.explicit_inline && button.listed(&self.file_inline)
+                     button.action()
+                        .and_then(|key| self.split_positions.get(key))
+                        .or_else(|| self.split_positions.get(&button.owner))
+                        .copied()
+                        .unwrap_or_else(|| self.explicit_inline && button.listed(&self.file_inline))
                   },
                   _ => !above || button.listed(&self.file_inline),
                };
@@ -443,7 +457,6 @@ pub mod buttons {
          keys
       }
 
-      #[cfg(any(windows, test))]
       fn owners(&self) -> Vec<String> {
          self
             .buttons
@@ -535,7 +548,6 @@ pub mod buttons {
    }
 
    /// One owner per registered button, including ones the layout hides.
-   #[cfg(windows)]
    pub(crate) fn account_owners() -> Vec<String> {
       ACCOUNT
          .lock()
@@ -1964,6 +1976,40 @@ pub mod buttons {
          account.buttons.pop();
          account.refresh();
          assert_eq!(ids(&account), [1]);
+      }
+
+      #[test]
+      fn split_positions_move_one_button_without_losing_legacy_file_defaults() {
+         let mut mic = account_button(1, "hc-better-user-tools", true);
+         mic.tag = 1;
+         let mut radar = account_button(2, "hc-better-user-tools", true);
+         radar.tag = 2;
+         let mut account = Account {
+            buttons: vec![mic, radar, account_button(3, "custom", true)],
+            explicit_inline: true,
+            file_inline: vec!["custom".into()],
+            ..Default::default()
+         };
+         for mode in ["split_row", "split_grid2", "split_grid3", "split_grid4"] {
+            account.apply(AccountLayoutSpec {
+               position: Some(mode.into()),
+               inline_buttons: "hc-better-user-tools".into(),
+               above_buttons: "hc-better-user-tools.radar, custom".into(),
+               ..Default::default()
+            });
+            assert_eq!(account.visible, [(0, true), (1, false), (2, false)]);
+            account.apply(AccountLayoutSpec {
+               position: Some(mode.into()),
+               ..Default::default()
+            });
+            assert_eq!(account.visible, [(0, false), (1, false), (2, true)]);
+         }
+         account.apply(AccountLayoutSpec {
+            position: Some("all_top".into()),
+            inline_buttons: "hc-better-user-tools.mic".into(),
+            ..Default::default()
+         });
+         assert!(account.visible.iter().all(|(_, inline)| !*inline));
       }
 
       #[test]

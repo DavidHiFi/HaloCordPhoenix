@@ -133,6 +133,8 @@ pub struct AccountLayoutSpec {
    pub inactive_colours:  String,
    /// Canonical bindings for mounted account buttons, never global hotkeys.
    pub button_shortcuts:  String,
+   pub inline_buttons:    String,
+   pub above_buttons:     String,
    pub above:             Option<bool>,
    pub hidden:            Vec<String>,
    pub order:             Vec<String>,
@@ -1156,6 +1158,11 @@ pub trait Platform: Sync {
 
    /// Only hosts with app-scoped, repeat-aware key events offer the picker.
    fn panel_shortcuts_available(&self) -> bool {
+      false
+   }
+
+   /// Whether the account renderer honours individual split positions.
+   fn panel_button_placement(&self) -> bool {
       false
    }
 

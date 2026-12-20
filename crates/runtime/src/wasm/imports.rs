@@ -604,6 +604,11 @@ impl settings::Host for Guest {
    fn get(&mut self, key: String) -> settings::Value {
       // Read on editor open only. No new required component import, no
       // permanent setting and no exposure of labels or state to other guests.
+      if self.plugin.name == "hc-panel-layout" && key == "panelButtonPlacement" {
+         return settings::Value::Switch(
+            crate::platform().is_some_and(|platform| platform.panel_button_placement()),
+         );
+      }
       if self.plugin.name == "hc-panel-layout" && key == "panelShortcutChoices" {
          return if crate::platform().is_some_and(|platform| platform.panel_shortcuts_available()) {
             settings::Value::Text(
@@ -3039,7 +3044,7 @@ impl Guest {
 
    /// Swaps what `node` draws for `made`, of the same kind of control. The
    /// plugin's pick or state replaces the user's.
-   fn update_made(&self, node: &Resource<Node>, made: Made) -> Result<(), ui::UiError> {
+   fn update_made(&mut self, node: &Resource<Node>, made: Made) -> Result<(), ui::UiError> {
       let tree = self.tree(node)?;
       let mut data = lock(&tree);
       if std::mem::discriminant(&data.made) != std::mem::discriminant(&made) {
@@ -3049,7 +3054,7 @@ impl Guest {
       data.typed = None;
       data.input_revision = data.input_revision.wrapping_add(1);
       drop(data);
-      pages::redraw(&tree);
+      self.redraw(&tree);
       Ok(())
    }
 }
@@ -3169,7 +3174,7 @@ impl ui::HostNode for Guest {
       data.made = Made::Component(component);
       drop(data);
       update_mounted(&tree);
-      pages::redraw(&tree);
+      self.redraw(&tree);
       Ok(())
    }
 
@@ -3201,7 +3206,7 @@ impl ui::HostNode for Guest {
       let old = lock(&child).parent.upgrade();
       if let Some(old) = old {
          lock(&old).children.retain(|known| !Arc::ptr_eq(known, &child));
-         pages::redraw(&old);
+         self.redraw(&old);
       }
       lock(&child).parent = Arc::downgrade(&parent);
       let mut data = lock(&parent);
@@ -3211,7 +3216,7 @@ impl ui::HostNode for Guest {
       data.children.insert(at, child);
       drop(data);
       update_mounted(&parent);
-      pages::redraw(&parent);
+      self.redraw(&parent);
    }
 
    fn remove(&mut self, node: Resource<Node>, child: Resource<Node>) {
@@ -3226,7 +3231,7 @@ impl ui::HostNode for Guest {
       if removed {
          lock(&child).parent = Weak::new();
          update_mounted(&parent);
-         pages::redraw(&parent);
+         self.redraw(&parent);
       }
    }
 
@@ -3238,7 +3243,7 @@ impl ui::HostNode for Guest {
       data.typed = Some(text);
       data.input_revision = data.input_revision.wrapping_add(1);
       drop(data);
-      pages::redraw(&tree);
+      self.redraw(&tree);
    }
 
    fn create_select(
@@ -3357,7 +3362,7 @@ impl ui::HostNode for Guest {
       }
       data.highlight = enabled;
       drop(data);
-      pages::redraw(&tree);
+      self.redraw(&tree);
       Ok(())
    }
 
@@ -3626,6 +3631,8 @@ impl ui::Host for Guest {
          active_colours:   panel_option("buttonActiveColors").unwrap_or_default(),
          inactive_colours: panel_option("buttonInactiveColors").unwrap_or_default(),
          button_shortcuts: panel_option("buttonShortcuts").unwrap_or_default(),
+         inline_buttons: panel_option("inlineButtons").unwrap_or_default(),
+         above_buttons: panel_option("aboveButtons").unwrap_or_default(),
          above:            layout.above,
          hidden:           layout.hidden,
          order:            layout.order,

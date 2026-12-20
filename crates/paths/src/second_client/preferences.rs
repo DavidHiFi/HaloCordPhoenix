@@ -89,7 +89,7 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       ("hc-panel-layout", "buttonColor" | "glowColor" | "activeColor")
       | ("hc-spotify-activity-toggle", "onColor" | "offColor") => Rgb,
       ("hc-panel-layout", "panelBackgroundColor") => PanelBackground,
-      ("hc-panel-layout", "buttonOrder" | "hiddenButtons" | "colorfulButtons") => PluginIds,
+      ("hc-panel-layout", "buttonOrder" | "hiddenButtons" | "colorfulButtons" | "inlineButtons" | "aboveButtons") => PluginIds,
       ("hc-panel-layout", "buttonActiveColors" | "buttonInactiveColors") => Rule::ButtonColours,
       ("hc-panel-layout", "buttonShortcuts") => Rule::Shortcuts,
 
@@ -120,6 +120,9 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       | ("hc-stereo-loader", "showStereoModeButton")
       | ("hc-plugins-shortcut" | "hc-halo-stream-proof", "showAccountShortcut")
       | ("hc-halo-stream-proof", "headerShield")
+      | ("hc-halo-music-panel", "showMusic" | "showMonitor")
+      | ("hc-user-notes", "showAccountButton" | "addNotesDataToolBar")
+      | ("hc-halo-stream", "showPreviewButton")
       | ("hc-halo-stream" | "hc-follow-user" | "hc-lyrics-status", "showPanelButton")
       | ("hc-force-mono", "showButton")
       | ("hc-panel-layout", "hideChevrons" | "pluginsCollapsed")
@@ -391,6 +394,25 @@ mod tests {
 
    use super::*;
    use crate::second_client::tests::Fixture;
+
+   #[test]
+   fn copies_positions_and_module_visibility_without_notes_or_media() {
+      let source = json!({"settings":{
+         "hc-panel-layout":{"inlineButtons":["hc-better-user-tools.mic","bad name"],"aboveButtons":"hc-halo-stream.preview"},
+         "hc-user-notes":{"showAccountButton":true,"addNotesDataToolBar":false,"notes":"private","importOverwrite":true},
+         "hc-halo-music-panel":{"showMusic":false,"showMonitor":true,"artist":"private"},
+         "hc-halo-stream":{"showPreviewButton":false,"previewPath":"private","customPreview":true}
+      }});
+      assert_eq!(
+         plugin_settings(&source),
+         json!({
+            "hc-panel-layout":{"inlineButtons":"hc-better-user-tools.mic","aboveButtons":"hc-halo-stream.preview"},
+            "hc-user-notes":{"showAccountButton":true,"addNotesDataToolBar":false},
+            "hc-halo-music-panel":{"showMusic":false,"showMonitor":true},
+            "hc-halo-stream":{"showPreviewButton":false}
+         })
+      );
+   }
 
    #[test]
    fn copies_button_placement_without_clip_data_or_contact_lists() {

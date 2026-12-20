@@ -4,6 +4,34 @@ use std::collections::HashSet;
 pub(crate) const MAX_BUTTON_IDS: usize = 128;
 pub(crate) const MAX_BUTTON_ID_LEN: usize = 128;
 
+/// Explicit split positions, indexed once when a layout is loaded. More
+/// specific action IDs take precedence over their plugin in the renderer.
+#[must_use]
+pub fn split_positions(inline: &str, above: &str) -> std::collections::HashMap<String, bool> {
+   let mut positions = std::collections::HashMap::new();
+   // If hand-edited lists conflict, put the button in the wider row.
+   for (list, beside) in [(inline, true), (above, false)] {
+      if list.len() > MAX_BUTTON_IDS * (MAX_BUTTON_ID_LEN + 2) {
+         continue;
+      }
+      let mut seen = HashSet::new();
+      for id in list.split([',', '\n']).map(str::trim) {
+         let id = if id == "hc-stereo-mode" {
+            "hc-stereo-loader"
+         } else {
+            id
+         };
+         if valid_plugin_id(id) && seen.insert(id) {
+            positions.insert(id.to_owned(), beside);
+            if seen.len() >= MAX_BUTTON_IDS {
+               break;
+            }
+         }
+      }
+   }
+   positions
+}
+
 /// A plugin or individual button key that can round-trip through a layout.
 #[must_use]
 pub fn valid_plugin_id(id: &str) -> bool {
@@ -62,6 +90,20 @@ pub fn button_colours(text: &str) -> Option<Vec<(&str, &str, u32)>> {
 #[cfg(test)]
 mod tests {
    use super::*;
+   #[test]
+   fn split_positions_preserve_actions_and_stereo_aliases_and_reject_invalid_keys() {
+      let values = super::split_positions(
+         "hc-stereo-mode, custom.one, hc-better-user-tools.mic,\nnot an ID, ..",
+         "hc-better-user-tools.radar, custom.one",
+      );
+      assert_eq!(values.len(), 4);
+      assert!(values["hc-stereo-loader"]);
+      assert!(values["hc-better-user-tools.mic"]);
+      assert!(!values["hc-better-user-tools.radar"]);
+      assert!(!values["custom.one"]);
+      assert!(super::split_positions(&"x".repeat(20_000), "").is_empty());
+   }
+
    #[test]
    fn legacy_profile_colour_is_the_same_button() {
       assert_eq!(

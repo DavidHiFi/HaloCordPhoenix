@@ -58,6 +58,8 @@ const BUTTONS: &[(&str, &[&str])] = &[
       "Disable Force Mono",
    ]),
    ("hc-halo-stream", &["Stream Enhancer"]),
+   ("hc-halo-stream.preview", &["Custom Stream Preview"]),
+   ("hc-user-notes", &["Open Notes Data"]),
    ("hc-lyrics-status", &[
       "Lyrics Status",
       "Enable Lyrics Status",
@@ -263,6 +265,11 @@ fn apply_visibility(source: &Value, saved: &mut Map<String, Value>) -> usize {
    };
 
    let edits = [
+      (
+         "hc-user-notes",
+         "addNotesDataToolBar",
+         property("UserNotes", "addNotesDataToolBar").and_then(Value::as_bool),
+      ),
       (
          "hc-follow-user",
          "showPanelButton",
@@ -547,6 +554,14 @@ mod tests {
       apply_visibility,
       convert,
    };
+
+   #[test]
+   fn imports_notes_toolbar_switch_but_never_note_text() {
+      let mut saved = Map::new();
+      let source = json!({"plugins": {"UserNotes":{"addNotesDataToolBar":false,"notes":"private","importOverwrite":true}}});
+      assert_eq!(apply_visibility(&source, &mut saved), 1);
+      assert_eq!(saved["hc-user-notes"], json!({"addNotesDataToolBar":false}));
+   }
 
    #[test]
    fn reads_export_raw_settings_and_panel_only() {

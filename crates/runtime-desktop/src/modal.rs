@@ -565,11 +565,8 @@ type TextAreaIntoAnyFn =
 type ListenerPushFn = unsafe extern "C" fn(*mut c_void, *mut u8, *const RcFnVtbl);
 type IsHoveredFn = unsafe extern "C" fn(*const c_void, *const c_void) -> bool;
 type AnimationFrameFn = unsafe extern "C" fn(*mut c_void, *mut c_void);
-type ScaleFadeIntoAnyFn = unsafe extern "C" fn(
-   *mut RawAnyElement,
-   *mut RawScaleFade,
-   *const c_void,
-) -> *mut RawAnyElement;
+type ScaleFadeIntoAnyFn =
+   unsafe extern "C" fn(*mut RawAnyElement, *mut RawScaleFade, *const c_void) -> *mut RawAnyElement;
 
 struct ScaleFadeSymbols {
    into_any:   ScaleFadeIntoAnyFn,
@@ -677,7 +674,8 @@ static PUMP_RUNNING: AtomicBool = AtomicBool::new(false);
 static PRESS_IN_CARD: AtomicBool = AtomicBool::new(false);
 static WINDOW_VAL_OFFSET: AtomicUsize = AtomicUsize::new(0);
 
-// Discord's `modal-layer-card` spring parameters (open underdamped, close overdamped).
+// Discord's `modal-layer-card` spring parameters (open underdamped, close
+// overdamped).
 const MODAL_SCALE_FROM: f32 = 0.90;
 const OPEN_STIFFNESS: f32 = 1000.0;
 const OPEN_DAMPING: f32 = 48.0;
@@ -781,6 +779,7 @@ struct RenderFrame {
 
 struct ModalState {
    stable_page: Option<u64>,
+   on_close:    Option<PageClose>,
    active:      Option<ActiveModal>,
    closing:     Option<ActiveModal>,
    transition:  Option<Transition>,
@@ -788,6 +787,57 @@ struct ModalState {
 }
 
 impl ModalState {
+   // Capture the covered page under the modal lock. A dialog opened while a
+   // plugin unloads must not resurrect the plugin's last frame.
+   fn covered(&self) -> Option<(u64, PageModalSpec)> {
+      match self.active.as_ref()? {
+         ActiveModal::Page { id, spec } => Some((*id, spec.clone())),
+         ActiveModal::Choice { under, .. }
+         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }) => under.clone(),
+      }
+   }
+
+   fn cancel_choice(&self) {
+      if let Some(ActiveModal::Choice { choice, .. }) = self.active.as_ref() {
+         choice.pick(-1);
+      }
+   }
+
+   fn replace(&mut self, modal: ActiveModal, handler: Option<PageClose>) -> Option<OnClose> {
+      self.cancel_choice();
+      self.open(modal, Instant::now());
+      let mut dismissed = None;
+      if let Some(previous) = self.on_close.take() {
+         if self.contains_page(previous.id) {
+            self.on_close = Some(previous);
+         } else if previous.on_replace {
+            dismissed = Some(previous.run);
+         }
+      }
+      if handler.is_some() {
+         self.on_close = handler;
+      }
+      dismissed
+   }
+
+   fn remove_page(&mut self, id: u64) -> bool {
+      if !self.contains_page(id) {
+         return false;
+      }
+      self.on_close = None;
+      if let Some(
+         ActiveModal::Choice { under, .. }
+         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
+         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
+      ) = self.active.as_mut()
+      {
+         *under = None;
+         return true;
+      }
+      self.close(Instant::now())
+   }
+
    fn contains_page(&self, current: u64) -> bool {
       matches!(&self.active,
          Some(ActiveModal::Page {id,..}
@@ -832,6 +882,7 @@ impl ModalState {
    const fn empty() -> Self {
       Self {
          stable_page: None,
+         on_close:    None,
          active:      None,
          closing:     None,
          transition:  None,
@@ -965,7 +1016,8 @@ fn snapshot_modal(modal: &mut ActiveModal, take_init: bool) -> Snapshot {
 
 static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
 static NEXT_PAGE_ID: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_MODAL: LazyLock<Mutex<ModalState>> = LazyLock::new(|| Mutex::new(ModalState::empty()));
+static ACTIVE_MODAL: LazyLock<Mutex<ModalState>> =
+   LazyLock::new(|| Mutex::new(ModalState::empty()));
 
 struct ActiveGuard(MutexGuard<'static, ModalState>);
 
@@ -1419,7 +1471,9 @@ fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
       );
    }
    let (words, _) = config.bytes().as_chunks::<{ size_of::<usize>() }>();
-   let slot = words.iter().position(|word| *word == stack.theirs.to_ne_bytes());
+   let slot = words
+      .iter()
+      .position(|word| *word == stack.theirs.to_ne_bytes());
    let Some(slot) = slot else {
       // ponytail: leaks the entry's `Rc`, on a build `sigs` matched but whose
       // config moved the vtable out of reach; nothing registers then.
@@ -1468,7 +1522,10 @@ pub fn install_dismiss(ix: &crate::located::LazyIndex<'_>) {
       }
    };
    let _ = DISMISS_STACK.set(stack);
-   log::info!("desktop modal: modals join mana's dismiss stack (kind {:#x})", found.kind);
+   log::info!(
+      "desktop modal: modals join mana's dismiss stack (kind {:#x})",
+      found.kind
+   );
 }
 
 /// GPUI dispatches a press front to back in the capture phase, then back to
@@ -1730,8 +1787,8 @@ unsafe extern "C" fn modal_button_callback(
 }
 
 /// Runs the open modal's main action for Enter, as its primary button would:
-/// a field modal's submit, or a page's primary footer button. Pages holding a
-/// multiline field keep Enter for new lines. Returns whether it ran.
+/// a field modal's submit, or a page's primary footer button. A plugin dialog
+/// owns its focus. A keystroke in a field must not click an unrelated Save.
 #[cfg_attr(
    not(any(x86_desktop, target_os = "macos")),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
@@ -1741,7 +1798,7 @@ pub fn submit_on_enter(app: *mut c_void) -> bool {
       Some(ActiveModal::InstallUrl(inst)) if !matches!(inst.status, FieldStatus::Working(_)) => {
          ModalAction::SubmitInstallUrl
       },
-      Some(ActiveModal::Page { spec, .. }) if !spec.sections.iter().any(multiline) => {
+      Some(ActiveModal::Page { spec, .. }) if !spec.sections.iter().any(owns_enter) => {
          let Some(primary) = spec.sections.iter().find_map(|section| {
             match section {
                // Save and Cancel are native focusable buttons. Never
@@ -1766,18 +1823,18 @@ pub fn submit_on_enter(app: *mut c_void) -> bool {
    true
 }
 
-/// Whether `section` holds a multiline field.
+/// Leave Enter with the focused native control on dialogs and text forms.
 #[cfg_attr(
    not(any(x86_desktop, target_os = "macos")),
    expect(dead_code, reason = "only the GPUI key dispatch hook presses Enter")
 )]
-fn multiline(section: &ModalSection) -> bool {
+fn owns_enter(section: &ModalSection) -> bool {
    fn holds(node: &PageNode) -> bool {
-      matches!(node.kind, PageKind::Input { multiline: true, .. })
-         || node.children.iter().any(holds)
+      matches!(node.kind, PageKind::Input { .. }) || node.children.iter().any(holds)
    }
    match section {
       ModalSection::Tree { root, .. } => holds(root),
+      ModalSection::Dialog { .. } | ModalSection::FieldActions { .. } => true,
       _ => false,
    }
 }
@@ -1793,7 +1850,17 @@ fn run_action(action: ModalAction, app: *mut c_void) {
          }
       },
       ModalAction::Close => close_active(),
-      ModalAction::PageButton(cb) => page_work(move || cb()),
+      ModalAction::PageButton(cb) => {
+         // A press may beat the redraw which normally reports edited text.
+         // Queue the last edits and the action together on the page worker.
+         let edits = changed_page_fields(app);
+         page_work(move || {
+            for (on_event, key, value) in edits {
+               on_event(PageEvent::Typed(key, value));
+            }
+            cb();
+         });
+      },
       ModalAction::Switch(_) | ModalAction::Select(_) => {},
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
@@ -1882,28 +1949,37 @@ pub fn open_page(spec: PageModalSpec) -> u64 {
 
 type OnClose = Arc<dyn Fn() + Send + Sync>;
 
-/// What runs when the user closes the page with this id (its Close button or
-/// the scrim), but not when [`close_page`] closes it.
-static ON_CLOSE: Mutex<Option<(u64, OnClose)>> = Mutex::new(None);
-
-/// [`open_page`], running `on_close` on a worker thread when the user closes
-/// it. Only the newest page keeps its `on_close`.
-pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
-   resolve_pending_choice();
-   let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
-   *ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner) = on_close.map(|run| (id, run));
-   set_active(ActiveModal::Page { id, spec });
-   id
+struct PageClose {
+   id:         u64,
+   run:        OnClose,
+   // Onboarding finishes only on user dismissal. Plugin pages must release
+   // their mounted tree when another page takes the same slot as well.
+   on_replace: bool,
 }
 
-/// Takes page `id`'s `on_close`, if it still has one.
-fn take_on_close(id: u64) -> Option<OnClose> {
-   let mut slot = ON_CLOSE.lock().unwrap_or_else(PoisonError::into_inner);
-   if slot.as_ref().is_some_and(|(page, _)| *page == id) {
-      slot.take().map(|(_, run)| run)
-   } else {
-      None
+pub fn open_page_closing(spec: PageModalSpec, on_close: Option<OnClose>) -> u64 {
+   open_with_close(spec, on_close, false)
+}
+
+pub fn open_plugin_page(spec: PageModalSpec, on_close: OnClose) -> u64 {
+   open_with_close(spec, Some(on_close), true)
+}
+
+fn open_with_close(spec: PageModalSpec, on_close: Option<OnClose>, on_replace: bool) -> u64 {
+   let id = NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed);
+   let handler = on_close.map(|run| {
+      PageClose {
+         id,
+         run,
+         on_replace,
+      }
+   });
+   let previous = active_modal().replace(ActiveModal::Page { id, spec }, handler);
+   if let Some(run) = previous {
+      page_work(move || run());
    }
+   refresh_overlays();
+   id
 }
 
 /// Whether [`install`] hooked `Workspace::render_overlays`, which draws every
@@ -1930,10 +2006,15 @@ pub fn rendered() -> bool {
    MODAL_RENDERED.load(Ordering::Acquire)
 }
 
-fn set_active(modal: ActiveModal) {
-   let mut guard = active_modal();
-   guard.open(modal, Instant::now());
-   drop(guard);
+fn show_dialog(cover: bool, build: impl FnOnce(Option<(u64, PageModalSpec)>) -> ActiveModal) {
+   let previous = {
+      let mut guard = active_modal();
+      let under = if cover { guard.covered() } else { None };
+      guard.replace(build(under), None)
+   };
+   if let Some(run) = previous {
+      page_work(move || run());
+   }
    refresh_overlays();
 }
 
@@ -1951,17 +2032,6 @@ pub fn open_choice(
       choice.pick(-1);
       return choice;
    }
-   resolve_pending_choice();
-   let under = match active_modal().active.as_ref() {
-      Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
-      Some(
-         ActiveModal::Choice { under, .. }
-         | ActiveModal::InstallUrl(InstallUrlModal { under, .. })
-         | ActiveModal::CodeEditor(CodeEditorModal { under, .. }),
-      ) => under.clone(),
-      _ => None,
-   };
-
    let mut sections = Vec::with_capacity(2);
    if let Some(body) = body {
       sections.push(body);
@@ -1987,10 +2057,12 @@ pub fn open_choice(
          buttons,
       });
    }
-   set_active(ActiveModal::Choice {
-      spec: PageModalSpec { title, sections },
-      choice: Arc::clone(&choice),
-      under,
+   show_dialog(true, |under| {
+      ActiveModal::Choice {
+         spec: PageModalSpec { title, sections },
+         choice: Arc::clone(&choice),
+         under,
+      }
    });
    choice
 }
@@ -2027,14 +2099,6 @@ fn finish_choice(choice: &Arc<Choice>, index: i32) {
    drop(guard);
    if current {
       refresh_overlays();
-   }
-}
-
-/// Answers any open choose dialog with -1 before it is replaced.
-fn resolve_pending_choice() {
-   let guard = active_modal();
-   if let Some(ActiveModal::Choice { choice, .. }) = guard.active.as_ref() {
-      choice.pick(-1);
    }
 }
 
@@ -2105,7 +2169,15 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
          | ActiveModal::Choice {
             under: Some((cur, spec)),
             ..
-         },
+         }
+         | ActiveModal::CodeEditor(CodeEditorModal {
+            under: Some((cur, spec)),
+            ..
+         })
+         | ActiveModal::InstallUrl(InstallUrlModal {
+            under: Some((cur, spec)),
+            ..
+         }),
       ) if *cur == id => spec,
       _ => return false,
    };
@@ -2117,70 +2189,61 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
 
 /// Closes an open page modal if its id still matches `id`.
 pub fn close_page(id: u64) {
-   let mut guard = active_modal();
-   if matches!(&guard.active, Some(ActiveModal::Page { id: cur, .. }) if *cur == id)
-      && guard.close(Instant::now())
-   {
-      drop(guard);
+   let changed = active_modal().remove_page(id);
+   if changed {
       refresh_overlays();
    }
 }
 
 /// Opens a native GPUI multiline code editor modal for `plugin`.
 pub fn open_code_editor(plugin: String, initial_source: String) {
-   resolve_pending_choice();
-   let under = page_shown();
-   set_active(ActiveModal::CodeEditor(CodeEditorModal {
-      plugin,
-      pending_init: Some(initial_source),
-      status: FieldStatus::Idle,
-      excerpt: None,
-      preview: None,
-      under,
-   }));
+   show_dialog(true, |under| {
+      ActiveModal::CodeEditor(CodeEditorModal {
+         plugin,
+         pending_init: Some(initial_source),
+         status: FieldStatus::Idle,
+         excerpt: None,
+         preview: None,
+         under,
+      })
+   });
 }
 
 /// Opens a native GPUI single-line URL installer modal.
 pub fn open_install_url() {
-   resolve_pending_choice();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      target:       FieldTarget::Install,
-      pending_init: Some(String::new()),
-      status:       FieldStatus::Idle,
-      under:        None,
-   }));
+   show_dialog(false, |under| {
+      ActiveModal::InstallUrl(InstallUrlModal {
+         target: FieldTarget::Install,
+         pending_init: Some(String::new()),
+         status: FieldStatus::Idle,
+         under,
+      })
+   });
 }
 
 /// Opens the one-line field on a plugin's secret setting.
 pub fn open_setting_editor(field: SettingField) {
-   resolve_pending_choice();
-   let under = page_shown();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      pending_init: Some(String::new()),
-      target: FieldTarget::Setting(field),
-      status: FieldStatus::Idle,
-      under,
-   }));
-}
-
-/// The page on screen, which a field opened over it returns to.
-fn page_shown() -> Option<(u64, PageModalSpec)> {
-   match active_modal().active.as_ref() {
-      Some(ActiveModal::Page { id, spec }) => Some((*id, spec.clone())),
-      _ => None,
-   }
+   show_dialog(true, |under| {
+      ActiveModal::InstallUrl(InstallUrlModal {
+         pending_init: Some(String::new()),
+         target: FieldTarget::Setting(field),
+         status: FieldStatus::Idle,
+         under,
+      })
+   });
 }
 
 /// Opens the one-line field for `prompt`, which gets the text when it is
 /// submitted.
 pub fn open_prompt(prompt: Prompt) {
-   resolve_pending_choice();
-   set_active(ActiveModal::InstallUrl(InstallUrlModal {
-      target:       FieldTarget::Prompt(prompt),
-      pending_init: Some(String::new()),
-      status:       FieldStatus::Idle,
-      under:        None,
-   }));
+   show_dialog(false, |under| {
+      ActiveModal::InstallUrl(InstallUrlModal {
+         target: FieldTarget::Prompt(prompt),
+         pending_init: Some(String::new()),
+         status: FieldStatus::Idle,
+         under,
+      })
+   });
 }
 
 /// Stores the field's text as `field`'s value and closes the modal, or says
@@ -2204,15 +2267,18 @@ fn save_setting(app: *mut c_void, field: &SettingField) {
 }
 
 fn close_active() {
-   resolve_pending_choice();
    let mut guard = active_modal();
-   if let Some(ActiveModal::Page { id, .. }) = guard.active.as_ref()
-      && let Some(on_close) = take_on_close(*id)
-   {
-      std::thread::spawn(move || on_close());
-   }
+   guard.cancel_choice();
+   let closing = if matches!(guard.active, Some(ActiveModal::Page { .. })) {
+      guard.on_close.take()
+   } else {
+      None
+   };
    let changed = guard.close(Instant::now());
    drop(guard);
+   if let Some(handler) = closing {
+      page_work(move || (handler.run)());
+   }
    if changed {
       refresh_overlays();
    }
@@ -2547,10 +2613,10 @@ fn install_transitions(ix: &LazyIndex<'_>) {
    let anim = crate::located::ANIMATION_FRAME.get(ix);
    match anim {
       Ok(addr) => {
-         // SAFETY: resolved GPUI `animation_frame(window, app)` with C/Rust ABI.
-         let _ = ANIMATION_FRAME.set(unsafe {
-            std::mem::transmute::<usize, AnimationFrameFn>(addr)
-         });
+         // SAFETY: resolved GPUI `animation_frame(window, app)` with C/Rust
+         // ABI.
+         let _ =
+            ANIMATION_FRAME.set(unsafe { std::mem::transmute::<usize, AnimationFrameFn>(addr) });
          log::info!("desktop modal: resolved animation_frame @ {addr:#x}");
       },
       Err(err) => log::info!("desktop modal: animation_frame unavailable ({err}), using timer"),
@@ -2663,7 +2729,7 @@ unsafe fn field_has_pending(tf: &TextFieldSymbols, field: *mut c_void) -> bool {
          .add(tf.layout.pending_value)
          .read_unaligned()
    };
-   tag != 0xff
+   tag != 0xFF
 }
 
 /// What [`set_value_trampoline`] sets the leased field to.
@@ -2788,17 +2854,18 @@ unsafe fn release_shared_string(tf: &TextFieldSymbols, ss: SharedString) {
    let strong = unsafe { &*ss.ptr.cast::<AtomicUsize>() };
    if strong.fetch_sub(1, Ordering::Release) == 1 {
       std::sync::atomic::fence(Ordering::Acquire);
-      // `Arc<str>` is `ArcInner<str>` pointer then payload length; `SharedString`
-      // stores the same `ptr`/`len` pair after its tag, but `arc_drop_slow`
-      // takes `&mut Arc<str>`, so pass a contiguous `RawArcStr`.
+      // `Arc<str>` is `ArcInner<str>` pointer then payload length;
+      // `SharedString` stores the same `ptr`/`len` pair after its tag, but
+      // `arc_drop_slow` takes `&mut Arc<str>`, so pass a contiguous
+      // `RawArcStr`.
       let mut arc = RawArcStr {
          ptr: ss.ptr,
          len: ss.len,
       };
       // SAFETY: `fetch_sub` dropped the last strong reference and the acquire
-      // fence pairs with other releases; `arc_drop_slow` is `Arc<str>::drop_slow`,
-      // `arc` holds a live `Arc<str>` layout for this final drop, and
-      // `arc_drop_slow` frees the allocation exactly once.
+      // fence pairs with other releases; `arc_drop_slow` is
+      // `Arc<str>::drop_slow`, `arc` holds a live `Arc<str>` layout for this
+      // final drop, and `arc_drop_slow` frees the allocation exactly once.
       unsafe { (tf.arc_drop_slow)(&raw mut arc) };
    }
 }
@@ -2941,15 +3008,21 @@ unsafe extern "C" fn overlay_render_detour(
       unsafe { crate::mana_theme::flush_pending(app) };
       #[cfg(all(target_os = "linux", x86_desktop))]
       // SAFETY: as above, the live App on the UI thread during this render.
-      unsafe { crate::streamer_mode::flush_pending(app) };
+      unsafe {
+         crate::streamer_mode::flush_pending(app)
+      };
       #[cfg(any(x86_desktop, target_os = "macos"))]
       // SAFETY: the context holds the live App for this UI-thread render.
-      unsafe { crate::redraw::observe_app(app) };
+      unsafe {
+         crate::redraw::observe_app(app)
+      };
       app
    };
    #[cfg(any(x86_desktop, target_os = "macos"))]
    // SAFETY: the workspace overlay receives the live Window on GPUI's UI thread.
-   unsafe { crate::redraw::capture(crate::redraw::Target::Overlays, window) };
+   unsafe {
+      crate::redraw::capture(crate::redraw::Target::Overlays, window)
+   };
    let Some(orig) = ORIG_OVERLAY_RENDER.get().copied() else {
       return sret;
    };
@@ -2972,7 +3045,8 @@ unsafe extern "C" fn overlay_render_detour(
       // Settings closes instead of after `SETTINGS_RECENT_MS`.
       if !sret.is_null() {
          let _ = std::panic::catch_unwind(|| {
-            // SAFETY: Discord's live window and app during the workspace render.
+            // SAFETY: Discord's live window and app during the workspace
+            // render.
             for notices in unsafe { crate::notices::build(window, app) } {
                push_overlay(sret, notices);
             }
@@ -3103,8 +3177,9 @@ unsafe extern "C" fn settings_layer_detour(
          if scrim.is_some() {
             register_dismiss("sunbird-modal-over-settings", window, app);
          }
-         // Settings draws over the workspace's overlays, so banners go on it too.
-         // SAFETY: Discord's live window and app during the Settings render.
+         // Settings draws over the workspace's overlays, so banners go on it
+         // too. SAFETY: Discord's live window and app during the Settings
+         // render.
          let notices = unsafe { crate::notices::build(window, app) };
          (scrim, notices)
       });
@@ -3179,7 +3254,8 @@ pub fn supports_div_id() -> bool {
    MODAL_SYM.get().is_some()
 }
 
-/// Assigns a stable GPUI element ID so it can keep interaction state across frames.
+/// Assigns a stable GPUI element ID so it can keep interaction state across
+/// frames.
 #[cfg(x86_desktop)]
 pub fn set_div_id(div: &mut RawDiv, id: &str) -> bool {
    let Some(symbols) = MODAL_SYM.get() else {
@@ -3492,7 +3568,10 @@ fn numbered_code_box(
 ) -> Option<RawDiv> {
    let (plain, syntax) = code_colors();
    let mut box_div = code_frame(msym, box_id, true)?;
-   let width = (first + code.tokens.len()).saturating_sub(1).to_string().len();
+   let width = (first + code.tokens.len())
+      .saturating_sub(1)
+      .to_string()
+      .len();
    for (idx, spans) in code.tokens.iter().enumerate() {
       let number = first + idx;
       let failing = caret.filter(|&(line, _)| line == number);
@@ -3770,11 +3849,18 @@ impl Select<'_> {
       if !self.checks && gpui::supports_push_any() {
          let labels: Vec<&str> = options.iter().map(|(label, ..)| label.as_str()).collect();
          let picked = options.iter().position(|(_, chosen, _)| *chosen);
-         let presses = options.iter().map(|(.., press)| Arc::clone(press)).collect();
+         let presses = options
+            .iter()
+            .map(|(.., press)| Arc::clone(press))
+            .collect();
          let action = register_modal_action(ModalAction::Select(presses));
-         if let Some(mut select) =
-            gpui::native_select(self.id, &labels, picked, &raw const MODAL_SELECT_VTBL, action)
-            && gpui::push_any(&mut block, &mut select)
+         if let Some(mut select) = gpui::native_select(
+            self.id,
+            &labels,
+            picked,
+            &raw const MODAL_SELECT_VTBL,
+            action,
+         ) && gpui::push_any(&mut block, &mut select)
          {
             return block;
          }
@@ -3821,7 +3907,7 @@ struct Tree<'a> {
 
 impl Tree<'_> {
    fn id(&self, node: &PageNode) -> String {
-      format!("sunbird-tree-{}-{}", self.page, node.key)
+      tree_key(self.page, node.key)
    }
 
    fn children(&self, mut div: RawDiv, node: &PageNode) -> RawDiv {
@@ -4156,7 +4242,11 @@ impl Tree<'_> {
                set_open(false);
                on_event(PageEvent::Typed(key, value.clone()));
             });
-            (entry.label.clone(), selected == Some(entry.value.as_str()), press)
+            (
+               entry.label.clone(),
+               selected == Some(entry.value.as_str()),
+               press,
+            )
          })
          .collect::<Vec<_>>();
       let open = OPEN_SELECTS
@@ -4204,7 +4294,14 @@ impl Tree<'_> {
          }
       }));
       let wrap = gpui::raw_div()?;
-      Some(push_modal_button(wrap, &self.id(node), label, variant, BtnSize::Small, action))
+      Some(push_modal_button(
+         wrap,
+         &self.id(node),
+         label,
+         variant,
+         BtnSize::Small,
+         action,
+      ))
    }
 
    fn input(
@@ -4251,7 +4348,13 @@ impl Tree<'_> {
             let code = build_code_box(self.msym, &id, text, true, highlight)?;
             let mut outer = gpui::v_stack(0.0)?;
             gpui::style_div(&mut outer, |s| s.length(s.at.size[0], W_FULL));
-            return Some(push_code_box(outer, code, &id, self.page, u64::from(node.key)));
+            return Some(push_code_box(
+               outer,
+               code,
+               &id,
+               self.page,
+               u64::from(node.key),
+            ));
          },
          TextStyle::Heading => (17.0, argb),
          TextStyle::Label => (12.0, argb.or_else(|| Some(col_muted()))),
@@ -4292,6 +4395,74 @@ fn field_at_submit(app: *mut c_void, id: &str, revision: u64) -> Option<String> 
    // SAFETY: only invoked on GPUI's native press or Enter callback with
    // that event's live app. The field and modal locks have been released.
    unsafe { read_field_text(app, &entity) }
+}
+
+fn tree_key(page: u64, key: u32) -> String {
+   format!("sunbird-tree-{page}-{key}")
+}
+
+type FieldChange = (Arc<dyn Fn(PageEvent) + Send + Sync>, u32, String);
+
+fn page_inputs(root: &PageNode, inputs: &mut Vec<(u32, u64)>) {
+   if let PageKind::Input { revision, .. } = &root.kind {
+      inputs.push((root.key, *revision));
+   }
+   for child in &root.children {
+      page_inputs(child, inputs);
+   }
+}
+
+fn changed_page_fields(app: *mut c_void) -> Vec<FieldChange> {
+   let Some((page, on_event, inputs)) = ({
+      let guard = active_modal();
+      if let Some(ActiveModal::Page { spec, .. }) = guard.active.as_ref() {
+         spec.sections.iter().find_map(|section| {
+            if let ModalSection::Tree {
+               page,
+               root,
+               on_event,
+            } = section
+            {
+               let mut inputs = Vec::new();
+               page_inputs(root, &mut inputs);
+               Some((*page, Arc::clone(on_event), inputs))
+            } else {
+               None
+            }
+         })
+      } else {
+         None
+      }
+   }) else {
+      return Vec::new();
+   };
+   inputs
+      .into_iter()
+      .filter_map(|(key, revision)| {
+         let id = tree_key(page, key);
+         let text = field_at_submit(app, &id, revision)?;
+         let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+         let field = fields.get_mut(&id)?;
+         if field.refill || field.revision != revision || !field.observe(&text) {
+            return None;
+         }
+         Some((Arc::clone(&on_event), key, text))
+      })
+      .collect()
+}
+
+impl PageFieldState {
+   fn observe(&mut self, text: &str) -> bool {
+      observe_text(&mut self.seen, &mut self.written, text)
+   }
+}
+
+fn observe_text(seen: &mut String, written: &mut Option<String>, text: &str) -> bool {
+   let changed = written.take().as_deref().unwrap_or(seen.as_str()) != text;
+   if seen != text {
+      text.clone_into(seen);
+   }
+   changed
 }
 
 /// What [`page_field`] draws and reports to.
@@ -4398,17 +4569,7 @@ unsafe fn page_field(
       let Some(field) = fields.get_mut(id) else {
          break 'sync;
       };
-      let changed = if let Some(written) = field.written.take() {
-         let changed = text != written;
-         field.seen.clone_from(&text);
-         changed
-      } else {
-         let changed = text != field.seen;
-         if changed {
-            field.seen.clone_from(&text);
-         }
-         changed
-      };
+      let changed = field.observe(&text);
       drop(fields);
 
       if changed {
@@ -4763,7 +4924,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                (
                   "Install Plugin from URL".to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a HaloCord Phoenix .js or .wasm plugin.".to_owned(),
+                     "Paste an https:// URL pointing to a HaloCord Phoenix .js or .wasm plugin."
+                        .to_owned(),
                   ),
                )
             },
@@ -4817,7 +4979,8 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       s.solid_background([0.0, 0.0, 0.0, 0.68 * alpha]);
    });
    let mut card = gpui::raw_div()?;
-   // Keep ScaleFade mounted at progress 1.0 once settled so layout does not shift.
+   // Keep ScaleFade mounted at progress 1.0 once settled so layout does not
+   // shift.
    let mut wrapped = match wrap_scale_fade(modal_any, progress, instance_id) {
       Ok(scaled) => {
          gpui::style_div(&mut card, |s| s.set(s.at.display, DISPLAY_FLEX));
@@ -4879,6 +5042,144 @@ mod tests {
       let once = actions.register(ModalAction::Close);
       actions.begin(None);
       assert!(actions.get(once).is_none());
+   }
+
+   #[test]
+   fn unloading_a_covered_plugin_does_not_restore_its_dead_controls() {
+      use super::{
+         ActiveModal,
+         Choice,
+         ModalState,
+         PageClose,
+         PageModalSpec,
+      };
+      let page = || {
+         PageModalSpec {
+            title:    "Panel Layout".into(),
+            sections: vec![],
+         }
+      };
+      let mut state = ModalState::empty();
+      let action = PageClose {
+         id:         77,
+         run:        std::sync::Arc::new(|| panic!("unload is not user dismissal")),
+         on_replace: true,
+      };
+      assert!(
+         state
+            .replace(
+               ActiveModal::Page {
+                  id:   77,
+                  spec: page(),
+               },
+               Some(action)
+            )
+            .is_none()
+      );
+      let prompt = ActiveModal::Choice {
+         spec:   page(),
+         choice: std::sync::Arc::new(Choice::new()),
+         under:  state.covered(),
+      };
+      assert!(state.replace(prompt, None).is_none());
+      assert!(state.on_close.is_some());
+      assert!(!state.remove_page(76));
+      assert!(state.remove_page(77));
+      assert!(state.on_close.is_none());
+      assert!(matches!(
+         state.active,
+         Some(ActiveModal::Choice { under: None, .. })
+      ));
+      assert!(state.close(std::time::Instant::now()));
+      assert!(state.active.is_none());
+   }
+
+   #[test]
+   fn replacing_a_plugin_page_dispatches_dismissal_once() {
+      use super::{
+         ActiveModal,
+         ModalState,
+         PageClose,
+         PageModalSpec,
+      };
+      let page = |id| {
+         ActiveModal::Page {
+            id,
+            spec: PageModalSpec {
+               title:    "Layout".into(),
+               sections: vec![],
+            },
+         }
+      };
+      let mut state = ModalState::empty();
+      for on_replace in [true, false] {
+         let action = PageClose {
+            id: 1,
+            run: std::sync::Arc::new(|| ()),
+            on_replace,
+         };
+         assert!(state.replace(page(1), Some(action)).is_none());
+         assert_eq!(state.replace(page(2), None).is_some(), on_replace);
+         assert!(state.replace(page(3), None).is_none());
+         assert!(!state.remove_page(1));
+         assert!(state.contains_page(3));
+      }
+   }
+
+   #[test]
+   fn enter_does_not_save_a_dialog_or_a_nested_single_line_input() {
+      use super::{
+         DialogSize,
+         ModalSection,
+         PageKind,
+         PageNode,
+         owns_enter,
+         page_inputs,
+      };
+      let form = PageNode {
+         key:      12,
+         kind:     PageKind::Scroll {
+            columns:    1,
+            max_height: None,
+         },
+         children: vec![PageNode {
+            key:      38,
+            kind:     PageKind::Input {
+               text:        "hc-".into(),
+               revision:    7,
+               placeholder: String::new(),
+               multiline:   false,
+               search:      false,
+            },
+            children: vec![],
+         }],
+      };
+      let mut keys = Vec::new();
+      page_inputs(&form, &mut keys);
+      assert_eq!(keys, [(38, 7)]);
+      assert!(owns_enter(&ModalSection::Tree {
+         page:     2,
+         root:     form,
+         on_event: std::sync::Arc::new(|_| ()),
+      }));
+      assert!(owns_enter(&ModalSection::Dialog {
+         subtitle: None,
+         size:     DialogSize::Medium,
+      }));
+      assert!(!owns_enter(&ModalSection::Footer(vec![])));
+   }
+
+   #[test]
+   fn final_colour_before_save_is_delivered_once_even_before_redraw() {
+      use super::observe_text;
+      let mut seen = String::new();
+      let mut written = Some("#123".to_owned());
+      assert!(observe_text(&mut seen, &mut written, "#123abc"));
+      assert_eq!(seen, "#123abc");
+      assert!(!observe_text(&mut seen, &mut written, "#123abc"));
+      written = Some(String::new());
+      assert!(!observe_text(&mut seen, &mut written, ""));
+      assert!(observe_text(&mut seen, &mut written, "#123abc"));
    }
 
    #[test]

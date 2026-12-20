@@ -14,17 +14,17 @@
 
 pub mod actions;
 pub mod appearance;
-pub mod completions;
-pub mod composer;
 mod bindings;
 pub mod commands;
+pub mod completions;
+pub mod composer;
 pub mod decorations;
 pub mod endpoint;
 pub mod entities;
 pub mod imports;
-mod pace;
 pub mod json;
 pub mod notifications;
+mod pace;
 pub mod pages;
 pub mod picks;
 pub mod regex;
@@ -203,6 +203,9 @@ pub struct Guest {
    // Changes made during a panel Save stay private to the guest until
    // its event handler returns successfully. A trap discards them all.
    pending_settings:   Option<imports::PanelEdit>,
+   /// Only active for serial Panel Layout callbacks. Other plugins can
+   /// yield to one another, so their controls still update immediately.
+   pending_pages:      Option<BTreeSet<u64>>,
    /// The session that owns this store, which registrations hold.
    session:            Weak<Session>,
    table:              ResourceTable,
@@ -312,7 +315,6 @@ impl Exports {
       })
    }
 }
-
 
 /// Work the executor runs inside `run_concurrent`.
 type Job = Box<
@@ -560,7 +562,10 @@ impl Host {
 
    /// Where the code compiled from `bytes` is cached.
    fn cache_path(&self, bytes: &[u8]) -> PathBuf {
-      self.cache.join(format!("{}.cwasm", crate::hex(&sha2::Sha256::digest(bytes))))
+      self.cache.join(format!(
+         "{}.cwasm",
+         crate::hex(&sha2::Sha256::digest(bytes))
+      ))
    }
 
    /// The code cached at `cached`. One that exists and won't load is logged,
@@ -630,18 +635,21 @@ impl Host {
 
    fn checked(&self, name: &str, bytes: &[u8], manifest: Manifest) -> Result<Checked, WasmError> {
       if !manifest.platform.supported() {
-         // Keep foreign components visible without compiling them or resolving their imports.
+         // Keep foreign components visible without compiling them or resolving
+         // their imports.
          if !wasmparser::Parser::is_component(bytes) {
             return Err(WasmError::Compile {
-               name: name.to_owned(),
+               name:    name.to_owned(),
                message: "expected a WebAssembly component".to_owned(),
             });
          }
          wasmparser::Validator::new()
             .validate_all(bytes)
-            .map_err(|err| WasmError::Compile {
-               name:    name.to_owned(),
-               message: err.to_string(),
+            .map_err(|err| {
+               WasmError::Compile {
+                  name:    name.to_owned(),
+                  message: err.to_string(),
+               }
             })?;
          return Ok(Checked {
             manifest,
@@ -798,6 +806,7 @@ impl Host {
       let guest = Guest {
          plugin:             Arc::clone(&plugin.shared),
          pending_settings:   None,
+         pending_pages:      None,
          session:            Arc::downgrade(&session),
          table:              ResourceTable::new(),
          holds:              BTreeMap::new(),
@@ -1453,7 +1462,11 @@ impl Plugin {
       let specs = lock(&self.shared.specs).clone();
       let chosen = lock(&self.shared.chosen).clone();
       let state = match &*lock(&self.state) {
-         Lifecycle::Unsupported { requested } => PluginState::Unsupported { requested: *requested },
+         Lifecycle::Unsupported { requested } => {
+            PluginState::Unsupported {
+               requested: *requested,
+            }
+         },
          Lifecycle::Off => PluginState::Off,
          Lifecycle::Failed(error) => PluginState::Failed(error.clone()),
          _ => PluginState::On,
@@ -1692,7 +1705,8 @@ mod platform_tests {
 
    #[test]
    fn foreign_component_stays_listed_without_a_session() {
-      // A valid component containing only a manifest. It has no lifecycle export to start.
+      // A valid component containing only a manifest. It has no lifecycle
+      // export to start.
       let section = b"\x10sunbird:manifest{\"platform\":\"unknown\", \"enabled\":false}";
       let mut bytes = b"\0asm\x0d\0\x01\0\0".to_vec();
       bytes.push(u8::try_from(section.len()).unwrap());
@@ -1701,9 +1715,15 @@ mod platform_tests {
       let host = start(&dir).unwrap();
       let name = "unsupported-fixture";
       let checked = host.check(name, &bytes).unwrap();
-      let choices = Choices { enabled: Some(true), ..Choices::default() };
+      let choices = Choices {
+         enabled: Some(true),
+         ..Choices::default()
+      };
       assert!(!host.load_checked(name, bytes, choices, checked, dir.join("storage.json")));
-      assert!(matches!(host.set_enabled(name, true), Err(crate::ToggleError::Unsupported)));
+      assert!(matches!(
+         host.set_enabled(name, true),
+         Err(crate::ToggleError::Unsupported)
+      ));
       host.reload(name);
       let plugin = host.plugin(name).unwrap();
       assert!(!plugin.info().state.is_on());

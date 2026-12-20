@@ -2,7 +2,10 @@
 //! of its own, redrawn whenever a node in it changes.
 
 use std::{
-   collections::BTreeMap,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    sync::{
       Arc,
       Mutex,
@@ -280,7 +283,11 @@ fn kind(data: &NodeData, component: &ui::Component) -> PageKind {
                ui::TextStyle::Muted => TextStyle::Muted,
                ui::TextStyle::Heading => TextStyle::Heading,
                ui::TextStyle::Label => TextStyle::Label,
-               ui::TextStyle::Code => TextStyle::Code { highlight: data.highlight },
+               ui::TextStyle::Code => {
+                  TextStyle::Code {
+                     highlight: data.highlight,
+                  }
+               },
             },
             color: text.color,
          }
@@ -386,12 +393,25 @@ fn root_of(node: &Arc<Mutex<NodeData>>) -> Arc<Mutex<NodeData>> {
    }
 }
 
-/// Redraws the page `node` is on, if it is on one.
-pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
+/// Snapshot each affected page only once, after all controls in an edit
+/// have changed. Detached trees, including the discarded preview, cost no draw.
+fn request_redraw(
+   pending: &mut Option<BTreeSet<u64>>,
+   node: &Arc<Mutex<NodeData>>,
+   paint: impl FnOnce(u64),
+) {
    let root = root_of(node);
    let Some(id) = lock(&root).page else {
       return;
    };
+   if let Some(pages) = pending {
+      pages.insert(id);
+   } else {
+      paint(id);
+   }
+}
+
+fn redraw_page(id: u64) {
    let mut pages = lock(&PAGES);
    let Some(page) = pages.get_mut(&id) else {
       return;
@@ -406,6 +426,10 @@ pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
 }
 
 impl Guest {
+   pub(super) fn redraw(&mut self, node: &Arc<Mutex<NodeData>>) {
+      request_redraw(&mut self.pending_pages, node, redraw_page);
+   }
+
    /// Shows `root`'s tree as a page of its own, or with `tab` as that tab's
    /// page on the user's profile.
    pub(crate) fn show_page(
@@ -567,26 +591,89 @@ pub fn event(id: u64, event: PageEvent) {
    };
    // Reserve the batch before enqueueing so an immediate restart also
    // waits for accepted events still in the session queue.
-   let batch = (session.shared.name == "hc-panel-layout" && matches!(ui_event, UiEvent::Press))
-      .then(crate::saving::batch);
+   let editor = session.shared.name == "hc-panel-layout";
+   let batch = (editor && matches!(ui_event, UiEvent::Press)).then(crate::saving::batch);
    let place = place_here();
    session.run(Box::new(move |accessor, exports| {
       Box::pin(async move {
          let batch = batch;
-         if let Some(node) = feedback {
-            redraw(&node);
-         }
-         if batch.is_some() {
-            accessor.with(|mut access| access.get().pending_settings = Some(Default::default()));
+         if editor || feedback.is_some() {
+            accessor.with(|mut access| {
+               let guest = access.get();
+               if editor {
+                  guest.pending_pages = Some(BTreeSet::new());
+               }
+               if let Some(node) = feedback {
+                  guest.redraw(&node);
+               }
+               if batch.is_some() {
+                  guest.pending_settings = Some(Default::default());
+               }
+            });
          }
          let result = match exports.ui.as_ref() {
             Some(handler) => handler.call_on_event(accessor, tag, ui_event, place).await,
             None => Ok(()),
          };
-         if batch.is_some() {
-            accessor.with(|mut access| access.get().finish_panel_edit(result.is_ok()));
+         if editor {
+            let affected = accessor.with(|mut access| {
+               let guest = access.get();
+               if batch.is_some() {
+                  guest.finish_panel_edit(result.is_ok());
+               }
+               guest.pending_pages.take().unwrap_or_default()
+            });
+            for page in affected {
+               redraw_page(page);
+            }
          }
          result
       })
    }));
+}
+
+#[cfg(test)]
+mod tests {
+   use super::{
+      Arc,
+      BTreeSet,
+      Made,
+      NodeData,
+      lock,
+      request_redraw,
+      ui,
+   };
+
+   #[test]
+   fn panel_updates_draw_once_per_page_and_do_not_defer_other_plugins() {
+      let node = || {
+         NodeData::new(
+            0,
+            Made::Select(ui::Select {
+               entries:  Vec::new(),
+               selected: None,
+            }),
+         )
+      };
+      let root = node();
+      lock(&root).page = Some(17);
+      let footer = node();
+      lock(&footer).page = Some(17);
+      let mut pending = Some(BTreeSet::new());
+      let mut immediate = Vec::new();
+      let mut draw = |id| immediate.push(id);
+      for _ in 0..120 {
+         let button = node();
+         request_redraw(&mut pending, &button, &mut draw);
+         lock(&button).parent = Arc::downgrade(&root);
+         request_redraw(&mut pending, &button, &mut draw);
+      }
+      request_redraw(&mut pending, &footer, &mut draw);
+      let other = node();
+      lock(&other).page = Some(20);
+      request_redraw(&mut pending, &other, &mut draw);
+      request_redraw(&mut None, &other, &mut draw);
+      assert_eq!(immediate, [20]);
+      assert_eq!(pending, Some(BTreeSet::from([17, 20])));
+   }
 }

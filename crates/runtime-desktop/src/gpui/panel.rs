@@ -38,6 +38,8 @@ use crate::{
 
 const EDITOR: &str = "hc-panel-layout";
 const EDIT: &str = "editPanelLayout";
+const CLOCK: &str = "hc-panel-clock";
+const MUSIC: &str = "hc-halo-music-panel";
 
 // Disabled plugins cannot register buttons. Discover all live providers as
 // well, including user plugins, without guessing from titles or descriptions.
@@ -67,6 +69,7 @@ const PROVIDERS: &[&str] = &[
    "hc-spotify-activity-toggle",
    "hc-stereo-guard",
    "hc-stereo-loader",
+   "hc-user-notes",
    "hc-voice-vu-meters",
 ];
 
@@ -264,18 +267,22 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
    let mounted = |p: &PluginInfo| providers.contains(p.name.as_str());
    let mut items: Vec<_> = plugins
       .iter()
-      .filter(|p| mounted(p) || PROVIDERS.contains(&p.name.as_str()))
+      .filter(|p| {
+         !matches!(p.name.as_str(), CLOCK | MUSIC)
+            && (mounted(p) || PROVIDERS.contains(&p.name.as_str()))
+      })
       .collect();
    items.sort_by_cached_key(|p| (!mounted(p), display_title(p).to_lowercase()));
    let mut details = Vec::new();
    let mut switches = Vec::new();
    for p in items {
       let label = display_title(p);
-      let owner = p.name.clone();
       if !p.settings.is_empty() || p.state.error().is_some() {
-         let name = owner.clone();
+         let name = p.name.clone();
          details.push(page_button(&label, false, move || {
-            open_sunbird_settings(Some(&name))
+            if modal::page_visible(id) {
+               open_sunbird_settings(Some(&name))
+            }
          }));
       }
       if !p.state.supported() {
@@ -312,16 +319,9 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
       } else {
          "Plugin off"
       };
-      switches.push(ModalSection::Switch {
-         id: format!("halocord-panel-{owner}"),
-         label,
-         description: Some(description.into()),
-         checked: p.state.is_on(),
-         on_toggle: Arc::new(move |on| {
-            change(id, owner.clone(), on, false);
-         }),
-      });
+      switches.push(plugin_switch(id, p, label, description));
    }
+   append_modules(&mut sections, id, plugins);
    sections.push(ModalSection::Text {
       title: Some("Panel plugins".into()),
       text:  "These switches turn whole plugins on or off. To hide just a button, use the layout \
@@ -339,6 +339,119 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
       title: "User panel".into(),
       sections,
    }
+}
+
+fn plugin_switch(id: u64, plugin: &PluginInfo, label: String, description: &str) -> ModalSection {
+   let owner = plugin.name.clone();
+   ModalSection::Switch {
+      id: format!("halocord-panel-{owner}"),
+      label,
+      description: Some(description.into()),
+      checked: plugin.state.is_on(),
+      on_toggle: Arc::new(move |on| change(id, owner.clone(), on, false)),
+   }
+}
+
+fn append_modules(sections: &mut Vec<ModalSection>, id: u64, plugins: &[PluginInfo]) {
+   sections.push(ModalSection::Text {
+      title: Some("Modules".into()),
+      text:  "These modules appear above your account.".into(),
+   });
+   let mut settings = Vec::new();
+   for (owner, label, settings_label) in [
+      (CLOCK, "Panel Clock", "Clock settings"),
+      (
+         MUSIC,
+         "Music and monitor plugin",
+         "Music and monitor settings",
+      ),
+   ] {
+      let Some(plugin) = plugins.iter().find(|p| p.name == owner) else {
+         sections.push(ModalSection::Text {
+            title: Some(label.into()),
+            text:  "Install from the Plugin Catalog.".into(),
+         });
+         continue;
+      };
+      if !plugin.state.supported() {
+         sections.push(ModalSection::Text {
+            title: Some(label.into()),
+            text:  "Unavailable on this platform.".into(),
+         });
+         continue;
+      }
+      let description = if plugin.state.error().is_some() {
+         "Couldn’t load. Check plugin settings."
+      } else if !plugin.state.is_on() {
+         "Plugin off"
+      } else if owner == MUSIC {
+         "Runs Music Controls and System Monitor."
+      } else {
+         "Shows the clock above your account."
+      };
+      sections.push(plugin_switch(id, plugin, label.into(), description));
+      settings.push(page_button(settings_label, false, move || {
+         if modal::page_visible(id) {
+            open_sunbird_settings(Some(owner));
+         }
+      }));
+
+      if owner == MUSIC {
+         for (key, label) in [
+            ("showMusic", "Music Controls"),
+            ("showMonitor", "System Monitor"),
+         ] {
+            let Some(checked) = module_preference(plugin, key) else {
+               sections.push(ModalSection::Text {
+                  title: Some(label.into()),
+                  text:  "This plugin version has no switch for this module.".into(),
+               });
+               continue;
+            };
+            sections.push(ModalSection::Switch {
+               id: format!("halocord-panel-{MUSIC}-{key}"),
+               label: label.into(),
+               description: (!plugin.state.is_on() || plugin.state.error().is_some())
+                  .then(|| "Saved choice for when the plugin is running.".into()),
+               checked,
+               on_toggle: Arc::new(move |on| set_module_preference(id, key, on)),
+            });
+         }
+      }
+   }
+   if !settings.is_empty() {
+      sections.push(ModalSection::Buttons {
+         title:   None,
+         buttons: settings,
+      });
+   }
+}
+
+fn module_preference(plugin: &PluginInfo, key: &str) -> Option<bool> {
+   if !plugin.state.supported() {
+      return None;
+   }
+   let setting = plugin.settings.iter().find(|setting| setting.key == key)?;
+   match &setting.control {
+      Control::Switch(on) => Some(*on),
+      _ => None,
+   }
+}
+
+fn set_module_preference(id: u64, key: &str, on: bool) {
+   if !modal::page_visible(id) {
+      return;
+   }
+   let plugins = phoenix_runtime::plugins();
+   if plugins
+      .iter()
+      .find(|p| p.name == MUSIC)
+      .and_then(|p| module_preference(p, key))
+      .is_some_and(|current| current != on)
+   {
+      phoenix_runtime::set_setting(MUSIC, key, phoenix_runtime::Chosen::Switch(on));
+   }
+   refresh(id);
 }
 
 #[cfg(test)]
@@ -423,6 +536,155 @@ mod tests {
       assert!(audio_guidance(&stereo).is_some());
       stereo.state = PluginState::Failed("missing".into());
       assert_eq!(audio_guidance(&stereo), None);
+   }
+
+   fn visibility_setting(key: &str, checked: bool) -> Setting {
+      Setting {
+         key:         key.into(),
+         title:       key.into(),
+         description: None,
+         control:     Control::Switch(checked),
+         multiline:   false,
+      }
+   }
+
+   #[test]
+   fn modules_use_local_choices_and_appear_once_even_with_registered_buttons() {
+      let mut clock = plugin(CLOCK);
+      clock.settings.push(visibility_setting("showDate", true));
+      let mut music = plugin(MUSIC);
+      music.state = PluginState::On;
+      music.settings = vec![
+         visibility_setting("showMusic", false),
+         visibility_setting("showMonitor", true),
+      ];
+      let page = build(1, &[clock, music, plugin("custom")], &[
+         CLOCK.into(),
+         MUSIC.into(),
+         MUSIC.into(),
+         "custom".into(),
+      ]);
+      let switches: Vec<_> = page
+         .sections
+         .iter()
+         .filter_map(|section| {
+            match section {
+               ModalSection::Switch {
+                  id, label, checked, ..
+               } => Some((id.as_str(), label.as_str(), *checked)),
+               _ => None,
+            }
+         })
+         .collect();
+      assert_eq!(switches, [
+         ("halocord-panel-hc-panel-clock", "Panel Clock", false),
+         (
+            "halocord-panel-hc-halo-music-panel",
+            "Music and monitor plugin",
+            true
+         ),
+         (
+            "halocord-panel-hc-halo-music-panel-showMusic",
+            "Music Controls",
+            false
+         ),
+         (
+            "halocord-panel-hc-halo-music-panel-showMonitor",
+            "System Monitor",
+            true
+         ),
+         ("halocord-panel-custom", "Custom", false),
+      ]);
+
+      let modules = page
+         .sections
+         .iter()
+         .position(|s| matches!(s, ModalSection::Text { title: Some(t), .. } if t == "Modules"))
+         .unwrap();
+      let panel_plugins = page
+         .sections
+         .iter()
+         .position(
+            |s| matches!(s, ModalSection::Text { title: Some(t), .. } if t == "Panel plugins"),
+         )
+         .unwrap();
+      let settings: Vec<_> = page.sections[modules + 1..panel_plugins]
+         .iter()
+         .filter_map(|section| {
+            match section {
+               ModalSection::Buttons { buttons, .. } => Some(buttons),
+               _ => None,
+            }
+         })
+         .flatten()
+         .map(|button| button.label.as_str())
+         .collect();
+      assert_eq!(settings, ["Clock settings", "Music and monitor settings"]);
+      assert!(
+         !page.sections[panel_plugins..]
+            .iter()
+            .any(|s| { matches!(s, ModalSection::Buttons { buttons, .. } if !buttons.is_empty()) })
+      );
+   }
+
+   #[test]
+   fn off_plugin_keeps_its_saved_choice_and_missing_switches_stay_unavailable() {
+      let mut music = plugin(MUSIC);
+      let mut legacy = visibility_setting("showMonitor", true);
+      legacy.control = Control::Button;
+      music.settings = vec![visibility_setting("showMusic", true), legacy];
+      let page = build(1, &[music], &[]);
+      assert!(page.sections.iter().any(|s| matches!(s,
+         ModalSection::Switch { label, checked: false, .. } if label == "Music and monitor plugin"
+      )));
+      assert!(page.sections.iter().any(|s| {
+         matches!(s,
+            ModalSection::Switch { label, checked: true, description: Some(text), .. }
+               if label == "Music Controls" && text.starts_with("Saved choice")
+         )
+      }));
+      assert!(page.sections.iter().any(|s| {
+         matches!(s,
+            ModalSection::Text { title: Some(label), text }
+               if label == "System Monitor" && text.contains("no switch")
+         )
+      }));
+      assert!(!page.sections.iter().any(|s| {
+         matches!(s,
+            ModalSection::Switch { label, .. } if label == "System Monitor"
+         )
+      }));
+   }
+
+   #[test]
+   fn absent_and_unsupported_modules_have_no_controls() {
+      let mut clock = plugin(CLOCK);
+      clock.state = PluginState::Unsupported { requested: true };
+      let page = build(1, &[clock], &[CLOCK.into(), MUSIC.into()]);
+      assert!(page.sections.iter().any(|s| {
+         matches!(s,
+            ModalSection::Text { title: Some(label), text }
+               if label == "Panel Clock" && text == "Unavailable on this platform."
+         )
+      }));
+      assert!(page.sections.iter().any(|s| {
+         matches!(s,
+            ModalSection::Text { title: Some(label), text }
+               if label == "Music and monitor plugin" && text == "Install from the Plugin Catalog."
+         )
+      }));
+      assert!(
+         !page
+            .sections
+            .iter()
+            .any(|s| matches!(s, ModalSection::Switch { .. }))
+      );
+      assert!(!page.sections.iter().any(|s| {
+         matches!(s,
+            ModalSection::Buttons { buttons, .. }
+               if buttons.iter().any(|button| button.label.ends_with("settings"))
+         )
+      }));
    }
 
    #[test]

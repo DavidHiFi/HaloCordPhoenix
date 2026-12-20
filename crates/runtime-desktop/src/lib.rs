@@ -999,6 +999,10 @@ impl Platform for Desktop {
       shortcuts::panel_conflicts()
    }
 
+   fn panel_button_placement(&self) -> bool {
+      buttons::account_hooked()
+   }
+
    fn set_account_layout(
       &self,
       id: u64,
@@ -1105,11 +1109,20 @@ impl Platform for Desktop {
          modal::recycle_sliders(id);
          phoenix_runtime::wasm_page_event(id, PageEvent::Dismissed);
       });
-      let shown = modal::open_page_closing(page_modal(id, page), Some(dismissed));
+      // Reserve the entry first. Dismissal on the worker or plugin unload
+      // can race publishing the id returned by the native modal.
       PAGES
          .lock()
          .unwrap_or_else(PoisonError::into_inner)
-         .insert(id, shown);
+         .insert(id, 0);
+      let shown = modal::open_plugin_page(page_modal(id, page), dismissed);
+      let mut pages = PAGES.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(slot) = pages.get_mut(&id) {
+         *slot = shown;
+      } else {
+         drop(pages);
+         modal::close_page(shown);
+      }
       Ok(())
    }
 
