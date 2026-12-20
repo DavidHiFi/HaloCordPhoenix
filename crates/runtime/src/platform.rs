@@ -1159,6 +1159,11 @@ pub trait Platform: Sync {
       false
    }
 
+   /// Chords currently held by other plugins. Only the editor asks for these.
+   fn panel_shortcut_conflicts(&self) -> Vec<String> {
+      Vec::new()
+   }
+
    /// Lays the account row out as `layout` says, as layout `id`, until
    /// [`Self::clear_account_layout`] takes `id` back. The latest layout wins.
    fn set_account_layout(&self, _id: u64, _layout: &AccountLayoutSpec) -> Result<(), UiRefusal> {

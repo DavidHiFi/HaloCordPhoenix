@@ -994,6 +994,11 @@ impl Platform for Desktop {
       buttons::account_hooked() && gpui_shortcuts::ready()
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn panel_shortcut_conflicts(&self) -> Vec<String> {
+      shortcuts::panel_conflicts()
+   }
+
    fn set_account_layout(
       &self,
       id: u64,

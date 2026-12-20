@@ -28,6 +28,7 @@ enum Press {
 #[cfg(all(windows, x86_desktop))]
 struct PanelKey {
    shortcut: Shortcut,
+   action:   Box<str>,
    id:       u64,
 }
 
@@ -38,20 +39,54 @@ static PANEL: Mutex<Vec<Arc<PanelKey>>> = Mutex::new(Vec::new());
 /// this cache. Remounting gives the button a new identity even if it reuses
 /// the same numeric id. Queued presses must never activate its replacement.
 #[cfg(all(windows, x86_desktop))]
-pub(crate) fn set_panel<'a>(assignments: impl Iterator<Item = (&'a str, u64)>) {
-   let keys = assignments
-      .filter_map(|(chord, id)| {
-         let (modifiers, key) = chord.rsplit_once('+')?;
-         let shortcut = Shortcut {
-            key:   key.to_ascii_lowercase().into(),
-            ctrl:  matches!(modifiers, "Ctrl" | "Ctrl+Shift"),
-            shift: modifiers == "Ctrl+Shift",
-            alt:   modifiers == "Alt",
-         };
-         Some(Arc::new(PanelKey { shortcut, id }))
+pub(crate) fn set_panel<'a>(assignments: impl Iterator<Item = (&'a str, &'a str, u64)>) {
+   let mut current = PANEL.lock().unwrap_or_else(PoisonError::into_inner);
+   *current = refreshed_panel(&current, assignments);
+}
+
+#[cfg(all(windows, x86_desktop))]
+fn panel_key(chord: &str) -> Option<Shortcut> {
+   let (modifiers, key) = chord.rsplit_once('+')?;
+   Some(Shortcut {
+      key:   key.to_ascii_lowercase().into(),
+      ctrl:  matches!(modifiers, "Ctrl" | "Ctrl+Shift"),
+      shift: modifiers == "Ctrl+Shift",
+      alt:   modifiers == "Alt",
+   })
+}
+
+#[cfg(all(windows, x86_desktop))]
+fn refreshed_panel<'a>(
+   current: &[Arc<PanelKey>],
+   assignments: impl Iterator<Item = (&'a str, &'a str, u64)>,
+) -> Vec<Arc<PanelKey>> {
+   assignments
+      .filter_map(|(chord, action, id)| {
+         let shortcut = panel_key(chord)?;
+         // Preserve a queued press across unrelated button and layout changes.
+         // A remove, disable or rebind invalidates that button only.
+         let existing = current
+            .iter()
+            .find(|old| old.id == id && old.action.as_ref() == action && old.shortcut == shortcut);
+         Some(existing.cloned().unwrap_or_else(|| {
+            Arc::new(PanelKey {
+               shortcut,
+               action: action.into(),
+               id,
+            })
+         }))
       })
-      .collect();
-   *PANEL.lock().unwrap_or_else(PoisonError::into_inner) = keys;
+      .collect()
+}
+
+#[cfg(all(windows, x86_desktop))]
+pub(crate) fn panel_conflicts() -> Vec<String> {
+   let held = KEYS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   halocord_paths::panel_chord::available()
+      .filter(|chord| {
+         panel_key(chord).is_some_and(|key| held.iter().any(|(other, _)| *other == key))
+      })
+      .collect()
 }
 
 #[cfg(all(windows, x86_desktop))]
@@ -219,6 +254,27 @@ mod panel_tests {
    use super::*;
 
    #[test]
+   fn other_mounts_keep_the_target_but_rebinding_or_removing_it_cancels_a_press() {
+      let a = ("Alt+M", "mute", 7);
+      let b = ("Alt+D", "deafen", 8);
+      let first = refreshed_panel(&[], [a].into_iter());
+      let queued = &first[0];
+      let both = refreshed_panel(&first, [b, a].into_iter());
+      assert!(current_panel_key(queued, &both, &[]));
+      for different in [
+         b,
+         ("Alt+M", "changed", 7),
+         ("Alt+J", "mute", 7),
+         ("Alt+M", "mute", 9),
+      ] {
+         let replaced = refreshed_panel(&both, [different].into_iter());
+         assert!(!current_panel_key(queued, &replaced, &[]));
+         let restored = refreshed_panel(&replaced, [a].into_iter());
+         assert!(!current_panel_key(queued, &restored, &[]));
+      }
+   }
+
+   #[test]
    fn stale_and_reserved_presses_do_not_reach_another_action() {
       let key = Shortcut {
          key:   "j".into(),
@@ -228,10 +284,12 @@ mod panel_tests {
       };
       let mounted = Arc::new(PanelKey {
          shortcut: key.clone(),
+         action: "example".into(),
          id:       9,
       });
       let replacement = Arc::new(PanelKey {
          shortcut: key.clone(),
+         action: "example".into(),
          id:       9,
       });
       let current = std::slice::from_ref(&mounted);

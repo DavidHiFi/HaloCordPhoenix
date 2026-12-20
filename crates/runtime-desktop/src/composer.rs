@@ -407,14 +407,14 @@ pub mod buttons {
       // As in TestCord, hiding a button only changes its position on screen.
       // A disabled or ambiguous action never receives a shortcut.
       #[cfg(all(windows, x86_desktop))]
-      fn shortcut_buttons(&self) -> impl Iterator<Item = (&str, u64)> {
+      fn shortcut_buttons(&self) -> impl Iterator<Item = (&str, &str, u64)> {
          self.chords.iter().filter_map(|(target, chord)| {
             let mut matches = self
                .buttons
                .iter()
                .filter(|button| button.layout_key() == Some(target.as_str()));
             let button = matches.next()?;
-            (!button.disabled && matches.next().is_none()).then_some((chord.as_str(), button.id))
+            (!button.disabled && matches.next().is_none()).then_some((chord.as_str(), target.as_str(), button.id))
          })
       }
 
@@ -1659,7 +1659,7 @@ pub mod buttons {
          };
          account.layout.hidden = vec!["hc-random-voice".into()];
          assert_eq!(account.shortcut_buttons().collect::<Vec<_>>(), [(
-            "Alt+R", 7
+            "Alt+R", "hc-random-voice", 7
          )]);
          let mut revised = account_button(7, "hc-random-voice", true);
          revised.disabled = true;

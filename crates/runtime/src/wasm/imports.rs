@@ -615,6 +615,13 @@ impl settings::Host for Guest {
             settings::Value::None
          };
       }
+      if self.plugin.name == "hc-panel-layout" && key == "panelShortcutConflicts" {
+         return crate::platform()
+            .filter(|platform| platform.panel_shortcuts_available())
+            .map_or(settings::Value::None, |host| {
+               settings::Value::Text(host.panel_shortcut_conflicts().join("\n"))
+            });
+      }
       if self.plugin.name == "hc-panel-layout" && key == "registeredPanelButtons" {
          return crate::platform()
             .and_then(|platform| platform.account_button_ids())
