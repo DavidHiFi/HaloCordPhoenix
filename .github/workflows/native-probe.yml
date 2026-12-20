@@ -1,0 +1,61 @@
+name: Check native Phoenix data paths
+on:
+  push:
+    branches: ['qa/native-probe/**']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 7
+    steps:
+      - name: Get the previously tested Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 50556870418 -R DavidHiFi/HaloCordPhoenix --name setup --dir package
+      - name: Check simultaneous native windows on a disposable profile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Requires disposable Windows'}
+          $base=$env:LOCALAPPDATA
+          $data="$base\DiscordPhoenix"
+          $home1="$base\HaloCordPhoenix"
+          if (Test-Path $data){throw 'Not a fresh installation'}
+          $p=Start-Process "$pwd/package/HaloCordPhoenix-Setup.exe" -WindowStyle Hidden -ArgumentList '--install','--quiet' -PassThru -Wait
+          if ($p.ExitCode) {throw "Setup failed $($p.ExitCode)"}
+          $next="$base\HaloCordProfiles\Native\Local\DiscordPhoenix"
+          $other=Split-Path $next
+          $second="$other\HaloCordPhoenix"
+          [void][IO.Directory]::CreateDirectory($next)
+          [void][IO.Directory]::CreateDirectory($second)
+          Copy-Item -LiteralPath "$data\app" -Destination "$next\app" -Recurse
+          foreach ($name in 'HaloCordPhoenix.exe','phoenix.dll') {Copy-Item -LiteralPath "$home1\$name" -Destination $second}
+          Start-Process "$home1\HaloCordPhoenix.exe" -WindowStyle Hidden
+          Start-Sleep 22
+          $first=Get-Process -Name DiscordDevelopment|Where-Object {$_.MainWindowHandle -and $_.Path -eq "$data\app\DiscordDevelopment.exe"}|Select-Object -First 1
+          if (!$first) {throw 'First client failed'}
+          $env:PHOENIX_HOME="$next\halocord"
+          $env:LOCALAPPDATA=$other
+          $env:APPDATA="$other\Roaming"
+          $env:LIBDISCORD_DATA_DIR=$next
+          [void][IO.Directory]::CreateDirectory($env:APPDATA)
+          [void][IO.Directory]::CreateDirectory($env:PHOENIX_HOME)
+          $launch=Start-Process "$second\HaloCordPhoenix.exe" -ArgumentList ('--discord "'+$next+'\app" "'+$second+'\phoenix.dll"') -PassThru -WindowStyle Hidden
+          Start-Sleep 27
+          $first.Refresh()
+          "Primary alive: $(!$first.HasExited) responding: $($first.Responding)"
+          "Second launcher exited: $($launch.HasExited) code: $($launch.ExitCode)"
+          Get-Process -Name DiscordDevelopment|ForEach-Object {
+            "Native client: $($_.Path) window $($_.MainWindowHandle) responding $($_.Responding)"
+            $_.Modules|Where-Object ModuleName -eq 'phoenix.dll'|ForEach-Object FileName
+          }
+          foreach ($dir in $data,$next) {
+            "Data folder $dir"
+            Get-ChildItem $dir |ForEach-Object Name
+            Get-ChildItem "$dir\halocord" -ErrorAction SilentlyContinue|ForEach-Object Name|Select-Object -First 25
+          }
+          $otherWindow=Get-Process -Name DiscordDevelopment |Where-Object {$_.Path -eq "$next\app\DiscordDevelopment.exe" -and $_.MainWindowHandle -and $_.Responding}
+          if (!$otherWindow -or !$first.Responding -or !(Test-Path "$next\app.lock") -or !(Test-Path "$next\app.port")){throw 'Failed isolation test'}
+          'Two native clients passed.'
