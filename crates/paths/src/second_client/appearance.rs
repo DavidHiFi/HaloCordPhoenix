@@ -269,11 +269,10 @@ fn prepare_plugins(
       return Ok(());
    }
    let after = serde_json::to_vec_pretty(&local).map_err(|_| COPY)?;
-   if let Some(before) = before {
-      update_seed_file(&output, &before, &after)
-   } else {
-      save(&output, &after)
-   }
+   before.as_deref().map_or_else(
+      || save(&output, &after),
+      |before| update_seed_file(&output, before, &after),
+   )
 }
 
 fn merge_buttons(local: &mut Value, incoming: &Value) -> Result<()> {
@@ -758,10 +757,7 @@ mod tests {
       (original, source, peer)
    }
 
-   #[test]
-   fn missing_packages_copy_only_managed_files_and_new_plugin_choices() {
-      let f = Fixture::new();
-      let (original, source, peer) = late_packages(&f);
+   fn late_source_plugins(source: &Path) {
       let third_party = "https://example.invalid/catalog.json";
       let unregistered =
          "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Sunbird/catalog/index.json";
@@ -807,26 +803,9 @@ mod tests {
       ] {
          fs::write(source.join(file), b"private or unrelated").unwrap();
       }
-      fs::write(peer.join("plugins/hc-fake-voice.js"), b"keep peer plugin").unwrap();
-      let (theme, css) = MANAGED_THEMES[0];
-      let (existing_theme, existing_css) = MANAGED_THEMES[1];
-      let (edited_theme, _) = MANAGED_THEMES[2];
-      fs::write(source.join("themes").join(theme), css).unwrap();
-      fs::write(source.join("themes").join(existing_theme), existing_css).unwrap();
-      fs::write(source.join("themes").join(edited_theme), b"edited").unwrap();
-      fs::write(source.join("themes/custom.theme.css"), b"custom import").unwrap();
-      fs::write(peer.join("themes").join(existing_theme), b"keep peer theme").unwrap();
-      fs::write(
-         source.join("themes.json"),
-         json!({"active":theme,"quick_css":"main"}).to_string(),
-      )
-      .unwrap();
-      let peer_theme =
-         json!({"active":existing_theme,"quick_css":"peer","quick_css_on":false}).to_string();
-      fs::write(peer.join("themes.json"), &peer_theme).unwrap();
-      let peer_repos = json!([]).to_string();
-      fs::write(peer.join("repos.json"), &peer_repos).unwrap();
+   }
 
+   fn late_button_choices(source: &Path, peer: &Path) {
       fs::write(
          source.join("plugins.json"),
          json!({
@@ -854,6 +833,34 @@ mod tests {
          .to_string(),
       )
       .unwrap();
+   }
+
+   #[test]
+   fn missing_packages_copy_only_managed_files_and_new_plugin_choices() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      late_source_plugins(&source);
+      fs::write(peer.join("plugins/hc-fake-voice.js"), b"keep peer plugin").unwrap();
+      let (theme, css) = MANAGED_THEMES[0];
+      let (existing_theme, existing_css) = MANAGED_THEMES[1];
+      let (edited_theme, _) = MANAGED_THEMES[2];
+      fs::write(source.join("themes").join(theme), css).unwrap();
+      fs::write(source.join("themes").join(existing_theme), existing_css).unwrap();
+      fs::write(source.join("themes").join(edited_theme), b"edited").unwrap();
+      fs::write(source.join("themes/custom.theme.css"), b"custom import").unwrap();
+      fs::write(peer.join("themes").join(existing_theme), b"keep peer theme").unwrap();
+      fs::write(
+         source.join("themes.json"),
+         json!({"active":theme,"quick_css":"main"}).to_string(),
+      )
+      .unwrap();
+      let peer_theme =
+         json!({"active":existing_theme,"quick_css":"peer","quick_css_on":false}).to_string();
+      fs::write(peer.join("themes.json"), &peer_theme).unwrap();
+      let peer_repos = json!([]).to_string();
+      fs::write(peer.join("repos.json"), &peer_repos).unwrap();
+
+      late_button_choices(&source, &peer);
 
       assert_eq!(copy_missing_packages(&original, &peer), Ok((3, 1)));
       let installed = current(&peer.join("plugins.json")).unwrap().unwrap();

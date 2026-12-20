@@ -7,17 +7,37 @@ $local=$env:LOCALAPPDATA
 $first="$local\DiscordPhoenix"
 $base="$local\HaloCordProfiles\Native"
 $next="$base\Local\DiscordPhoenix"
-$firstPath="$first\app\DiscordDevelopment.exe"
-$nextPath="$next\client\DiscordDevelopment.exe"
+function Get-NativeImageName([string]$App) {
+    $allowed='Discord.exe','DiscordDevelopment.exe','DiscordCanary.exe','DiscordPTB.exe'
+    $manifest=Join-Path $App 'discord-packaging.json'
+    if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+        $package=Get-Content -LiteralPath $manifest -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+        if ($package.ContainsKey('runtime_executable')) {
+            $image=$package.runtime_executable
+            if ($image -isnot [string] -or $image -notin $allowed -or
+                !(Test-Path -LiteralPath (Join-Path $App $image) -PathType Leaf)) {
+                throw 'Invalid or missing Phoenix runtime in discord-packaging.json.'
+            }
+            return $image
+        }
+    }
+    $images=@($allowed | Where-Object {Test-Path -LiteralPath (Join-Path $App $_) -PathType Leaf})
+    if ($images.Count -ne 1) {throw 'Expected one unambiguous Phoenix executable.'}
+    return $images[0]
+}
+$exeName=Get-NativeImageName "$first\app"
+$clientName=[IO.Path]::GetFileNameWithoutExtension($exeName)
+$firstPath="$first\app\$exeName"
+$nextPath="$next\client\$exeName"
 $thirdBase="$local\HaloCordProfiles\Native-3"
 $third="$thirdBase\Local\DiscordPhoenix"
-$thirdPath="$third\client\DiscordDevelopment.exe"
+$thirdPath="$third\client\$exeName"
 $firstLauncher="$local\HaloCordPhoenix\HaloCordPhoenix.exe"
 $identity="$next\halocord\userplugins\second-profile.txt"
 if (Test-Path -LiteralPath $base) { throw 'Second profile already existed.' }
 if (Test-Path -LiteralPath $thirdBase) { throw 'Third profile already existed.' }
 function Find-Native([string]$Image) {
-    Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object {
+    Get-Process -Name $clientName -ErrorAction Ignore | Where-Object {
         $_.Path -eq $Image -and $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Responding -and
         ($_.Modules.ModuleName -contains 'phoenix.dll')
     }
@@ -90,7 +110,7 @@ function Wait-Native([string]$Image,[string]$Root) {
             $previous=$key
         } else { $previous=$null }
     } until ($timer.Elapsed.TotalSeconds -ge 100)
-    $processes=@(Get-Process DiscordDevelopment -ErrorAction Ignore|Where-Object Path -eq $Image)
+    $processes=@(Get-Process -Name $clientName -ErrorAction Ignore|Where-Object Path -eq $Image)
     foreach ($proc in $processes) {
         Write-Host "$label process $($proc.Id) has window $($proc.MainWindowHandle -ne [IntPtr]::Zero), responsive $($proc.Responding), runtime $($proc.Modules.ModuleName -contains 'phoenix.dll')"
     }
@@ -101,7 +121,7 @@ function Wait-Native([string]$Image,[string]$Root) {
 $startedHere=$null -eq $Primary
 try {
     if ($startedHere) {
-        if (Get-Process DiscordDevelopment -ErrorAction Ignore) { throw 'Requires a clean test desktop.' }
+        if (Get-Process -Name $clientName -ErrorAction Ignore) { throw 'Requires a clean test desktop.' }
         Start-Process $firstLauncher -WindowStyle Hidden
         $Primary=Wait-Native $firstPath $first
     }
@@ -224,7 +244,7 @@ try {
         Invoke-Companion $false 0
         $null=Wait-Native $nextPath $next
         Start-Sleep 6
-        foreach ($native in (Get-Process DiscordDevelopment | Where-Object Path -eq $nextPath)) {
+        foreach ($native in (Get-Process -Name $clientName | Where-Object Path -eq $nextPath)) {
             "Peer process $($native.Id) handle $($native.MainWindowHandle) runtime $($native.Modules.ModuleName -contains 'phoenix.dll') working bytes $($native.WorkingSet64)"
         }
         $clients=@(Find-Native $nextPath)
@@ -294,7 +314,7 @@ try {
             # Simulate a lost peer on this disposable machine only. This tests
             # persistence through a full relaunch separately from closing to tray.
             'Testing recovery after stopping only the disposable peer.'
-            Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object Path -eq $nextPath | Stop-Process -Force -ErrorAction Ignore
+            Get-Process -Name $clientName -ErrorAction Ignore | Where-Object Path -eq $nextPath | Stop-Process -Force -ErrorAction Ignore
             if (!$peer.WaitForExit(10000)) {throw 'Disposable client did not exit.'}
         } elseif ($peer.ExitCode) {
             throw "Second window exited with $($peer.ExitCode)"
@@ -302,7 +322,7 @@ try {
             'Second client exited cleanly.'
         }
         $timer.Restart()
-        while ((Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object Path -eq $nextPath) -and $timer.Elapsed.TotalSeconds -lt 15) {Start-Sleep 1}
+        while ((Get-Process -Name $clientName -ErrorAction Ignore | Where-Object Path -eq $nextPath) -and $timer.Elapsed.TotalSeconds -lt 15) {Start-Sleep 1}
         Assert-Native $Primary $firstPath $dll
         if ($Primary.MainWindowHandle -ne $main){throw 'Primary was replaced'}
     }
@@ -310,6 +330,6 @@ try {
 } finally {
     # This process tree belongs only to this disposable test.
     foreach ($path in @($thirdPath, $nextPath, $(if ($startedHere){$firstPath}))) {
-        if ($path) {Get-Process DiscordDevelopment -ErrorAction Ignore|Where-Object Path -eq $path | Stop-Process -Force -ErrorAction Ignore}
+        if ($path) {Get-Process -Name $clientName -ErrorAction Ignore|Where-Object Path -eq $path | Stop-Process -Force -ErrorAction Ignore}
     }
 }

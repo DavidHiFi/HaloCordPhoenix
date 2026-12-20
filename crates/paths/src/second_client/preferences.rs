@@ -126,7 +126,8 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
          "stateColours" | "stayDark" | "menuGlass" | "solidButtons" | "useDefaults",
       )
       | ("hc-voice-buttons", "showChatButton" | "showMuteButton" | "showDeafenButton")
-      | ("hc-random-voice" | "hc-solo-audio" | "hc-stereo-mode", "button")
+      | ("hc-solo-audio", "showAccountButton")
+      | ("hc-random-voice" | "hc-stereo-mode", "button")
       | ("hc-modes", "accountButton")
       | ("hc-mute-alert", "pauseButton")
       | ("hc-voice-quality-readout", "level")
@@ -297,6 +298,19 @@ pub(super) fn plugin_settings(source: &Value) -> Value {
          .collect();
       if !appearance.is_empty() {
          settings.insert(plugin.clone(), Value::Object(appearance));
+      }
+   }
+   // Older profiles used a separate Stereo Mode plugin. Honour a newer
+   // preference, including an explicit false, when both controls exist.
+   if let Some(visible) = settings
+      .get("hc-stereo-mode")
+      .and_then(|v| v["button"].as_bool())
+   {
+      let loader = settings
+         .entry("hc-stereo-loader")
+         .or_insert_with(|| Value::Object(Map::new()));
+      if loader.get("showStereoModeButton").is_none() {
+         loader["showStereoModeButton"] = Value::Bool(visible);
       }
    }
    Value::Object(settings)
@@ -491,6 +505,7 @@ mod tests {
             },
             "hc-force-mono": {"showButton": true, "forceMono": true},
             "hc-stereo-mode": {"button": false, "saved": "config"},
+            "hc-solo-audio": {"button": true, "showAccountButton": false, "mix": [1, 2]},
             "hc-spotify-activity-toggle": {"location": "header", "show": true},
             "hc-voice-buttons": {"whichNameToShow": "global", "buttonPosition": "right", "useServer": true},
             "hc-voice-vu-meters": {"frameRate": 15, "floorDb": -80, "tileMeterPosition": "bottom-right"},
@@ -508,11 +523,27 @@ mod tests {
             },
             "hc-force-mono": {"showButton": true},
             "hc-stereo-mode": {"button": false},
+            "hc-stereo-loader": {"showStereoModeButton": false},
+            "hc-solo-audio": {"showAccountButton": false},
             "hc-spotify-activity-toggle": {"location": "header"},
             "hc-voice-buttons": {"whichNameToShow": "global", "buttonPosition": "right"},
             "hc-voice-vu-meters": {"frameRate": "15", "floorDb": -80, "tileMeterPosition": "bottom-right"}
          })
       );
+   }
+
+   #[test]
+   fn loader_button_takes_precedence_over_an_old_choice() {
+      for visible in [true, false] {
+         let settings = plugin_settings(&json!({"settings": {
+            "hc-stereo-mode": {"button": !visible},
+            "hc-stereo-loader": {"showStereoModeButton": visible}
+         }}));
+         assert_eq!(
+            settings["hc-stereo-loader"]["showStereoModeButton"],
+            visible
+         );
+      }
    }
 
    #[test]
