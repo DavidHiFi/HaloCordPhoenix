@@ -87,12 +87,16 @@ def main():
             if args.exercise_copy:
                 with tempfile.TemporaryDirectory(prefix="hc-catalogue-") as scratch:
                     verified_entries(args.repo, Path(scratch))
-                    subprocess.run(
+                    result = subprocess.run(
                         ["cargo", "+1.100.1", "test", "--locked", "-p", "halocord-paths",
                          "copy_full_published_catalogue", "--", "--ignored", "--nocapture"],
                         cwd=root, env=dict(os.environ, HALOCORD_TEST_CATALOGUE=scratch),
-                        check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
+                    print(result.stdout, end="")
+                    if "copy_full_published_catalogue ... ok" not in result.stdout:
+                        raise ValueError("The Windows copy test was not run.")
         else:
             output.write_bytes(data)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

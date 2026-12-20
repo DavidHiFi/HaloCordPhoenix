@@ -124,10 +124,9 @@ fn inspect(
    for (from, to) in candidates {
       let file = from.file_name().and_then(|s| s.to_str()).ok_or(COPY)?;
       let id = from.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
-      if receipts::verified(&from, source.binding(id))?.is_some() {
+      let Some(package) = receipts::local(&from, source.binding(id))? else {
          continue;
-      }
-      let package = receipts::local(&from)?;
+      };
       let on = !disabled.contains(id)
          && (enabled.contains(id) || (id != DECK && running.contains(id) && !off.contains(id)));
       plan.entries.push(Entry {

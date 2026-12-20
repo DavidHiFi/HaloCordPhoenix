@@ -233,7 +233,7 @@ fn verified_plugins(
    catalogues: &mut super::sources::Catalogues,
 ) -> Result<Copies> {
    let peer = super::sources::Catalogues::read(dest)?;
-   let candidates = pending(home, dest, "plugins", |id| catalogues.can_copy(&peer, id))?;
+   let candidates = pending(home, dest, "plugins", |id| catalogues.candidate(&peer, id))?;
    let mut copies = Vec::new();
    for (from, to) in candidates {
       let id = from.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
@@ -241,7 +241,9 @@ fn verified_plugins(
          if file.legacy && !catalogues.recognise_release(id) {
             continue;
          }
-         copies.push((file, to));
+         if catalogues.compatible(&peer, id) {
+            copies.push((file, to));
+         }
       }
    }
    Ok(copies)
@@ -1126,6 +1128,14 @@ mod tests {
             .collect::<BTreeSet<_>>();
          let start = std::time::Instant::now();
          let verified = packages.len() - modified;
+         // Model an interruption after writing the peer's source map but
+         // before publishing a legacy file. The original has no sidecars.
+         let first = packages[modified].file_stem().unwrap().to_str().unwrap();
+         fs::write(
+            peer.join("plugin-sources.json"),
+            json!({(first): OFFICIAL}).to_string(),
+         )
+         .unwrap();
          assert_eq!(
             copy_missing_with_switches(&original, &peer, Some(&running)),
             Ok((verified, 0))

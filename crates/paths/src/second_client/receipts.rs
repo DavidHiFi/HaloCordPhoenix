@@ -44,8 +44,34 @@ impl Verified {
    }
 }
 
+/// Open and hash each candidate once. Catalogue and local import consume
+/// opposite outcomes of the same check, with the source handle still held.
+enum Package {
+   Catalogue(Verified),
+   Local(Verified),
+}
+
 pub(super) fn verified(from: &Path, repo: Option<&str>) -> Result<Option<Verified>> {
+   Ok(match classify(from, repo)? {
+      Some(Package::Catalogue(file)) => Some(file),
+      _ => None,
+   })
+}
+
+/// A deliberately unbound file always needs an explicit review, even if
+/// its bytes happen to match a release. Never mint a receipt from the review.
+pub(super) fn local(from: &Path, repo: Option<&str>) -> Result<Option<Verified>> {
+   Ok(match classify(from, repo)? {
+      Some(Package::Local(file)) => Some(file),
+      _ => None,
+   })
+}
+
+fn classify(from: &Path, repo: Option<&str>) -> Result<Option<Package>> {
    let _guard = crate::file_guard(from).map_err(|_| COPY)?.ok_or(COPY)?;
+   if repo == Some("") {
+      return Ok(inspect(from, None)?.map(Package::Local));
+   }
    let Some(receipt) = crate::file_guard(&plugin_receipt::path(from)).map_err(|_| COPY)? else {
       // Before receipts, the only portable evidence is an exact published
       // filename and checksum. A damaged receipt must not take this route.
@@ -54,31 +80,29 @@ pub(super) fn verified(from: &Path, repo: Option<&str>) -> Result<Option<Verifie
       let Some(mut package) = inspect(from, Some(repo))? else {
          return Ok(None);
       };
-      let Some(digest) = package.record.lines().last() else {
-         return Ok(None);
-      };
-      if !super::legacy_catalogue::matches(file, digest) {
-         return Ok(None);
+      if package
+         .record
+         .lines()
+         .last()
+         .is_some_and(|digest| super::legacy_catalogue::matches(file, digest))
+      {
+         package.legacy = true;
+         return Ok(Some(Package::Catalogue(package)));
       }
-      package.legacy = true;
-      return Ok(Some(package));
+      return Ok(Some(Package::Local(package)));
    };
    let mut stored = Vec::new();
    receipt
       .take(513)
       .read_to_end(&mut stored)
       .map_err(|_| COPY)?;
-   if stored.is_empty() || stored.len() > 512 {
-      return Ok(None);
-   }
-   Ok(inspect(from, repo)?.filter(|verified| verified.record.as_bytes() == stored))
-}
-
-/// Inspect a file for an explicit local copy. The fingerprint is only used
-/// to compare review and confirmation. It is never a catalogue receipt.
-pub(super) fn local(from: &Path) -> Result<Verified> {
-   let _guard = crate::file_guard(from).map_err(|_| COPY)?.ok_or(COPY)?;
-   inspect(from, None)?.ok_or(COPY)
+   Ok(inspect(from, repo)?.map(|package| {
+      if stored.len() <= 512 && package.record.as_bytes() == stored {
+         Package::Catalogue(package)
+      } else {
+         Package::Local(package)
+      }
+   }))
 }
 
 fn inspect(from: &Path, repo: Option<&str>) -> Result<Option<Verified>> {

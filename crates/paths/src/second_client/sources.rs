@@ -80,11 +80,7 @@ impl Catalogues {
    }
 
    fn allowed(&self, url: &str) -> bool {
-      CATALOGUES.contains(&url)
-         && self
-            .registered
-            .iter()
-            .any(|listed| CATALOGUES.contains(&listed.as_str()))
+      CATALOGUES.contains(&url) && self.registered.iter().any(|listed| listed == url)
    }
 
    pub(super) fn binding(&self, id: &str) -> Option<&str> {
@@ -93,17 +89,22 @@ impl Catalogues {
 
    /// A missing binding may be a site plugin. It still needs a site receipt.
    /// Skip a private peer binding instead of failing every unrelated copy.
-   pub(super) fn can_copy(&self, peer: &Self, id: &str) -> bool {
-      let catalog = self.binding(id);
-      catalog.is_none_or(|url| self.allowed(url))
-         && peer.binding(id).is_none_or(|previous| {
-            Some(previous) == catalog || (CATALOGUES.contains(&previous) && catalog.is_some())
-         })
+   pub(super) fn candidate(&self, peer: &Self, id: &str) -> bool {
+      self.binding(id).is_none_or(|url| self.allowed(url))
+         && peer
+            .binding(id)
+            .is_none_or(|previous| CATALOGUES.contains(&previous))
          && !self
             .bindings
             .keys()
             .chain(peer.bindings.keys())
             .any(|key| key != id && key.eq_ignore_ascii_case(id))
+   }
+
+   /// Check the peer after the source of a legacy package has been identified.
+   /// A site receipt must never take over an existing catalogue binding.
+   pub(super) fn compatible(&self, peer: &Self, id: &str) -> bool {
+      peer.binding(id).is_none() || self.binding(id).is_some_and(|url| self.allowed(url))
    }
 
    /// Prepare bindings before publishing packages. The caller holds the peer
@@ -273,6 +274,25 @@ mod tests {
    }
 
    #[test]
+   fn interrupted_legacy_copy_resumes_only_with_the_inferred_catalogue() {
+      let fixture = Fixture::new();
+      let (home, peer) = profiles(&fixture);
+      let mut source = Catalogues::read(&home).unwrap();
+      assert!(source.recognise_release("old"));
+      source.prepare(&peer, &BTreeSet::from(["old"])).unwrap();
+      let dest = Catalogues::read(&peer).unwrap();
+      let mut retry = Catalogues::read(&home).unwrap();
+      assert!(retry.candidate(&dest, "old"));
+      assert!(!retry.compatible(&dest, "old"));
+      assert!(retry.recognise_release("old"));
+      assert!(retry.compatible(&dest, "old"));
+      fs::write(home.join(REPOS), b"[]").unwrap();
+      let mut opted_out = Catalogues::read(&home).unwrap();
+      assert!(!opted_out.recognise_release("old"));
+      assert!(!opted_out.compatible(&dest, "old"));
+   }
+
+   #[test]
    fn respects_existing_and_removed_repository_choices() {
       let fixture = Fixture::new();
       let (home, peer) = profiles(&fixture);
@@ -286,6 +306,10 @@ mod tests {
       let listed = serde_json::to_vec(&[removed]).unwrap();
       fs::write(peer.join(REPOS), &listed).unwrap();
 
+      let from = Catalogues::read(&home).unwrap();
+      let to = Catalogues::read(&peer).unwrap();
+      assert!(from.candidate(&to, "active"));
+      assert!(!from.candidate(&to, "removed"));
       prepare(&home, &peer, &BTreeSet::from(["active", "removed"])).unwrap();
       let result: Sources = serde_json::from_slice(&fs::read(peer.join(SOURCES)).unwrap()).unwrap();
       assert_eq!(result["active"], active);
