@@ -1,0 +1,114 @@
+#Requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2
+. (Join-Path $PSScriptRoot 'paint-probe.ps1')
+Add-Type -Path (Join-Path $PSScriptRoot 'PaintPixels.cs')
+
+$script:assertions = 0
+function Assert-Equal($Expected, $Actual, [string]$Case) {
+    if ($Expected -ne $Actual) { throw "$Case expected '$Expected', received '$Actual'." }
+    $script:assertions++
+}
+
+function Get-SyntheticStats(
+    [string]$State = 'Read', [int]$Untouched = 0, [int]$Contrast = 0,
+    [int]$Outside = 0, [int]$Tiles = 0, [int]$OuterTiles = 0
+) {
+    [pscustomobject]@{
+        State = $State; Untouched = $Untouched; Contrast = $Contrast
+        OutsideCenter = $Outside; ActiveTiles = $Tiles; OuterTiles = $OuterTiles
+    }
+}
+
+Assert-Equal 'Blank' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 5)) 'Nearly uniform'
+Assert-Equal 'CaptureUnavailable' (Get-HcPaintFrameKind (Get-SyntheticStats -Untouched 80)) 'Incomplete capture'
+Assert-Equal 'Blank' (Get-HcPaintFrameKind (Get-SyntheticStats -Untouched 79)) 'Sentinel threshold boundary'
+Assert-Equal 'WindowUnavailable' (Get-HcPaintFrameKind (Get-SyntheticStats -State 'WindowUnavailable')) 'Window hidden or geometry unsuitable'
+Assert-Equal 'TargetChanged' (Get-HcPaintFrameKind (Get-SyntheticStats -State 'TargetChanged')) 'Native owner check failed'
+Assert-Equal 'Unclassified' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 8)) 'Scattered low contrast evidence'
+Assert-Equal 'CentralSparse' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 22 -Tiles 1)) 'Centred spinner'
+Assert-Equal 'CentralSparse' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 256 -Outside 5 -Tiles 6)) 'Sparse content boundary'
+Assert-Equal 'Unclassified' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 256 -Outside 6 -Tiles 6)) 'Spread outside sparse boundary'
+Assert-Equal 'Unclassified' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 500 -Tiles 4)) 'Large central shape'
+Assert-Equal 'Unclassified' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 500 -Outside 400)) 'Background gradient'
+Assert-Equal 'Unclassified' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 500 -Outside 400 -Tiles 4 -OuterTiles 1)) 'One exterior tile'
+Assert-Equal 'Structured' (Get-HcPaintFrameKind (Get-SyntheticStats -Contrast 105 -Outside 65 -Tiles 4 -OuterTiles 2)) 'Paint evidence boundary'
+
+$blankSeries = @('Blank') * 5
+$loadingSeries = @('CentralSparse') * 5
+Assert-Equal 'BlankSuspected' (Get-HcPaintOutcome $blankSeries 12000) 'Persistent blank'
+Assert-Equal 'LoadingSuspected' (Get-HcPaintOutcome $loadingSeries 12000) 'Persistent centred activity'
+Assert-Equal 'Unclassified' (Get-HcPaintOutcome $blankSeries 11999) 'Blank sampling span too short'
+Assert-Equal 'Unclassified' (Get-HcPaintOutcome $loadingSeries 11999) 'Loading sampling span too short'
+Assert-Equal 'PaintObserved' (Get-HcPaintOutcome (@('Structured') * 5) 12000) 'Static rendered content'
+Assert-Equal 'PaintObserved' (Get-HcPaintOutcome @('Blank','CentralSparse','CentralSparse','Structured','Structured') 13000) 'Startup recovered'
+Assert-Equal 'PaintObserved' (Get-HcPaintOutcome @('CaptureUnavailable','WindowUnavailable','Blank','Structured','Structured') 13000) 'Early capture unavailable then recovered'
+Assert-Equal 'Unclassified' (Get-HcPaintOutcome @('Structured','Structured','Structured','Blank','Structured') 13000) 'Last frame alone cannot pass'
+Assert-Equal 'Unclassified' (Get-HcPaintOutcome @('Blank','Blank','CentralSparse','Blank','Blank') 13000) 'Mixed blank and loading evidence'
+Assert-Equal 'CaptureUnavailable' (Get-HcPaintOutcome @('Blank','Blank','CaptureUnavailable','Blank','Blank') 13000) 'Partial capture blocks blank verdict'
+Assert-Equal 'WindowUnavailable' (Get-HcPaintOutcome @('CentralSparse','CentralSparse','CentralSparse','CentralSparse','WindowUnavailable') 13000) 'Unavailable window blocks loading verdict'
+Assert-Equal 'TargetChanged' (Get-HcPaintOutcome @('Blank','Blank','TargetChanged','Structured','Structured') 13000) 'Identity failure blocks success'
+
+foreach ($case in @(
+    @{ Code = 0; Kind = 'PaintObserved' }, @{ Code = 20; Kind = 'BlankSuspected' },
+    @{ Code = 21; Kind = 'LoadingSuspected' }, @{ Code = 22; Kind = 'CaptureUnavailable' },
+    @{ Code = 23; Kind = 'WindowUnavailable' }, @{ Code = 24; Kind = 'Unclassified' },
+    @{ Code = 25; Kind = 'TargetChanged' }, @{ Code = 26; Kind = 'WorkerUnavailable' },
+    @{ Code = 1; Kind = 'WorkerUnavailable' }
+)) {
+    Assert-Equal $case.Kind (Get-HcPaintWorkerOutcome $case.Code) 'Worker result mapping'
+}
+
+$flat = [Func[int,int,int]]{ param($x, $y) return 0xfffeff }
+$black = [Func[int,int,int]]{ param($x, $y) return 0x000000 }
+$untouched = [Func[int,int,int]]{
+    param($x, $y)
+    if ($y -eq 0 -and $x -lt 80) { return [HaloCord.Smoke.PaintPixels]::Sentinel($x, $y) }
+    return 0x111113
+}
+$spinner = [Func[int,int,int]]{
+    param($x, $y)
+    if (($x -ge 77 -and $x -lt 83) -and ($y -ge 48 -and $y -lt 52)) { return 0xf1f1f1 }
+    return 0x313238
+}
+$spinnerLater = [Func[int,int,int]]{
+    param($x, $y)
+    if (($x -ge 79 -and $x -lt 86) -and ($y -ge 48 -and $y -lt 52)) { return 0xf1f1f1 }
+    return 0x313238
+}
+$gradient = [Func[int,int,int]]{
+    param($x, $y)
+    return [int]($x * 0x010101)
+}
+$form = [Func[int,int,int]]{
+    param($x, $y)
+    if ($x -ge 35 -and $x -lt 125 -and $y -ge 16 -and $y -lt 84) {
+        if (($y % 12) -lt 4) { return 0xc8c8cf }
+        return 0x303140
+    }
+    return 0x191a20
+}
+
+Assert-Equal 'Blank' (Get-HcPaintFrameKind ([HaloCord.Smoke.PaintPixels]::Measure($flat))) 'Bright flat pixel source'
+Assert-Equal 'Blank' (Get-HcPaintFrameKind ([HaloCord.Smoke.PaintPixels]::Measure($black))) 'Black pixel source'
+$partialStats = [HaloCord.Smoke.PaintPixels]::Measure($untouched)
+Assert-Equal 80 $partialStats.Untouched 'Measure exactly the seeded pixels left intact'
+Assert-Equal 'CaptureUnavailable' (Get-HcPaintFrameKind $partialStats) 'Intact sentinel signal'
+Assert-Equal 'CentralSparse' (Get-HcPaintFrameKind ([HaloCord.Smoke.PaintPixels]::Measure($spinner))) 'Sparse centre pixels'
+Assert-Equal 'CentralSparse' (Get-HcPaintFrameKind ([HaloCord.Smoke.PaintPixels]::Measure($spinnerLater))) 'Moved centre pixels still read as loading-like'
+Assert-Equal 'Unclassified' (Get-HcPaintFrameKind ([HaloCord.Smoke.PaintPixels]::Measure($gradient))) 'Smooth gradient lacks edges'
+Assert-Equal 'Structured' (Get-HcPaintFrameKind ([HaloCord.Smoke.PaintPixels]::Measure($form))) 'Form-shaped pixel distribution'
+
+try {
+    $dummyClients = @([Diagnostics.Process]::new(), [Diagnostics.Process]::new())
+    try {
+        Invoke-HcPaintProbe -Stage first-open -Clients $dummyClients -Windows @([IntPtr]1, [IntPtr]2) -Images @('one','two') -Loaders @('one','two') -FixtureStartedUtc ([DateTime]::UtcNow)
+        throw 'Expected the opt-in gate to throw.'
+    } finally {
+        $dummyClients | ForEach-Object { $_.Dispose() }
+    }
+} catch {
+    Assert-Equal 'The paint probe requires an explicitly selected fresh signed-out fixture on hosted Windows CI.' $_.Exception.Message 'Missing opt-in rejects before target inspection'
+}
+
+"$script:assertions paint checks passed on Windows PowerShell $($PSVersionTable.PSVersion). No native capture was called."

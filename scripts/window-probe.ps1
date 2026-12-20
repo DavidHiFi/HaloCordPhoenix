@@ -1,0 +1,344 @@
+#Requires -Version 5.1
+# Dot-source only from the disposable smoke test. Importing does not sample anything.
+
+function Get-HcWindowSample {
+    param([Diagnostics.Process]$Client, [string]$Image, [string]$Loader)
+
+    $sample = [ordered]@{
+        Identity = 'Unknown'
+        Geometry = 'Unknown'
+        Health = 'Unknown'
+        Window = [IntPtr]::Zero
+        PrivateBytes = $null
+        Frame = $null
+    }
+    try {
+        $Client.Refresh()
+        if ($Client.HasExited) {
+            $sample.Identity = 'Exited'
+            return [pscustomobject]$sample
+        }
+        $module = $Client.MainModule
+        if ($null -eq $module) { return [pscustomobject]$sample }
+        if ($module.FileName -ine $Image) {
+            $sample.Identity = 'ImageMismatch'
+            return [pscustomobject]$sample
+        }
+
+        $modules = $Client.Modules
+        if ($modules.Count -eq 0) { return [pscustomobject]$sample }
+        $found = $false
+        foreach ($loaded in $modules) {
+            if ($loaded.FileName -ieq $Loader) {
+                $found = $true
+                break
+            }
+        }
+        if (!$found) {
+            $sample.Identity = 'LoaderMismatch'
+            return [pscustomobject]$sample
+        }
+
+        $sample.Identity = 'Matched'
+        $sample.PrivateBytes = $Client.PrivateMemorySize64
+        $sample.Window = $Client.MainWindowHandle
+        $sample.Frame = [HaloCord.Smoke.WindowProbe]::Read($sample.Window, $Client.Id)
+        $sample.Geometry = $sample.Frame.Geometry
+        $sample.Health = $sample.Frame.Health
+    } catch {
+        # A process/module/handle race is unknown. Do not print the exception.
+    }
+    return [pscustomobject]$sample
+}
+
+function Get-HcWindowNotice {
+    param([IntPtr]$Window, [int]$ClientId)
+
+    # A provider can block inside an individual UIA call. Give UIA its own
+    # windowless Windows PowerShell process and stop only that worker at timeout.
+    $workerBody = @'
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$flags = 0
+$textNodes = 0
+function Get-NoticeFlags([string]$Name) {
+    if (!$Name -or $Name.Length -gt 512) { return 0 }
+    $Name = $Name.Trim()
+    if ($Name -match '^This build (?:expires in \d+ (?:minutes?|hours?|days?|weeks?)|expires soon|(?:has )?expired)[.!]?(?:\s+Please update to the latest version[.!]?)?(?:\s*\(Built \d{4}-\d{2}-\d{2}\.?\))?$') {
+        return 1
+    }
+    if ($Name -match '^Discord update for HaloCord Phoenix(?:\s+\S+)?$|^Discord \d[\d.]* is ready to download \(|^Restart Discord to install it(?: with the HaloCord Phoenix update)?[.!]') {
+        return 2
+    }
+    return 0
+}
+try {
+    Add-Type -AssemblyName UIAutomationTypes, UIAutomationClient -ErrorAction Stop
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$targetWindow)
+    if ($null -eq $root -or $root.Current.ProcessId -ne $targetProcess) { exit 14 }
+    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $pending = New-Object 'System.Collections.Generic.Queue[object]'
+    $pending.Enqueue($root)
+    $visited = 0
+    $limit = 96
+    while ($pending.Count -gt 0 -and $timer.ElapsedMilliseconds -lt 2500) {
+        $element = $pending.Dequeue()
+        $visited++
+        $properties = $element.Current
+        if ($properties.ProcessId -ne $targetProcess) { continue }
+        $kind = $properties.ControlType
+        if (!$properties.IsOffscreen -and
+            ($kind -eq [Windows.Automation.ControlType]::Text -or $kind -eq [Windows.Automation.ControlType]::Window -or $kind -eq [Windows.Automation.ControlType]::Group)) {
+            $name = $properties.Name
+            if ($kind -eq [Windows.Automation.ControlType]::Text -and $name) { $textNodes++ }
+            $flags = $flags -bor (Get-NoticeFlags $name)
+            if ($flags -eq 3) { exit 13 }
+        }
+        $child = $walker.GetFirstChild($element)
+        while ($null -ne $child) {
+            if (($visited + $pending.Count) -ge $limit -or $timer.ElapsedMilliseconds -ge 2500) {
+                $flags = $flags -bor 4
+                break
+            }
+            $pending.Enqueue($child)
+            $child = $walker.GetNextSibling($child)
+        }
+    }
+    if ($pending.Count -gt 0 -or $textNodes -eq 0) { $flags = $flags -bor 4 }
+} catch {
+    $flags = $flags -bor 4
+}
+exit (10 + $flags)
+'@
+    $worker = $null
+    try {
+        $inv = [Globalization.CultureInfo]::InvariantCulture
+        $seed = '$targetWindow = [long]' + $Window.ToInt64().ToString($inv) + [Environment]::NewLine +
+            '$targetProcess = [int]' + $ClientId.ToString($inv) + [Environment]::NewLine
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($seed + $workerBody))
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $start.Arguments = '-NoLogo -NoProfile -NonInteractive -MTA -EncodedCommand ' + $encoded
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $worker = [Diagnostics.Process]::Start($start)
+        if (!$worker.WaitForExit(5000)) { return 'TimedOut' }
+        switch ($worker.ExitCode) {
+            10 { return 'NoMatchInControlView' }
+            11 { return 'Expiry' }
+            12 { return 'Update' }
+            13 { return 'ExpiryAndUpdate' }
+            14 { return 'Inconclusive' }
+            15 { return 'ExpiryPartialScan' }
+            16 { return 'UpdatePartialScan' }
+            17 { return 'ExpiryAndUpdatePartialScan' }
+            default { return 'Unavailable' }
+        }
+    } catch {
+        return 'Unavailable'
+    } finally {
+        if ($null -ne $worker) {
+            try {
+                if (!$worker.HasExited) {
+                    $worker.Kill()
+                    $null = $worker.WaitForExit(1000)
+                }
+            } catch [InvalidOperationException] {
+                # The worker can exit between HasExited and Kill.
+            } catch [ComponentModel.Win32Exception] {
+                if (!$worker.HasExited) { throw 'Could not stop the bounded UI Automation worker.' }
+            } finally {
+                $worker.Dispose()
+            }
+        }
+    }
+}
+
+function Get-HcWindowFault {
+    param([object[]]$Samples)
+
+    $last = $Samples[-1]
+    $identities = @($samples.Identity | Sort-Object -Unique)
+    $windows = @($samples.Window | ForEach-Object { $_.ToInt64() } | Sort-Object -Unique)
+    $geometry = @($samples.Geometry | Sort-Object -Unique)
+    $hung = @($Samples | Where-Object Health -eq 'Hung').Count
+
+    $fault = $null
+    if ($identities.Count -eq 1 -and $last.Identity -in 'Exited', 'ImageMismatch', 'LoaderMismatch') {
+        $fault = $last.Identity
+    } elseif ($identities.Count -eq 1 -and $last.Identity -eq 'Matched' -and $windows.Count -eq 1) {
+        if ($hung -eq $samples.Count) { $fault = 'Hung' }
+        elseif ($geometry.Count -eq 1 -and $last.Geometry -in
+            'NoMainWindow', 'Minimized', 'Hidden', 'Cloaked', 'EmptyClient', 'EmptyFrame', 'OffMonitor') {
+            $fault = $last.Geometry
+        }
+    }
+    return $fault
+}
+
+function Invoke-HcWindowProbe {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateSet('first-open', 'reopen')][string]$Stage,
+        [Parameter(Mandatory)][ValidateCount(3, 3)][Diagnostics.Process[]]$Clients,
+        [Parameter(Mandatory)][ValidateCount(3, 3)][string[]]$Images,
+        [Parameter(Mandatory)][ValidateCount(3, 3)][string[]]$Loaders
+    )
+
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or
+        [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        throw 'The native window probe requires a disposable hosted Windows runner.'
+    }
+    if (@($Clients.Id | Sort-Object -Unique).Count -ne 3) {
+        throw 'The native window probe requires three distinct running copies.'
+    }
+    if (-not ('HaloCord.Smoke.WindowProbe' -as [type])) {
+        Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace HaloCord.Smoke
+{
+    public static class WindowProbe
+    {
+        public sealed class Sample
+        {
+            public string Health = "Unknown";
+            public string Geometry = "Unknown";
+            public int X, Y, Width, Height;
+            public bool Maximized;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsHungAppWindow(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute", ExactSpelling = true)]
+        private static extern int GetDwmFlag(IntPtr window, uint attribute, out uint value, uint size);
+
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute", ExactSpelling = true)]
+        private static extern int GetDwmRect(IntPtr window, uint attribute, out Rect rect, uint size);
+
+        public static bool OwnedBy(IntPtr window, int processId)
+        {
+            uint owner;
+            return GetWindowThreadProcessId(window, out owner) != 0 && owner == (uint)processId;
+        }
+
+        public static Sample Read(IntPtr window, int processId)
+        {
+            Sample sample = new Sample();
+            if (window == IntPtr.Zero)
+            {
+                sample.Geometry = "NoMainWindow";
+                return sample;
+            }
+            if (!OwnedBy(window, processId))
+                return sample;
+
+            sample.Health = IsHungAppWindow(window) ? "Hung" : "NotHung";
+            sample.Maximized = IsZoomed(window);
+            sample.Geometry = ReadGeometry(window, sample);
+            return OwnedBy(window, processId) ? sample : new Sample();
+        }
+
+        private static string ReadGeometry(IntPtr window, Sample sample)
+        {
+            if (IsIconic(window)) return "Minimized";
+            if (!IsWindowVisible(window)) return "Hidden";
+
+            const uint DwmCloaked = 14;
+            const uint DwmExtendedFrameBounds = 9;
+            uint cloaked;
+            if (GetDwmFlag(window, DwmCloaked, out cloaked, sizeof(uint)) != 0)
+                return "Unknown";
+            if (cloaked != 0) return "Cloaked";
+
+            Rect client;
+            if (!GetClientRect(window, out client)) return "Unknown";
+            if (client.Right <= client.Left || client.Bottom <= client.Top) return "EmptyClient";
+
+            Rect frame;
+            if (GetDwmRect(window, DwmExtendedFrameBounds, out frame, (uint)Marshal.SizeOf(typeof(Rect))) != 0)
+                return "Unknown";
+            sample.X = frame.Left;
+            sample.Y = frame.Top;
+            sample.Width = frame.Right - frame.Left;
+            sample.Height = frame.Bottom - frame.Top;
+            if (sample.Width <= 0 || sample.Height <= 0) return "EmptyFrame";
+
+            const uint MonitorDefaultToNull = 0;
+            return MonitorFromWindow(window, MonitorDefaultToNull) == IntPtr.Zero ? "OffMonitor" : "Visible";
+        }
+    }
+}
+'@
+    }
+
+    $roles = 'main', 'peer-2', 'peer-3'
+    $series = @(@(), @(), @())
+    foreach ($round in 1..3) {
+        for ($index = 0; $index -lt 3; $index++) {
+            $series[$index] += @(Get-HcWindowSample -Client $Clients[$index] -Image $Images[$index] -Loader $Loaders[$index])
+        }
+        if ($round -lt 3) { Start-Sleep -Seconds 2 }
+    }
+
+    $failures = @()
+    for ($index = 0; $index -lt 3; $index++) {
+        $samples = $series[$index]
+        $last = $samples[-1]
+        $role = $roles[$index]
+        $hung = @($samples | Where-Object Health -eq 'Hung').Count
+        $responding = @($samples | Where-Object Health -eq 'NotHung').Count
+        $visible = @($samples | Where-Object Geometry -eq 'Visible').Count
+        $fault = Get-HcWindowFault -Samples $samples
+        if ($fault) { $failures += "$role=$fault" }
+        $healthy = @($samples | Where-Object {
+            $_.Window -eq $last.Window -and $_.Geometry -eq 'Visible' -and $_.Health -eq 'NotHung'
+        }).Count
+        $check = if ($fault) { 'Failed' }
+            elseif ($last.Geometry -eq 'Visible' -and $last.Health -eq 'NotHung' -and $healthy -ge 2) { 'ObservedHealthy' }
+            else { 'Inconclusive' }
+
+        $notice = 'NotSampled'
+        if (!$fault -and $last.Identity -eq 'Matched' -and $last.Health -eq 'NotHung' -and $last.Geometry -eq 'Visible') {
+            $clientId = $Clients[$index].Id
+            if ([HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) {
+                $notice = Get-HcWindowNotice -Window $last.Window -ClientId $clientId
+                if (![HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) { $notice = 'Inconclusive' }
+            }
+        }
+
+        # Only fixed categories and numeric values leave the probe.
+        [pscustomobject][ordered]@{
+            Stage = $Stage
+            Role = $role
+            WindowCheck = $check
+            Identity = $last.Identity
+            Geometry = $last.Geometry
+            VisibleSamples = $visible
+            NotHungSamples = $responding
+            HungSamples = $hung
+            PrivateBytes = @($samples | ForEach-Object { $_.PrivateBytes })
+            X = $(if ($last.Geometry -eq 'Visible') { $last.Frame.X })
+            Y = $(if ($last.Geometry -eq 'Visible') { $last.Frame.Y })
+            Width = $(if ($last.Geometry -eq 'Visible') { $last.Frame.Width })
+            Height = $(if ($last.Geometry -eq 'Visible') { $last.Frame.Height })
+            Maximized = $(if ($last.Geometry -eq 'Visible') { $last.Frame.Maximized })
+            Notice = $notice
+            Fault = $fault
+        }
+    }
+    if ($failures.Count) { throw ('Persistent native window failure: ' + ($failures -join ', ')) }
+}

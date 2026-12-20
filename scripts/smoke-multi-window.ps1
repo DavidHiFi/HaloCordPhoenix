@@ -1,8 +1,11 @@
 #Requires -Version 7.0
 # This test only operates on a fresh, signed-out Windows runner.
-param([Parameter(Mandatory)][string]$Exe,[Diagnostics.Process]$Primary)
+param([Parameter(Mandatory)][string]$Exe,[Diagnostics.Process]$Primary,
+      [datetime]$FixtureStartedUtc=[DateTime]::UtcNow)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable hosted Windows machine.' }
+. "$PSScriptRoot/window-probe.ps1"
+. "$PSScriptRoot/paint-probe.ps1"
 $local=$env:LOCALAPPDATA
 $first="$local\DiscordPhoenix"
 $base="$local\HaloCordProfiles\Native"
@@ -148,6 +151,9 @@ try {
     [IO.File]::WriteAllText($choicesFile,($choices|ConvertTo-Json -Depth 35))
     [IO.File]::WriteAllText("$primaryHome\account-buttons.conf","above=1" + [char]10 + "inline=" + [char]10)
     [IO.File]::WriteAllText("$primaryHome\plugins\fleet-disabled.js","// @enabled false")
+    $disabledFixture="$primaryHome\plugins\fleet-disabled.js"
+    $fixtureHash=(Get-FileHash -LiteralPath $disabledFixture -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$disabledFixture.catalogue",(@('v1','fleet-disabled.js','site',$fixtureHash,'') -join [char]10))
     $style="$first\halocord\themes\fleet-check.theme.css"
     [void][IO.Directory]::CreateDirectory((Split-Path $style))
     [IO.File]::WriteAllText($style,'/* profile copy check */')
@@ -222,6 +228,9 @@ try {
             [IO.File]::WriteAllText($bindings,($sources|ConvertTo-Json -Depth 8))
             [IO.File]::WriteAllText($repos,(ConvertTo-Json -InputObject @(@($registered)+$catalog | Where-Object {$_} | Select-Object -Unique)))
             [IO.File]::WriteAllText("$primaryHome\plugins\fleet-late.js","// @enabled false")
+            $fixture = "$primaryHome\plugins\fleet-late.js"
+            $digest = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$fixture.catalogue",(@('v1','fleet-late.js',$catalog,$digest,'') -join [char]10))
             [IO.File]::WriteAllText("$primaryHome\plugins\fleet-private.js","// @enabled false")
             [IO.File]::WriteAllText("$primaryHome\themes\fleet-private.theme.css","/* private */")
             $late="$next\halocord\plugins\fleet-late.js"
@@ -294,6 +303,28 @@ try {
         }
         Assert-Native $thirdClient $thirdPath "$thirdBase\Local\HaloCordPhoenix\phoenix.dll"
         if ($thirdHandle -ne $thirdClient.MainWindowHandle) {throw 'Reopening the second profile replaced the third.'}
+        $windowProbe = @{
+            Stage = $(if ($attempt -eq 1) { 'first-open' } else { 'reopen' })
+            Clients = @($Primary, $peer, $thirdClient)
+            Images = @($firstPath, $nextPath, $thirdPath)
+            Loaders = @($dll, "$base\Local\HaloCordPhoenix\phoenix.dll", "$thirdBase\Local\HaloCordPhoenix\phoenix.dll")
+        }
+        $observations = @(Invoke-HcWindowProbe @windowProbe)
+        foreach ($sample in $observations) {
+            Write-Host ($sample | ConvertTo-Json -Compress)
+            if ($sample.Notice -match 'Expiry|Update') {
+                Write-Warning "$($sample.Role) reported $($sample.Notice) on $($sample.Stage)."
+            }
+        }
+        if ($observations.Count -ne 3) { throw 'Missing native client health samples.' }
+        $paint = @(Invoke-HcPaintProbe @windowProbe -Windows @($main, $other, $thirdHandle) -FixtureStartedUtc $FixtureStartedUtc -FreshSignedOut)
+        foreach ($sample in $paint) {
+            Write-Host ($sample | ConvertTo-Json -Compress)
+        }
+        if ($observations.Notice -match 'Expiry') {throw 'Discord reported an expiry in a test client.'}
+        if ($paint.Count -ne 3 -or $paint.PaintCheck -ne 'PaintObserved') {
+            throw 'Could not confirm a painted window for each client.'
+        }
         if ([IO.File]::ReadAllText($identity) -ne 'second' -or [IO.File]::ReadAllText($probe) -ne 'first' -or
             (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}
         "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
