@@ -254,18 +254,23 @@ try {
             [IO.File]::WriteAllText("$primaryHome\plugins\fleet-private.js","// @enabled false")
             [IO.File]::WriteAllText("$primaryHome\themes\fleet-private.theme.css","/* private */")
             $late="$next\halocord\plugins\fleet-late.js"
+            $beforeLate = Get-Content -LiteralPath $copyTarget -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            if ('fleet-late' -in $beforeLate.disabled -or 'fleet-late' -in $beforeLate.enabled) {throw 'Late plugin fixture has a pre-existing override.'}
             Invoke-Companion $false 0 @('--profile','2','--copy-missing')
             if ((Get-FileHash "$primaryHome\plugins\fleet-late.js").Hash -ne (Get-FileHash $late).Hash -or
                 (Test-Path "$next\halocord\plugins\fleet-private.js") -or
                 (Test-Path "$next\halocord\themes\fleet-private.theme.css")) {throw 'Copy included unmanaged files or missed the new catalog package.'}
             $afterCopy=Get-Content -LiteralPath $copyTarget -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
-            if ('fleet-late' -notin $afterCopy.disabled -or 'fleet-late' -in $afterCopy.enabled) {throw 'New plugin with no explicit choice started automatically.'}
+            # The catalogue package carries its own default. No override should be
+            # manufactured for either this release or future versions.
+            if ('fleet-late' -in $afterCopy.disabled -or 'fleet-late' -in $afterCopy.enabled -or
+                (Get-Content -LiteralPath $late -Raw -Encoding utf8).Trim() -ne '// @enabled false') {throw 'Copy changed the default or added a plugin override.'}
             $copyHash=(Get-FileHash $copyTarget).Hash
             [IO.File]::WriteAllText($late,"// @enabled false"+[char]10+"// private edit")
             $modifiedHash=(Get-FileHash $late).Hash
             Invoke-Companion $false 0 @('--profile','2','--copy-missing')
             if ((Get-FileHash $late).Hash -ne $modifiedHash -or (Get-FileHash $copyTarget).Hash -ne $copyHash) {throw 'Second package copy replaced private edits.'}
-            'Late catalog package, disabled default, local changes and repeat copy passed.'
+            'Late catalog package, preserved default, local changes and repeat copy passed.'
         }
         elseif ((Get-FileHash "$next\halocord\plugins\fleet-disabled.js").Hash -ne (Get-FileHash "$primaryHome\plugins\fleet-disabled.js").Hash) {throw 'Plugin lost on reopen.'}
         Assert-ImportedPanel $copyTarget
