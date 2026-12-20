@@ -1,26 +1,28 @@
-# Open a second Discord account on Windows
+# Two HaloCord clients on Windows
 
-In HaloCord settings, open **General → Multi Instance → Open second client**. You can also search **Plugins** for “multi instance” or “second client” with the filters set to All. Multi Instance is built in. It doesn't need access to your plugins or a second copy of Phoenix.
+Open **HaloCord Settings → General → Multi Instance → Open second client**. You can also search **Plugins** for **multi instance** with the filters set to **All**. This control is built into HaloCord. It opens another native Discord Phoenix window with HaloCord loaded.
 
-The new window runs Discord Web. Sign in to the other account in that window. Discord and the browser remember the sign-in until you sign out, clear the profile or Discord asks you to verify again. The second window has Discord Web's features. It doesn't run HaloCord plugins.
+The first launch copies the installed Phoenix program and HaloCord runtime into a separate folder. Allow space for another copy of those files. Sign in to the second account in the new window. On later launches Phoenix reuses that account until you sign out or Discord asks you to verify again.
 
 ## Using both windows
 
-- Check the account name in the second window before testing. Use a private conversation with a consenting test account.
-- Close the second window when you're finished. You can leave Phoenix open. To change the second account, log out inside the second window.
-- If the window is already open, select it on the taskbar. If you opened another link in that browser and just closed Discord, allow ten seconds for startup to finish before reopening.
-- For voice tests, use headphones and check the microphone and speaker selected in each window. Permissions for the second window belong to its browser profile.
+- The second client has its own plugins, themes, settings and audio devices. Check the account and microphone in each window before a call. Headphones prevent feedback when both clients use the same desk.
+- You can close the second window and keep the first one running. To change the second account, sign out in the second window only.
+- If the second client is already open or starting, another click leaves it alone. Look on the taskbar. If it's closing, wait for it to exit before opening it again.
+- Change Windows startup and update preferences in the main client. Close the second client before updating. The next launch refreshes its program files from the installed build and keeps its own settings.
 
-## Where the sign-in lives
+## Requirements and privacy
 
-The first launch picks an installed browser in this order — Edge, Chrome, Brave, Helium. Both the HaloCord button and the optional shortcut use the same profile in `%LOCALAPPDATA%\HaloCordProfiles\Secondary`. They never read the primary client's sign-in. Don't share that folder in bug reports or copy it to another machine.
+This Windows launcher expects the supported **Discord Phoenix** installation in `%LOCALAPPDATA%\DiscordPhoenix\app` and a matching HaloCord Phoenix installation. If you have an older launcher, update HaloCord before using this feature. A separately packaged companion can supply its own matched runtime under `%LOCALAPPDATA%\HaloCord\SecondClient\Runtime`.
 
-If the browser is missing, restore the same browser. If a policy redirects its profile or the folder is a Windows link, the launcher stops. A system administrator can check the browser's user data directory policy. Keep the original folder in place when upgrading HaloCord.
+Both the button and the shortcut use `%LOCALAPPDATA%\HaloCordProfiles\Native`. The launcher copies program files only. It doesn't import browser sessions, account files or plugins. Keep the profile private. The two accounts still share a Windows user, so this is not a security boundary against untrusted software. Only install plugins you trust.
 
-## Optional Start menu launcher
+If preparation fails, check disk space, use the standard install folders and close the second client. The launcher refuses folder links and unrecognised profiles. Keep the profile in place when repairing HaloCord.
 
-Build `cargo build --release --locked -p halocord-paths --bin second-client` from the workspace root. Running `second-client.exe --prepare` checks the profile without opening Discord. A shortcut to the executable with no arguments opens the window. To remove the shortcut, sign out inside the second window, close it and remove the shortcut and the companion executable. Removing the executable leaves the profile intact.
+## Optional Start menu shortcut
+
+Build `cargo build --release --locked -p halocord-paths --bin second-client` from the repository root. Run `target\release\second-client.exe --prepare` to prepare the private copy without opening Discord. A shortcut to the companion with no arguments opens the second window. To remove the shortcut, close the second client and remove the shortcut and companion executable. The private profile stays on disk. Sign out inside the second window first if you don't want the account remembered.
 
 ## Testing
 
-`cargo test --locked -p halocord-paths` exercises profile selection, duplicate launches, interrupted setup and reuse without any Discord account. The Windows smoke test opens and closes the app twice on a clean hosted runner. It reports whether the signed-out page was visible separately. It never signs in, sends messages, joins calls or reads browser data.
+Run `cargo test --locked -p halocord-paths` to check profile reuse, missing files and overlapping launches. The Windows test in [smoke-multi-window.ps1](../scripts/smoke-multi-window.ps1) uses a clean hosted machine. It checks both native windows, their loaded HaloCord modules, separate settings, duplicate prevention and reopening with the first client still running. It doesn't sign in, send messages or join calls.

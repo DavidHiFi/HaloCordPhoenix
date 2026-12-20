@@ -14,13 +14,13 @@ $identity="$next\halocord\userplugins\second-profile.txt"
 if (Test-Path -LiteralPath $base) { throw 'Second profile already existed.' }
 function Find-Native([string]$Image) {
     Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object {
-        $_.Path -eq $Image -and $_.MainWindowHandle -and $_.Responding -and
+        $_.Path -eq $Image -and $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Responding -and
         ($_.Modules.ModuleName -contains 'phoenix.dll')
     }
 }
 function Assert-Native([Diagnostics.Process]$Client,[string]$Image,[string]$Loader) {
     $Client.Refresh()
-    if ($Client.HasExited -or !$Client.MainWindowHandle -or !$Client.Responding -or $Client.Path -ne $Image) {
+    if ($Client.HasExited -or $Client.MainWindowHandle -eq [IntPtr]::Zero -or !$Client.Responding -or $Client.Path -ne $Image) {
         throw 'Expected a responsive native Phoenix window at the selected path.'
     }
     if (!($Client.Modules | Where-Object FileName -eq $Loader)) {throw "Missing HaloCord runtime at $Loader"}
@@ -106,10 +106,25 @@ try {
         if ([IO.File]::ReadAllText($identity) -ne 'second' -or [IO.File]::ReadAllText($probe) -ne 'first' -or
             (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}
         "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
-        if (!$peer.CloseMainWindow() -or !$peer.WaitForExit(20000)) {throw 'Second window did not close normally.'}
+        if (!$peer.CloseMainWindow()) {throw 'Second client refused the close request.'}
+        if (!$peer.WaitForExit(6000)) {
+            $peer.Refresh()
+            "After Close: handle $($peer.MainWindowHandle) responsive $($peer.Responding)"
+            if ($peer.MainWindowHandle -ne [IntPtr]::Zero) {throw 'Second window stayed visible after Close.'}
+            # Closing to the tray must not let a duplicate use the same profile.
+            Invoke-Companion $true 1
+            $prefs=Get-Content -LiteralPath "$next\device_prefs.json" -Raw | ConvertFrom-Json
+            "Tray preference names: $(($prefs.PSObject.Properties.Name | Where-Object {$_ -match 'tray|mini|start|close|settings'}) -join ',')"
+            'Close sent Phoenix to the tray. Duplicate refused. Testing recovery after stopping this disposable peer.'
+            Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object Path -eq $nextPath | Stop-Process -Force -ErrorAction Ignore
+            if (!$peer.WaitForExit(10000)) {throw 'Disposable client did not exit.'}
+        } elseif ($peer.ExitCode) {
+            throw "Second window exited with $($peer.ExitCode)"
+        } else {
+            'Second client exited cleanly.'
+        }
         $timer.Restart()
         while ((Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object Path -eq $nextPath) -and $timer.Elapsed.TotalSeconds -lt 15) {Start-Sleep 1}
-        if ($peer.ExitCode) {throw "Second window exited with $($peer.ExitCode)"}
         Assert-Native $Primary $firstPath $dll
         if ($Primary.MainWindowHandle -ne $main){throw 'Primary was replaced'}
     }
