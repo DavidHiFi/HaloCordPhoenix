@@ -29,6 +29,20 @@ function Assert-Native([Diagnostics.Process]$Client,[string]$Image,[string]$Load
     }
     if (!($Client.Modules | Where-Object FileName -eq $Loader)) {throw "Missing HaloCord runtime at $Loader"}
 }
+function Assert-Appearance([string]$Root) {
+    $peerHome=Join-Path $Root 'halocord'
+    $config=Get-Content -LiteralPath "$peerHome\plugins.json" -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+    if ('fleet-disabled' -notin $config.disabled -or 'fleet-disabled' -in $config.enabled) {throw 'A disabled plugin became active.'}
+    if ($config.settings.'hc-panel-layout'.iconSize -ne 22 -or $config.settings.'hc-fake-voice'.muteButton -ne $true) {throw 'Button preferences missing.'}
+    if ($config.settings.'hc-fake-voice'.ContainsKey('fakeMute') -or $config.ContainsKey('remote_shell')) {throw 'Private settings leaked into a peer.'}
+    if ((Get-Content "$peerHome\account-buttons.conf" -Raw -Encoding utf8) -notmatch '(?m)^inline=$') {throw 'Empty inline preference lost.'}
+    if (!(Test-Path "$peerHome\themes\fleet-check.theme.css")) {throw 'Theme missing.'}
+    foreach ($pkg in $packages) {
+        if ((Get-FileHash $pkg.FullName).Hash -ne (Get-FileHash "$peerHome\plugins\$($pkg.Name)").Hash) {
+            throw 'Installed plugin differs from the main profile.'
+        }
+    }
+}
 function Invoke-Companion([bool]$Prepare,[int]$Expected,[string[]]$Selection=@()) {
     $params=@{FilePath=$Exe;WindowStyle='Hidden';PassThru=$true}
     if ($Prepare) {$Selection+='--prepare'}
@@ -71,11 +85,26 @@ try {
     $probe="$first\halocord\userplugins\first-profile.txt"
     [void][IO.Directory]::CreateDirectory((Split-Path $probe))
     [IO.File]::WriteAllText($probe,'first')
-    # The signed-out fixture is data only. Never install a fake plugin to test copying.
+    # A comment-only disabled fixture makes zero-file comparisons fail.
+    $primaryHome="$first\halocord"
+    [void][IO.Directory]::CreateDirectory("$primaryHome\plugins")
+    $choicesFile="$primaryHome\plugins.json"
+    $choices=if(Test-Path -LiteralPath $choicesFile) {
+        Get-Content -LiteralPath $choicesFile -Raw -Encoding utf8|ConvertFrom-Json -AsHashtable
+    } else {@{}}
+    $choices.disabled=@($choices.disabled | Where-Object {$_})+'fleet-disabled'
+    if (!$choices.settings) {$choices.settings=@{}}
+    $choices.settings['hc-panel-layout']=@{iconSize=22}
+    $choices.settings['hc-fake-voice']=@{muteButton=$true;fakeMute=$false}
+    $choices.remote_shell=$false
+    [IO.File]::WriteAllText($choicesFile,($choices|ConvertTo-Json -Depth 35))
+    [IO.File]::WriteAllText("$primaryHome\account-buttons.conf","above=1" + [char]10 + "inline=" + [char]10)
+    [IO.File]::WriteAllText("$primaryHome\plugins\fleet-disabled.js","// @enabled false")
     $style="$first\halocord\themes\fleet-check.theme.css"
     [void][IO.Directory]::CreateDirectory((Split-Path $style))
     [IO.File]::WriteAllText($style,'/* profile copy check */')
     $packages=@(Get-ChildItem "$first\halocord\plugins" -File | Where-Object Extension -in @('.wasm','.js'))
+    if (!$packages.Count) {throw 'Missing the required plugin fixture.'}
     Invoke-Companion $true 2 @('--profile','1')
     Invoke-Companion $true 2 @('--profile','..\Main')
     foreach ($attempt in 1..2) {
@@ -84,12 +113,8 @@ try {
             throw 'Preparation copied account data.'
         }
         if (Test-Path "$next\halocord\userplugins\first-profile.txt"){throw 'Settings leaked into secondary.'}
-        if (!(Test-Path "$next\halocord\themes\fleet-check.theme.css")) {throw 'Missing theme in second profile.'}
-        foreach ($pkg in $packages) {
-            if ((Get-FileHash $pkg.FullName).Hash -ne (Get-FileHash "$next\halocord\plugins\$($pkg.Name)").Hash) {
-                throw 'Installed plugin differs from the main profile.'
-            }
-        }
+        if ($attempt -eq 1) {Assert-Appearance $next}
+        elseif ((Get-FileHash "$next\halocord\plugins\fleet-disabled.js").Hash -ne (Get-FileHash "$primaryHome\plugins\fleet-disabled.js").Hash) {throw 'Plugin lost on reopen.'}
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Invoke-Companion $false 0
         $null=Wait-Native $nextPath $next
@@ -124,7 +149,7 @@ try {
             if ((Test-Path "$third\session.json") -or (Test-Path "$third\accounts.json") -or
                 (Test-Path "$third\halocord\userplugins\first-profile.txt") -or
                 (Test-Path "$third\halocord\userplugins\second-profile.txt")) {throw 'Third client copied personal state.'}
-            if (!(Test-Path "$third\halocord\themes\fleet-check.theme.css")) {throw 'Missing theme in third profile.'}
+            Assert-Appearance $third
             Invoke-Companion $false 0 @('--profile','3')
             $thirdClient=Wait-Native $thirdPath $third
             $thirdHandle=$thirdClient.MainWindowHandle

@@ -778,7 +778,9 @@ fn apply_all(first: bool) {
    load_icons(&config);
    set_window_icons(&config);
    set_tray_icon();
-   links::follow();
+   if !halocord_paths::second_client::is_secondary() {
+      links::follow();
+   }
    let _ = first;
 }
 

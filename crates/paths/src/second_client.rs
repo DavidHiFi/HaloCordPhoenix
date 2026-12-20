@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod appearance;
+mod preferences;
 mod profiles;
 mod windows;
 
@@ -133,10 +134,11 @@ fn program_files(from: &Path, to: &Path, level: usize) -> Result<()> {
 }
 
 struct Prepared {
-   command: Command,
-   image:   PathBuf,
-   data:    PathBuf,
-   _guard:  File,
+   command:          Command,
+   image:            PathBuf,
+   expected_runtime: PathBuf,
+   data:             PathBuf,
+   _guard:           File,
 }
 
 #[cfg(test)]
@@ -201,7 +203,11 @@ fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<
    }
    check_data(&data)?;
    program_files(&source, &app, 0)?;
-   appearance::seed(&original, &settings)?;
+   // Never let a fresh seed take precedence over a pre-migration profile.
+   // The launcher owns migration and finishes it before the following start.
+   if crate::data_dir(&data) == settings {
+      appearance::seed(&original, &settings)?;
+   }
    for name in [LAUNCHER, "phoenix.dll", "version.txt"] {
       if name != "version.txt" || plain(&install.join(name), false)? {
          mirror_file(&install.join(name), &runtime.join(name))?;
@@ -246,6 +252,7 @@ fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<
    Ok(Some(Prepared {
       command,
       image,
+      expected_runtime: runtime.join("phoenix.dll"),
       data,
       _guard: guard,
    }))
@@ -312,7 +319,7 @@ pub fn open_profile(number: Option<u32>, prepare_only: bool) -> Result<()> {
       if exited
          && target.data.join("device_prefs.json").is_file()
          && target.data.join("halocord").join("plugins").is_dir()
-         && windows::running(&target.image)?
+         && windows::ready(&target.image, &target.expected_runtime)?
       {
          return Ok(());
       }
