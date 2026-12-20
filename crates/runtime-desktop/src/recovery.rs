@@ -63,9 +63,10 @@ fn run() {
          TITLE,
          &format!(
             "HaloCord Phoenix {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord \
-             most likely updated before HaloCord Phoenix did. Install the newest \
-             HaloCordPhoenix-Setup.exe, or use the HaloCord Phoenix (access gate only) shortcut \
-             to use Discord without plugins until then."
+             may have updated first. Close all HaloCord windows, run the latest \
+             HaloCordPhoenix-Setup.exe and choose Repair. Open HaloCord again, then use \
+             Clients to reopen your other profiles. If this warning returns, use regular \
+             Discord until a compatible version is available."
          ),
       );
       return;

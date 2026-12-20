@@ -985,6 +985,10 @@ impl Platform for Desktop {
       }
    }
 
+   fn account_button_ids(&self) -> Option<Vec<String>> {
+      buttons::account_hooked().then(buttons::account_button_ids)
+   }
+
    fn set_account_layout(
       &self,
       id: u64,

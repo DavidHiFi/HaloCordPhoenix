@@ -159,6 +159,11 @@ fn download_pending(home: &Path) -> Result<(), String> {
       }
       let result = site.selected(&name).and_then(|code| {
          finish_download(home, &name, || {
+            #[cfg(windows)]
+            let receipt = crate::package_receipt::Receipt::site(&name, match &code {
+               Code::Js(source) => source.as_bytes(),
+               Code::Wasm(bytes) => bytes.as_slice(),
+            });
             match code {
                Code::Js(source) => {
                   crate::installer::check(&name, &source)?;
@@ -170,7 +175,10 @@ fn download_pending(home: &Path) -> Result<(), String> {
                   crate::save_source_locked(&name, source, enabled)
                },
                Code::Wasm(bytes) => crate::save_wasm_locked(&name, bytes),
-            }
+            }?;
+            #[cfg(windows)]
+            receipt.publish();
+            Ok(())
          })
          .map_err(|err| err.to_string())
       });

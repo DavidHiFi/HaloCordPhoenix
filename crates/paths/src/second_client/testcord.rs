@@ -10,6 +10,15 @@ use crate::panel::{
    valid_plugin_id,
 };
 
+const FAKE_STATES_LABELS: &[&str] = &[
+   "Fake States",
+   "Fake Voice",
+   "Fake Voice Menu",
+   "Enable Fake States",
+   "Disable Fake States",
+];
+const STEREO_MODE_LABELS: &[&str] = &["Stereo Mode", "Enable Stereo Mode", "Disable Stereo Mode"];
+
 // The first saved alias wins after settings and the DataStore cache are
 // combined.
 const BUTTONS: &[(&str, &[&str])] = &[
@@ -21,13 +30,7 @@ const BUTTONS: &[(&str, &[&str])] = &[
       "Fake Screen Share",
    ]),
    ("hc-fake-voice.game", &["Fake Game", "Fake Game Activity"]),
-   ("hc-fake-voice.menu", &[
-      "Fake States",
-      "Fake Voice",
-      "Fake Voice Menu",
-      "Enable Fake States",
-      "Disable Fake States",
-   ]),
+   ("hc-fake-voice.menu", FAKE_STATES_LABELS),
    ("hc-better-user-tools.mic", &[
       "Mic Test Loopback",
       "better-user-tools-mic-loopback",
@@ -74,14 +77,25 @@ const BUTTONS: &[(&str, &[&str])] = &[
       "Turn off Spotify activity",
    ]),
    ("hc-stereo-guard", &["Stereo Guard"]),
-   ("hc-stereo-loader", &[
-      "Stereo Mode",
-      "Enable Stereo Mode",
-      "Disable Stereo Mode",
-   ]),
+   ("hc-stereo-loader", STEREO_MODE_LABELS),
 ];
 
 const TESTCORD_BACKGROUND: &str = "var(--background-gradient-highest, var(--background-base-low))";
+
+/// Keep preview and apply on the same allowlist. An export that only
+/// changes shortcuts is valid and must not reset the panel.
+pub(super) fn supported(source: &Value) -> Option<Map<String, Value>> {
+   let mut settings = Map::new();
+   if let Some(panel) = convert(source) {
+      settings.insert("hc-panel-layout".to_owned(), panel);
+   }
+   apply_visibility(source, &mut settings);
+   let approved = super::preferences::plugin_settings(&serde_json::json!({"settings": settings}));
+   match approved {
+      Value::Object(choices) if !choices.is_empty() => Some(choices),
+      _ => None,
+   }
+}
 
 /// Reads an export, a raw settings document, or the `PanelLayout` object
 /// itself.
@@ -96,11 +110,17 @@ pub(super) fn convert(source: &Value) -> Option<Value> {
    (!output.is_empty()).then_some(Value::Object(output))
 }
 
-fn panel(root: &Map<String, Value>) -> Option<&Map<String, Value>> {
+fn plugins(root: &Map<String, Value>) -> Option<&Map<String, Value>> {
    if let Some(settings) = root.get("settings") {
-      settings.get("plugins")?.get("PanelLayout")?.as_object()
-   } else if let Some(plugins) = root.get("plugins") {
-      plugins.get("PanelLayout")?.as_object()
+      settings.get("plugins")?.as_object()
+   } else {
+      root.get("plugins")?.as_object()
+   }
+}
+
+fn panel(root: &Map<String, Value>) -> Option<&Map<String, Value>> {
+   if root.contains_key("settings") || root.contains_key("plugins") {
+      plugins(root)?.get("PanelLayout")?.as_object()
    } else {
       Some(root)
    }
@@ -160,7 +180,7 @@ fn panel_value(key: &str, value: &Value) -> Option<Value> {
       "buttonContainerSize" => return number(value, 24.0, 48.0),
       "buttonGap" => return number(value, 0.0, 12.0),
       "panelBackgroundOpacity" => return number(value, 0.0, 100.0),
-      "hideChevrons" => return value.as_bool().map(Value::Bool),
+      "hideChevrons" | "pluginsCollapsed" => return value.as_bool().map(Value::Bool),
       "glowColor" => return rgb(value.as_str()?).map(Value::from),
       "panelBackgroundColor" => {
          let text = value.as_str()?.trim();
@@ -188,6 +208,97 @@ fn rgb(text: &str) -> Option<&str> {
       .then_some(text)
 }
 
+fn button_configs<'a>(
+   root: &'a Map<String, Value>,
+) -> impl Fn(&[&str]) -> Option<&'a Map<String, Value>> {
+   let disk = panel(root)
+      .and_then(|panel| panel.get("buttonConfigs"))
+      .and_then(Value::as_object);
+   let cache = cached_buttons(root);
+   move |labels| {
+      labels.iter().find_map(|label| {
+         // TestCord spreads the settings over the cache by key. A sparse record
+         // replaces the whole cached record for that label.
+         let config = disk
+            .and_then(|disk| disk.get(*label))
+            .or_else(|| cache.and_then(|cache| cache.get(*label)))?
+            .as_object()?;
+         if let Some(saved) = config.get("label")
+            && !labels.contains(&saved.as_str()?)
+         {
+            return None;
+         }
+         Some(config)
+      })
+   }
+}
+
+fn button_hidden(config: Option<&Map<String, Value>>) -> Option<bool> {
+   config?.get("hidden")?.as_bool()
+}
+
+/// Merge explicitly saved visibility and placement into the destination's
+/// `settings` object from `plugins.json`. Returns the number of Boolean keys
+/// applied, including equal values. An empty map can be used to count choices
+/// for a preview. Existing non-object plugin entries are skipped.
+fn apply_visibility(source: &Value, saved: &mut Map<String, Value>) -> usize {
+   let Some(root) = source.as_object() else {
+      return 0;
+   };
+   let plugins = plugins(root);
+   let property = |plugin: &str, key: &str| plugins?.get(plugin)?.get(key);
+   let button_config = button_configs(root);
+
+   // TestCord's Stereo Mode switch controls the audio profile. Its shortcut
+   // visibility is saved separately by Panel Layout.
+   let stereo_mode = button_hidden(button_config(STEREO_MODE_LABELS)).map(|hidden| !hidden);
+   let fake_states = property("FakeVoicePremium", "userAreaButton")
+      .and_then(Value::as_bool)
+      .or_else(|| button_hidden(button_config(FAKE_STATES_LABELS)).map(|hidden| !hidden));
+   // The chat bar and channel toolbar have no matching native Shield placement.
+   let shield = match property("StreamProof", "location").and_then(Value::as_str) {
+      Some("headerbar") => Some(true),
+      Some("disabled") => Some(false),
+      _ => None,
+   };
+
+   let edits = [
+      (
+         "hc-follow-user",
+         "showPanelButton",
+         property("FollowUser", "showPanelButton").and_then(Value::as_bool),
+      ),
+      (
+         "hc-halo-stream",
+         "showPanelButton",
+         property("StreamEnhancer", "showPanelButton").and_then(Value::as_bool),
+      ),
+      ("hc-halo-stream-proof", "headerShield", shield),
+      (
+         "hc-halo-stream-proof",
+         "showAccountShortcut",
+         shield.map(|_| false),
+      ),
+      ("hc-fake-voice", "fakesButton", fake_states),
+      ("hc-stereo-loader", "showStereoModeButton", stereo_mode),
+   ];
+   let mut count = 0;
+   for (plugin, key, value) in edits {
+      let Some(value) = value else {
+         continue;
+      };
+      if let Some(settings) = saved
+         .entry(plugin)
+         .or_insert_with(|| Value::Object(Map::new()))
+         .as_object_mut()
+      {
+         settings.insert(key.into(), Value::Bool(value));
+         count += 1;
+      }
+   }
+   count
+}
+
 /// Apply just the button overrides in the export to the saved hc-panel-layout
 /// object. Merge the other keys from convert separately so its standalone lists
 /// do not replace the destination lists before this runs.
@@ -195,18 +306,10 @@ pub(super) fn apply_buttons(source: &Value, saved: &mut Map<String, Value>) {
    let Some(root) = source.as_object() else {
       return;
    };
-   let disk = panel(root)
-      .and_then(|panel| panel.get("buttonConfigs"))
-      .and_then(Value::as_object);
-   let cache = cached_buttons(root);
-   let config = |label: &str| {
-      // TestCord spreads the settings over the cache by key. A sparse record
-      // replaces the whole cached record for that label.
-      disk
-         .and_then(|disk| disk.get(label))
-         .or_else(|| cache.and_then(|cache| cache.get(label)))?
-         .as_object()
-   };
+   let button_config = button_configs(root);
+   let hide_panel_button = panel(root)
+      .and_then(|panel| panel.get("hideUserPanelButton"))
+      .and_then(Value::as_bool);
 
    let mut order = Vec::new();
    let mut hidden = Vec::new();
@@ -214,15 +317,18 @@ pub(super) fn apply_buttons(source: &Value, saved: &mut Map<String, Value>) {
    let mut active = Vec::new();
    let mut inactive = Vec::new();
    for &(id, labels) in BUTTONS {
-      let Some(config) = labels.iter().find_map(|label| {
-         let config = config(label)?;
-         if let Some(saved) = config.get("label")
-            && !labels.contains(&saved.as_str()?)
-         {
-            return None;
-         }
-         Some(config)
-      }) else {
+      let config = button_config(labels);
+      let mut hide = button_hidden(config);
+      // TestCord can hide its layout button through either setting.
+      if id == "hc-panel-layout"
+         && let Some(dedicated) = hide_panel_button
+      {
+         hide = Some(dedicated || hide.unwrap_or(false));
+      }
+      if let Some(value) = hide {
+         hidden.push((id, value.then_some("")));
+      }
+      let Some(config) = config else {
          continue;
       };
 
@@ -232,9 +338,6 @@ pub(super) fn apply_buttons(source: &Value, saved: &mut Map<String, Value>) {
          } else if let Some(position) = position.as_i64() {
             order.push((id, Some(position)));
          }
-      }
-      if let Some(value) = config.get("hidden").and_then(Value::as_bool) {
-         hidden.push((id, value.then_some("")));
       }
       if let Some(value) = config.get("colorfulActiveButton").and_then(Value::as_bool) {
          colorful.push((id, value.then_some("")));
@@ -408,6 +511,7 @@ mod tests {
 
    use super::{
       apply_buttons,
+      apply_visibility,
       convert,
    };
 
@@ -534,6 +638,16 @@ mod tests {
             "buttonInactiveColors": "hc-fake-voice.menu=#abc"
          }))
       );
+   }
+
+   #[test]
+   fn only_a_saved_boolean_can_collapse_the_drawer() {
+      for collapsed in [false, true] {
+         let panel = json!({"pluginsCollapsed": collapsed});
+         let source = json!({"settings":{"plugins":{"PanelLayout":panel}}});
+         assert_eq!(super::supported(&source).unwrap()["hc-panel-layout"], panel);
+      }
+      assert!(super::supported(&json!({"pluginsCollapsed": "yes"})).is_none());
    }
 
    #[test]
@@ -713,5 +827,140 @@ mod tests {
          })
          .as_object()
       );
+   }
+
+   #[test]
+   fn merges_only_explicit_plugin_display_preferences() {
+      let source = json!({"plugins": {
+         "FollowUser": {"showPanelButton": false, "enabled": true, "target": "ignored"},
+         "StreamEnhancer": {"showPanelButton": true, "bitrate": 123},
+         "StreamProof": {"location": "headerbar", "enabled": false},
+         "FakeVoicePremium": {"userAreaButton": false, "fakeMute": true},
+         "StereoLoader": {"stereoMode": true, "savedAudioState": "ignored", "enabled": true},
+         "PanelLayout": {"buttonConfigs": {"Stereo Mode": {"hidden": false}}}
+      }});
+      let mut local = json!({"enabled": ["mine"], "disabled": ["hc-follow-user"], "settings": {
+         "hc-follow-user": {"showPanelButton": true, "target": "local"},
+         "hc-halo-stream-proof": {"showAccountShortcut": true, "hidePreview": true},
+         "hc-fake-voice": {"fakesButton": true, "fakeMute": false},
+         "hc-stereo-loader": {"stereoMode": false},
+         "other": {"keep": 42}
+      }, "account": {"local": true}});
+      let expected = json!({"enabled": ["mine"], "disabled": ["hc-follow-user"], "settings": {
+         "hc-follow-user": {"showPanelButton": false, "target": "local"},
+         "hc-halo-stream": {"showPanelButton": true},
+         "hc-halo-stream-proof": {"headerShield": true, "showAccountShortcut": false, "hidePreview": true},
+         "hc-fake-voice": {"fakesButton": false, "fakeMute": false},
+         "hc-stereo-loader": {"showStereoModeButton": true, "stereoMode": false},
+         "other": {"keep": 42}
+      }, "account": {"local": true}});
+      for source in [json!({"settings": &source}), source] {
+         assert_eq!(
+            apply_visibility(&source, local["settings"].as_object_mut().unwrap()),
+            6
+         );
+         assert_eq!(local, expected);
+      }
+   }
+
+   #[test]
+   fn dedicated_hide_and_saved_panel_button_hide_both_apply() {
+      let original = json!({"hiddenButtons": "custom.hidden, hc-panel-layout, hc-panel-layout",
+                            "buttonActiveColors": "custom.hidden=#abc"});
+      for (dedicated, per_button, expected) in [
+         (true, false, "custom.hidden, hc-panel-layout"),
+         (false, true, "custom.hidden, hc-panel-layout"),
+         (false, false, "custom.hidden"),
+      ] {
+         let source = json!({
+            "hideUserPanelButton": dedicated,
+            "buttonConfigs": {"Panel Layout": {"hidden": per_button}}
+         });
+         let mut saved = original.as_object().unwrap().clone();
+         for _ in 0..2 {
+            apply_buttons(&source, &mut saved);
+            assert_eq!(saved["hiddenButtons"], expected);
+            assert_eq!(saved["buttonActiveColors"], "custom.hidden=#abc");
+         }
+      }
+      assert_eq!(
+         convert(&json!({"hideUserPanelButton": true})),
+         Some(json!({"hiddenButtons": "hc-panel-layout"}))
+      );
+      assert_eq!(
+         convert(&json!({"hideUserPanelButton": false})),
+         Some(json!({"hiddenButtons": ""}))
+      );
+   }
+
+   #[test]
+   fn deduplicates_visibility_aliases_and_respects_the_saved_record() {
+      let mut source = json!({
+         "settings": {"plugins": {"PanelLayout": {"buttonConfigs": {
+            "Fake States": {"hidden": false},
+            "Enable Fake States": {"hidden": true},
+            "Stereo Mode": {"order": 3},
+            "Disable Stereo Mode": {"hidden": false}
+         }}}},
+         "dataStore": [["panel-layout-configs", {
+            "Fake States": {"hidden": true},
+            "Stereo Mode": {"hidden": false}
+         }]]
+      });
+      let mut saved = Map::new();
+      assert_eq!(apply_visibility(&source, &mut saved), 1);
+      assert_eq!(saved["hc-fake-voice"]["fakesButton"], true);
+      assert!(!saved.contains_key("hc-stereo-loader"));
+
+      source["settings"]["plugins"]["FakeVoicePremium"] = json!({"userAreaButton": false});
+      source["settings"]["plugins"]["PanelLayout"]["buttonConfigs"]["Stereo Mode"]["hidden"] =
+         json!(true);
+      assert_eq!(apply_visibility(&source, &mut saved), 2);
+      assert_eq!(saved["hc-fake-voice"]["fakesButton"], false);
+      assert_eq!(saved["hc-stereo-loader"]["showStereoModeButton"], false);
+   }
+
+   #[test]
+   fn imports_explicit_disabled_placement_and_keeps_partial_or_invalid_data_local() {
+      let original = json!({
+         "hc-follow-user": {"showPanelButton": true},
+         "hc-halo-stream": {"showPanelButton": false},
+         "hc-halo-stream-proof": {"headerShield": true, "showAccountShortcut": true},
+         "hc-fake-voice": null,
+         "hc-stereo-loader": {"showStereoModeButton": true}
+      });
+      let mut saved = original.as_object().unwrap().clone();
+      for source in [
+         json!(null),
+         json!({"settings": null, "plugins": {"FollowUser": {"showPanelButton": false}}}),
+         json!({"plugins": {
+            "FollowUser": {"showPanelButton": "false"},
+            "StreamEnhancer": {"showPanelButton": 1},
+            "StreamProof": {"location": "chatbar"},
+            "FakeVoiceStates": {"enabled": true, "fakeMute": true},
+            "StereoLoader": {"enabled": true, "stereoMode": false}
+         }}),
+         json!({"plugins": {"StreamProof": {"location": "channeltoolbar"}}}),
+         json!({"plugins": {"StreamProof": {"location": true}}}),
+         json!({"buttonConfigs": {
+            "Fake States": {"hidden": true, "label": "Other"},
+            "Stereo Mode": {"hidden": "true"}
+         }}),
+      ] {
+         assert_eq!(apply_visibility(&source, &mut saved), 0);
+         assert_eq!(Some(&saved), original.as_object());
+      }
+
+      let source = json!({"plugins": {
+         "StreamProof": {"location": "disabled"},
+         "FakeVoicePremium": {"userAreaButton": true}
+      }});
+      assert_eq!(apply_visibility(&source, &mut saved), 2);
+      assert_eq!(
+         saved["hc-halo-stream-proof"],
+         json!({"headerShield": false, "showAccountShortcut": false})
+      );
+      assert_eq!(saved["hc-fake-voice"], Value::Null);
+      assert_eq!(saved["hc-stereo-loader"]["showStereoModeButton"], true);
    }
 }

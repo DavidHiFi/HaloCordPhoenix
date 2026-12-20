@@ -354,6 +354,10 @@ pub(crate) struct Site {
    plugins:       BTreeMap<String, u32>,
    #[serde(default)]
    wasm_plugins:  BTreeMap<String, u32>,
+   /// Exact package digests for older installs without copy receipts.
+   #[cfg(windows)]
+   #[serde(default)]
+   plugin_sha256: BTreeMap<String, String>,
    /// Discord builds this loader no longer runs on, and the older release
    /// the launchers install for each (`web/tools/bundle-plugins.ts`).
    #[serde(default)]
@@ -390,6 +394,13 @@ impl Site {
    }
 }
 
+/// The checked index and the URL the index chose for a package can differ.
+#[derive(Clone)]
+pub struct RepoOrigin {
+   pub index:    String,
+   pub download: crate::repos::Download,
+}
+
 /// What the site has that this install lacks.
 #[derive(Clone)]
 pub struct Update {
@@ -405,7 +416,17 @@ pub struct Update {
    pub wasm:        BTreeSet<String>,
    /// Where the plugins in [`Self::plugins`] installed from a repository
    /// (`crate::repos`) come from instead of the site.
-   pub origins:     BTreeMap<String, crate::repos::Download>,
+   pub origins:     BTreeMap<String, RepoOrigin>,
+}
+
+impl Update {
+   fn validate_source(&self, name: &str) -> Result<(), String> {
+      let index = self.origins.get(name).map(|entry| entry.index.as_str());
+      if crate::is_user_plugin(name) || !crate::repos::still_bound(name, index) {
+         return Err(format!("{name} changed source. Check for updates again."));
+      }
+      Ok(())
+   }
 }
 
 /// A plugin the site offers, as `plugins/index.json` lists it, or one a
@@ -683,7 +704,17 @@ fn query() -> Result<Option<Update>, String> {
       let Some(&crc) = component.or_else(|| site.plugins.get(&plugin.name)) else {
          continue;
       };
-      if crate::code_crc(&plugin.name).is_none_or(|running| running == crc) {
+      let Some(running) = crate::code_crc(&plugin.name) else {
+         continue;
+      };
+      if running == crc {
+         #[cfg(windows)]
+         {
+            let ext = if component.is_some() { "wasm" } else { "js" };
+            if let Some(hash) = site.plugin_sha256.get(&format!("{}.{ext}", plugin.name)) {
+               crate::package_receipt::backfill(&plugin.name, None, hash);
+            }
+         }
          continue;
       }
       if screen && needs_newer_loader(&plugin.name, component.is_some(), crc) {
@@ -701,7 +732,10 @@ fn query() -> Result<Option<Update>, String> {
          wasm.insert(newer.name.clone());
       }
       plugin_crcs.insert(newer.name.clone(), newer.crc);
-      origins.insert(newer.name.clone(), newer.download);
+      origins.insert(newer.name.clone(), RepoOrigin {
+         index:    newer.repo,
+         download: newer.download,
+      });
       plugins.push(newer.name);
    }
    *LAUNCHERS.lock().unwrap_or_else(PoisonError::into_inner) = site.launcher_crcs;
@@ -961,7 +995,7 @@ pub fn apply() {
          ));
          for name in &update.plugins {
             let installed = download(name, &update)
-               .and_then(|fetched| install_update(name, fetched, |adds| allowed(name, adds)));
+               .and_then(|fetched| install_update(name, fetched, &update, |adds| allowed(name, adds)));
             match installed {
                Ok(Outcome::Installed) => {
                   log::info!("ota updated plugin {name}");
@@ -1043,7 +1077,7 @@ fn restore_permissions(update: &Update) -> Vec<String> {
             if !declares(&source) {
                return Ok(false);
             }
-            install_update(name, Fetched::Js(source), |_| false)
+            install_update(name, Fetched::Js(source), update, |_| false)
                .map(|outcome| matches!(outcome, Outcome::Installed))
          });
       match installed {
@@ -1065,7 +1099,7 @@ enum Fetched {
 fn download(name: &str, update: &Update) -> Result<Fetched, String> {
    let crc = update.plugin_crcs.get(name).copied();
    if let Some(origin) = update.origins.get(name) {
-      let bytes = crate::repos::fetch_verified(origin).map_err(|err| err.to_string())?;
+      let bytes = crate::repos::fetch_verified(&origin.download).map_err(|err| err.to_string())?;
       if bytes.starts_with(crate::WASM_MAGIC) {
          return Ok(Fetched::Wasm(bytes));
       }
@@ -1084,6 +1118,7 @@ fn download(name: &str, update: &Update) -> Result<Fetched, String> {
 fn install_update(
    name: &str,
    fetched: Fetched,
+   update: &Update,
    allow: impl FnOnce(&[Permission]) -> bool,
 ) -> Result<Outcome, String> {
    if let Fetched::Js(source) = &fetched
@@ -1100,12 +1135,20 @@ fn install_update(
    if crate::reach(name).is_none() {
       return Err(format!("{name} was uninstalled"));
    }
+   update.validate_source(name)?;
    crate::native::pin(name);
+   #[cfg(windows)]
+   let receipt = crate::package_receipt::Receipt::update(name, match &fetched {
+      Fetched::Js(source) => source.as_bytes(),
+      Fetched::Wasm(bytes) => bytes.as_slice(),
+   }, update);
    match fetched {
       Fetched::Js(source) => crate::save_source_locked(name, source, true),
       Fetched::Wasm(bytes) => crate::save_wasm_locked(name, bytes),
    }
    .map_err(|err| err.to_string())?;
+   #[cfg(windows)]
+   receipt.publish();
    Ok(Outcome::Installed)
 }
 
@@ -1217,6 +1260,7 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
          if crate::reach(name).is_none() {
             return Err(format!("{name} was uninstalled"));
          }
+         update.validate_source(name)?;
          // The user is asked about it at the next Update this loader runs.
          let adds = vet(name, &fetched)?;
          if !adds.is_empty() {
@@ -1227,6 +1271,8 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
             Fetched::Wasm(bytes) => (format!("{name}.wasm"), bytes.as_slice()),
          };
          atomic_file::replace(&dir.join(file), bytes).map_err(|err| err.to_string())?;
+         #[cfg(windows)]
+         crate::package_receipt::Receipt::update(name, bytes, update).save(&dir);
          Ok(Outcome::Installed)
       });
       match staged {
@@ -1251,6 +1297,8 @@ pub fn discard_staged(home: &Path, name: &str) -> Result<(), crate::Error> {
    for extension in ["js", "wasm"] {
       let path = home.join(STAGED).join(format!("{name}.{extension}"));
       remove_if_exists(&path).map_err(crate::io_error(&path))?;
+      #[cfg(windows)]
+      crate::package_receipt::forget(&path);
    }
    Ok(())
 }
@@ -1314,11 +1362,15 @@ pub fn adopt_staged(home: &Path, plugins: &Path) {
             return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
          }
          fs::rename(&path, plugins.join(entry.file_name()))?;
+         #[cfg(windows)]
+         crate::package_receipt::adopt(&path, &plugins.join(entry.file_name()));
          // The component replaces the plugin's JS build, which would otherwise
          // stay on disk.
          if component {
             let js = plugins.join(path.with_extension("js").file_name().unwrap_or_default());
             remove_if_exists(&js)?;
+            #[cfg(windows)]
+            crate::package_receipt::forget(&js);
          }
          Ok(())
       });

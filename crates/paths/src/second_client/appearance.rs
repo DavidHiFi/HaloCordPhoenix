@@ -50,6 +50,25 @@ fn pending(
       return Ok(files);
    }
    let mut ids = BTreeSet::new();
+   // A user plugin can be a single file or a directory with an entry point.
+   // Never shadow the owner's version with another format or a stale build.
+   let mut reserved = BTreeSet::new();
+   if kind == "plugins" {
+      let user = dest.join("userplugins");
+      if let Some(_user) = crate::directory_guard(&user).map_err(|_| COPY)? {
+         for item in fs::read_dir(&user).map_err(|_| COPY)? {
+            let entry = item.map_err(|_| COPY)?;
+            let file = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let id = file
+               .strip_suffix(".wasm")
+               .or_else(|| file.strip_suffix(".js"));
+            if let Some(id) = id {
+               reserved.insert(id.to_owned());
+            }
+            reserved.insert(file);
+         }
+      }
+   }
    for entry in fs::read_dir(from).map_err(|_| COPY)? {
       let entry = entry.map_err(|_| COPY)?;
       let path = entry.path();
@@ -79,7 +98,8 @@ fn pending(
          let id = path.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
          // One plugin ID has one source even when its implementation moves
          // from JS to WebAssembly. Do not install over a peer's different type.
-         if plain(&to.join(format!("{id}.js")), false)?
+         if reserved.contains(&id.to_ascii_lowercase())
+            || plain(&to.join(format!("{id}.js")), false)?
             || plain(&to.join(format!("{id}.wasm")), false)?
          {
             continue;
@@ -183,11 +203,38 @@ fn fill_plugin_settings(local: &mut Value, incoming: Value) -> Result<bool> {
 
 const DECK: &str = "hc-deck";
 
-fn package_ids(packages: &[(PathBuf, PathBuf)]) -> BTreeSet<&str> {
+type Copies = Vec<(super::receipts::Verified, PathBuf)>;
+
+fn verified_plugins(
+   home: &Path,
+   dest: &Path,
+   catalogues: &super::sources::Catalogues,
+) -> Result<Copies> {
+   let peer = super::sources::Catalogues::read(dest)?;
+   let candidates = pending(home, dest, "plugins", |id| catalogues.can_copy(&peer, id))?;
+   let mut copies = Vec::new();
+   for (from, to) in candidates {
+      let id = from.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
+      if let Some(file) = super::receipts::verified(&from, catalogues.binding(id))? {
+         copies.push((file, to));
+      }
+   }
+   Ok(copies)
+}
+
+fn package_ids(packages: &Copies) -> BTreeSet<&str> {
    packages
       .iter()
-      .filter_map(|(path, _)| path.file_stem()?.to_str())
+      .filter_map(|(_, path)| path.file_stem()?.to_str())
       .collect()
+}
+
+fn publish_plugins(copies: Copies) -> Result<()> {
+   for (mut copy, to) in copies {
+      copy.save_record(&to)?;
+      publish_package(&to, |output| copy.write_to(output))?;
+   }
+   Ok(())
 }
 
 fn prepare_plugins(
@@ -221,7 +268,7 @@ fn prepare_plugins(
       let enabled: Vec<_> = on
          .iter()
          .copied()
-         .filter(|&id| name(id) && id != DECK && !off.contains(id))
+         .filter(|&id| added.contains(id) && id != DECK && !off.contains(id))
          .collect();
       let mut disabled: BTreeSet<_> = off.iter().copied().filter(|id| name(id)).collect();
       if added.contains(DECK) {
@@ -423,38 +470,48 @@ pub(super) fn import_panel(
    let path = dest.join("plugins.json");
    let before = current(&path)?;
    let mut local = object(before.as_deref().unwrap_or(b"{}"))?;
-   let panel = local
+   let settings = local
       .as_object_mut()
       .ok_or(BAD_SETTINGS)?
       .entry("settings")
       .or_insert_with(|| json!({}))
       .as_object_mut()
-      .ok_or(BAD_SETTINGS)?
-      .entry("hc-panel-layout")
-      .or_insert_with(|| json!({}))
-      .as_object_mut()
       .ok_or(BAD_SETTINGS)?;
-   // An exported button can explicitly turn off a colour or unhide one
-   // member of a group. Apply those edits to the local list, never an
-   // empty list that would discard unrelated private choices.
-   let mut merged = panel.clone();
-   super::testcord::apply_buttons(source, &mut merged);
-   for (key, value) in incoming {
-      if !matches!(
-         key.as_str(),
-         "buttonOrder"
-            | "hiddenButtons"
-            | "colorfulButtons"
-            | "buttonActiveColors"
-            | "buttonInactiveColors"
-      ) {
-         merged.insert(key.clone(), value.clone());
+   let mut changed = false;
+   for (plugin, choices) in incoming {
+      let local_choices = settings
+         .entry(plugin)
+         .or_insert_with(|| json!({}))
+         .as_object_mut()
+         .ok_or(BAD_SETTINGS)?;
+      let mut merged = local_choices.clone();
+      if plugin == "hc-panel-layout" {
+         // A sparse export edits named buttons only. Preserve the user's
+         // remaining overrides, including those for other plugins.
+         super::testcord::apply_buttons(source, &mut merged);
+      }
+      for (key, value) in choices.as_object().ok_or(BAD_SETTINGS)? {
+         if plugin != "hc-panel-layout"
+            || !matches!(
+               key.as_str(),
+               "buttonOrder"
+                  | "hiddenButtons"
+                  | "colorfulButtons"
+                  | "buttonActiveColors"
+                  | "buttonInactiveColors"
+            )
+         {
+            merged.insert(key.clone(), value.clone());
+         }
+      }
+      if *local_choices != merged {
+         *local_choices = merged;
+         changed = true;
       }
    }
-   if *panel == merged {
+   if !changed {
       return Ok(());
    }
-   *panel = merged;
    let after = serde_json::to_vec_pretty(&local).map_err(|_| COPY)?;
    if let Some(saved) = before {
       let backup = path.with_added_extension("bak-before-testcord");
@@ -610,18 +667,17 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    if !plain(&home, true)? {
       return Ok(());
    }
-   let plugins = pending(&home, dest, "plugins", |_| true)?;
+   let catalogues = super::sources::Catalogues::read(&home)?;
+   let plugins = verified_plugins(&home, dest, &catalogues)?;
    let themes = pending(&home, dest, "themes", |_| true)?;
    let pending_ids = package_ids(&plugins);
-   super::sources::prepare(&home, dest, &pending_ids)?;
+   catalogues.prepare(dest, &pending_ids)?;
    for (from, to) in themes {
       mirror_file(&from, &to)?;
    }
    copy_preferences(&home, dest)?;
    prepare_plugins(&home, dest, &pending_ids, false)?;
-   for (from, to) in plugins {
-      mirror_file(&from, &to)?;
-   }
+   publish_plugins(plugins)?;
    save(&marker, b"1\n")
 }
 
@@ -670,7 +726,7 @@ pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usi
       return Ok((0, 0));
    };
    let catalogues = super::sources::Catalogues::read(&home)?;
-   let plugins = pending(&home, dest, "plugins", |id| catalogues.manages(id))?;
+   let copies = verified_plugins(&home, dest, &catalogues)?;
    let themes = pending(&home, dest, "themes", |file| managed_theme(file).is_some())?;
    let _package_dirs = (
       crate::directory_guard(&home.join("plugins")).map_err(|_| COPY)?,
@@ -682,18 +738,6 @@ pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usi
          .map_err(|_| COPY)?
          .ok_or(COPY)?,
    );
-   let copies = plugins
-      .iter()
-      .map(|(from, to)| {
-         let input = crate::file_guard(from).map_err(|_| COPY)?.ok_or(COPY)?;
-         let len = input.metadata().map_err(|_| COPY)?.len();
-         if len == 0 {
-            return Err(COPY);
-         }
-         Ok((input, len, to))
-      })
-      .collect::<Result<Vec<_>>>()?;
-
    let mut managed = Vec::new();
    for (from, to) in themes {
       let css = from
@@ -712,25 +756,14 @@ pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usi
 
    // Finish provenance and safe plugin choices before making any executable
    // package visible. Retrying keeps any choices that already reached disk.
-   let ids = package_ids(&plugins);
+   let ids = package_ids(&copies);
    catalogues.prepare(dest, &ids)?;
    prepare_plugins(&home, dest, &ids, true)?;
    let count = (copies.len(), managed.len());
    for (css, to) in managed {
       publish_package(&to, |file| io::Write::write_all(file, css.as_bytes()))?;
    }
-   for (mut input, len, to) in copies {
-      publish_package(to, |output| {
-         if io::copy(
-            &mut io::Read::take(&mut input, len.saturating_add(1)),
-            output,
-         )? != len
-         {
-            return Err(io::Error::other("package changed during copy"));
-         }
-         Ok(())
-      })?;
-   }
+   publish_plugins(copies)?;
    Ok(count)
 }
 
@@ -755,6 +788,15 @@ mod tests {
       fs::create_dir(source.join("themes")).unwrap();
       fs::write(source.join("repos.json"), json!([OFFICIAL]).to_string()).unwrap();
       (original, source, peer)
+   }
+
+   fn add_receipt(package: &Path, repo: Option<&str>) {
+      let bytes = fs::read(package).unwrap();
+      fs::write(
+         crate::plugin_receipt::path(package),
+         crate::plugin_receipt::record(package, repo, &bytes).unwrap(),
+      )
+      .unwrap();
    }
 
    fn late_source_plugins(source: &Path) {
@@ -790,6 +832,7 @@ mod tests {
          "unregistered",
       ] {
          fs::write(source.join(format!("plugins/{id}.wasm")), b"package").unwrap();
+         add_receipt(&source.join(format!("plugins/{id}.wasm")), Some(OFFICIAL));
       }
       fs::create_dir(source.join("userplugins")).unwrap();
       fs::write(source.join("userplugins/local-folder.js"), b"local plugin").unwrap();
@@ -939,6 +982,72 @@ mod tests {
    }
 
    #[test]
+   fn copy_checks_installed_bytes_and_respects_user_plugins() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      fs::create_dir_all(peer.join("userplugins/Tool")).unwrap();
+      fs::write(peer.join("userplugins/Tool/index.wasm"), b"local").unwrap();
+      fs::write(peer.join("userplugins/OTHER.wasm"), b"private").unwrap();
+      for name in ["tool", "other", "site", "renamed", "changed", "missing"] {
+         let plugin = source.join(format!("plugins/{name}.js"));
+         fs::write(&plugin, b"original").unwrap();
+         if name != "missing" {
+            add_receipt(&plugin, None);
+         }
+      }
+      fs::write(source.join("plugins/changed.js"), b"modified").unwrap();
+      fs::copy(
+         source.join("plugins/site.js.catalogue"),
+         source.join("plugins/renamed.js.catalogue"),
+      )
+      .unwrap();
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((1, 0)));
+      assert_eq!(fs::read(peer.join("plugins/site.js")).unwrap(), b"original");
+      for name in ["tool", "other", "renamed", "changed", "missing"] {
+         assert!(!peer.join(format!("plugins/{name}.js")).exists());
+      }
+      assert_eq!(
+         fs::read(peer.join("userplugins/Tool/index.wasm")).unwrap(),
+         b"local"
+      );
+      assert_eq!(
+         fs::read(peer.join("userplugins/OTHER.wasm")).unwrap(),
+         b"private"
+      );
+      assert!(!peer.join("plugin-sources.json").exists());
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((0, 0)));
+   }
+
+   #[test]
+   fn retry_after_catalogue_rename_leaves_private_bindings_alone() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      let old = crate::plugin_receipt::CATALOGUES[1];
+      let private = "https://example.invalid/private";
+      for name in ["moved", "mine", "third"] {
+         let path = source.join(format!("plugins/{name}.wasm"));
+         fs::write(&path, b"package").unwrap();
+         add_receipt(&path, Some(OFFICIAL));
+      }
+      fs::write(
+         peer.join("plugin-sources.json"),
+         json!({"moved":old,"mine":private}).to_string(),
+      )
+      .unwrap();
+      fs::write(
+         source.join("plugin-sources.json"),
+         json!({"moved":OFFICIAL,"mine":OFFICIAL,"third":OFFICIAL}).to_string(),
+      )
+      .unwrap();
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((2, 0)));
+      let local = object(&fs::read(peer.join("plugin-sources.json")).unwrap()).unwrap();
+      assert_eq!(local["moved"], OFFICIAL);
+      assert_eq!(local["mine"], private);
+      assert!(!peer.join("plugins/mine.wasm").exists());
+      assert!(peer.join("plugins/third.wasm").is_file());
+   }
+
+   #[test]
    fn missing_packages_retry_after_partial_install_keeps_choices_and_finished_files() {
       let f = Fixture::new();
       let (original, source, peer) = late_packages(&f);
@@ -948,6 +1057,7 @@ mod tests {
       )
       .unwrap();
       fs::write(source.join("plugins/hc-panel-layout.wasm"), b"full package").unwrap();
+      add_receipt(&source.join("plugins/hc-panel-layout.wasm"), Some(OFFICIAL));
       fs::write(
          source.join("plugins.json"),
          json!({"enabled":["hc-panel-layout"], "settings":{"hc-panel-layout":{"iconSize":24}}})
@@ -1051,6 +1161,9 @@ mod tests {
       for name in ["a", "b"] {
          fs::write(source.join(format!("plugins/{name}.wasm")), b"main").unwrap();
       }
+      for name in ["a", "b"] {
+         add_receipt(&source.join(format!("plugins/{name}.wasm")), Some(OFFICIAL));
+      }
       fs::write(dest.join("plugins/b.js"), b"keep").unwrap();
       let catalog =
          "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json";
@@ -1071,6 +1184,42 @@ mod tests {
    }
 
    #[test]
+   fn first_seed_checks_local_edits_and_carries_valid_receipts() {
+      let f = Fixture::new();
+      let root = f.0.join("DiscordPhoenix");
+      let home = root.join("halocord");
+      let peer = f.0.join("first-peer");
+      fs::create_dir_all(home.join("plugins")).unwrap();
+      fs::create_dir(&peer).unwrap();
+      for name in ["trusted", "local", "edited"] {
+         let file = home.join(format!("plugins/{name}.js"));
+         fs::write(&file, b"catalogue").unwrap();
+         if name != "local" {
+            add_receipt(&file, None);
+         }
+      }
+      fs::write(home.join("plugins/edited.js"), b"user edit").unwrap();
+      fs::write(
+         home.join("plugins.json"),
+         br#"{"enabled":["local","edited","trusted"]}"#,
+      )
+      .unwrap();
+      seed(&root, &peer).unwrap();
+      assert!(!peer.join("plugins/local.js").exists());
+      assert!(!peer.join("plugins/edited.js").exists());
+      assert!(
+         super::super::receipts::verified(&peer.join("plugins/trusted.js"), None)
+            .unwrap()
+            .is_some()
+      );
+      let config = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
+      assert_eq!(
+         choices(&config, "enabled").unwrap(),
+         BTreeSet::from(["trusted"])
+      );
+   }
+
+   #[test]
    fn seeds_only_packages_and_display_settings_and_keeps_local_changes() {
       let f = Fixture::new();
       let source = f.0.join("DiscordPhoenix/sunbird");
@@ -1087,6 +1236,9 @@ mod tests {
          "userplugins/c.js",
       ] {
          fs::write(source.join(name), b"test").unwrap();
+      }
+      for file in ["plugins/a.wasm", "plugins/b.js"] {
+         add_receipt(&source.join(file), None);
       }
       fs::write(
          source.join("themes.json"),
@@ -1146,9 +1298,9 @@ mod tests {
       let before=br#"{"settings":{"hc-panel-layout":{"hiddenButtons":"hc-fake-voice.mute, other","custom":true}}}"#;
       fs::write(&path, before).unwrap();
       let source = json!({"dataStore":[["panel-layout-configs", {"Fake Mute":{"hidden":false}}]],"settings":{"plugins":{"PanelLayout":{"iconSize":22}}}});
-      let values = super::super::testcord::convert(&source).unwrap();
+      let values = super::super::testcord::supported(&source).unwrap();
       for _ in 0..2 {
-         import_panel(&f.0, values.as_object().unwrap(), &source).unwrap();
+         import_panel(&f.0, &values, &source).unwrap();
          let saved = object(&fs::read(&path).unwrap()).unwrap();
          let layout = &saved["settings"]["hc-panel-layout"];
          assert_eq!(layout["hiddenButtons"], "other");
@@ -1314,6 +1466,7 @@ mod tests {
          "hc-deck",
       ] {
          fs::write(src.join(format!("plugins/{id}.js")), b"// disabled fixture").unwrap();
+         add_receipt(&src.join(format!("plugins/{id}.js")), None);
       }
       let before=br#"{"enabled":["local-on"],"disabled":["local-off"],"settings":{"other":{"value":42}},"staff":false}"#;
       fs::write(local.join("plugins.json"), before).unwrap();

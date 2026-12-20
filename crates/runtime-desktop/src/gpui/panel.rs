@@ -245,8 +245,13 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
       },
       None => page_button("Find Panel Layout", true, move || catalog(id)),
    };
+   let count = match owners.len() {
+      0 => "No plugin buttons loaded".to_owned(),
+      1 => "1 plugin button loaded".to_owned(),
+      n => format!("{n} plugin buttons loaded"),
+   };
    let mut sections = vec![ModalSection::Buttons {
-      title:   Some("Button order, spacing and colours".into()),
+      title:   Some(count),
       buttons: vec![primary, page_button("Refresh", false, move || refresh(id))],
    }];
    if layout.is_none() {
@@ -255,7 +260,8 @@ fn build(id: u64, plugins: &[PluginInfo], owners: &[String]) -> PageModalSpec {
          text:  "Install Panel Layout from the Plugin Catalog to arrange your buttons.".into(),
       });
    }
-   let mounted = |p: &PluginInfo| owners.iter().any(|owner| *owner == p.name);
+   let providers: std::collections::HashSet<&str> = owners.iter().map(String::as_str).collect();
+   let mounted = |p: &PluginInfo| providers.contains(p.name.as_str());
    let mut items: Vec<_> = plugins
       .iter()
       .filter(|p| mounted(p) || PROVIDERS.contains(&p.name.as_str()))
@@ -429,6 +435,10 @@ mod tests {
             plugin("hc-unrelated"),
          ],
          &["custom".into(), "custom".into()],
+      );
+      assert!(
+         matches!(&page.sections[0], ModalSection::Buttons { title: Some(title), .. }
+         if title == "2 plugin buttons loaded")
       );
       let ids: Vec<_> = page
          .sections

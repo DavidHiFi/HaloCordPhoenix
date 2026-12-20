@@ -60,6 +60,7 @@ mod local_marks;
 pub mod located;
 pub mod markup;
 pub mod native;
+#[cfg(windows)] mod package_receipt;
 pub mod overrides;
 pub mod permissions;
 mod platform;
@@ -1156,11 +1157,15 @@ fn add(
    reserve_managed_name(&name)?;
    native::forget(&name);
    let previous = plugins().into_iter().find(|plugin| plugin.name == name);
+   #[cfg(windows)]
+   let receipt = package_receipt::Receipt::install(&name, &bytes, origin, repo);
    if bytes.starts_with(WASM_MAGIC) {
       {
          let replaced = installer::Replaced::of(previous.as_ref(), wasm::version_of(&bytes));
          save_wasm_locked(&name, bytes)?;
          repos::record(&name, repo);
+         #[cfg(windows)]
+         receipt.publish();
          return Ok(installer::Installed { name, replaced });
       }
    }
@@ -1173,6 +1178,8 @@ fn add(
    let replaced = installer::Replaced::of(previous.as_ref(), Header::from(source.as_str()).version);
    save_source_locked(&name, source, true)?;
    repos::record(&name, repo);
+   #[cfg(windows)]
+   receipt.publish();
    Ok(installer::Installed { name, replaced })
 }
 
@@ -1212,6 +1219,11 @@ fn save_wasm_locked(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
    plugins_changed();
    std::fs::rename(&pending, &file).map_err(io_error(&file))?;
    let js = dir.join(format!("{name}.js"));
+   #[cfg(windows)]
+   {
+      package_receipt::forget(&file);
+      package_receipt::forget(&js);
+   }
    if js.exists() {
       std::fs::remove_file(&js).map_err(io_error(&js))?;
    }
@@ -1259,6 +1271,11 @@ fn save_source_locked(name: &str, source: String, enable_new: bool) -> Result<()
    }
    plugins_changed();
    std::fs::rename(&pending, &file).map_err(io_error(&file))?;
+   #[cfg(windows)]
+   {
+      package_receipt::forget(&file);
+      package_receipt::forget(&dir.join(format!("{name}.wasm")));
+   }
    if let Some(host) = wasm_owner(name) {
       host.unload(name);
       save_choices();
@@ -1322,6 +1339,8 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    if let Some(host) = wasm_owner(name) {
       let file = state.plugins_dir().join(format!("{name}.wasm"));
       std::fs::remove_file(&file).map_err(io_error(&file))?;
+      #[cfg(windows)]
+      package_receipt::forget(&file);
       repos::record(name, None);
       let _transfer = saving::batch();
       let Some(bundled) = host.bundled(name) else {
@@ -1341,6 +1360,8 @@ fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    }
    let file = state.plugins_dir().join(format!("{name}.js"));
    std::fs::remove_file(&file).map_err(io_error(&file))?;
+   #[cfg(windows)]
+   package_receipt::forget(&file);
    repos::record(name, None);
    Ok(engine().map_or(Uninstalled::Removed, |mut engine| engine.uninstall(name)))
 }

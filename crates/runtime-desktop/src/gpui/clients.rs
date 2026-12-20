@@ -179,17 +179,21 @@ impl Task {
       }
    }
 
-   fn execute(&self) -> Result<Outcome, &'static str> {
+   fn execute(&self, reserved: &mut Option<u32>) -> Result<Outcome, &'static str> {
+      if matches!(
+         self,
+         Self::Open(_) | Self::CopyPanel(_) | Self::CopyMissing(_)
+      ) && !phoenix_runtime::flush_settings()
+      {
+         return Err("HaloCord is still saving your settings. Try again in a moment.");
+      }
       match self {
          Self::Refresh => Ok(Outcome::Refresh),
          Self::RefreshAfterOpen(number) => Ok(Outcome::Select(*number)),
-         Self::Open(n) => second_client::open_numbered(*n, false).map(Outcome::Select),
+         Self::Open(n) => second_client::open_tracked(*n, false, reserved).map(Outcome::Select),
          Self::Show(n) => second_client::show_profile(*n).map(|()| Outcome::Select(*n)),
          Self::Rename(n, label) => second_client::rename(*n, label).map(|()| Outcome::Select(*n)),
          Self::CopyPanel(n) | Self::CopyMissing(n) => {
-            if !phoenix_runtime::flush_settings() {
-               return Err("The main window is still saving your settings. Try again in a moment.");
-            }
             if matches!(self, Self::CopyPanel(_)) {
                second_client::copy_panel(*n).map(|()| Outcome::Layout(*n))
             } else {
@@ -244,7 +248,9 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
             return;
          }
          let result = std::panic::catch_unwind(|| {
-            let outcome = task.execute();
+            let mut reserved = None;
+            let outcome = task.execute(&mut reserved);
+            let target = outcome.ok().and_then(Outcome::selected).or(reserved);
             if !modal::page_present(progress) {
                if let Err(message) = outcome {
                   phoenix_ui_desktop::toast(message);
@@ -258,21 +264,30 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
                }
                match second_client::list() {
                   Ok(rows) => {
-                     let index = page_for(&rows, outcome.ok().and_then(Outcome::selected), index);
+                     let index = page_for(&rows, target, index);
+                     let retry_number = reserved.filter(|n| {
+                        error.is_some()
+                           && rows.iter().any(|r| {
+                              r.number == *n && !r.current && r.state == ClientState::Closed
+                           })
+                     });
                      let mut result = snapshot(id, index, rows.into(), error);
+                     if let Some(n) = retry_number {
+                        result.sections.insert(
+                           0,
+                           actions(Some(format!("Client {n}")), vec![button(
+                              "Retry",
+                              true,
+                              move || run(id, index, Task::Open(Some(n))),
+                           )]),
+                        );
+                     }
                      if let Some(message) = outcome.ok().and_then(Outcome::receipt) {
                         result.sections.insert(0, text(&message));
                      }
                      result
                   },
-                  Err(reason) => {
-                     retry(
-                        id,
-                        index,
-                        outcome.ok().and_then(Outcome::selected),
-                        error.unwrap_or(reason),
-                     )
-                  },
+                  Err(reason) => retry(id, index, target, error.unwrap_or(reason)),
                }
             });
          });
@@ -699,11 +714,20 @@ mod tests {
    #[test]
    fn refresh_after_open_follows_the_profile_by_number() {
       let rows = [1, 2, 3, 40, 70, 90, 100, 120, 220].map(|n| client(n, ClientState::Open));
-      let opened = Task::RefreshAfterOpen(3).execute().unwrap().selected();
+      let opened = Task::RefreshAfterOpen(3)
+         .execute(&mut None)
+         .unwrap()
+         .selected();
       assert_eq!(page_for(&rows, opened, 1), 0);
-      let opened = Task::RefreshAfterOpen(120).execute().unwrap().selected();
+      let opened = Task::RefreshAfterOpen(120)
+         .execute(&mut None)
+         .unwrap()
+         .selected();
       assert_eq!(page_for(&rows, opened, 0), 1);
-      let opened = Task::RefreshAfterOpen(999).execute().unwrap().selected();
+      let opened = Task::RefreshAfterOpen(999)
+         .execute(&mut None)
+         .unwrap()
+         .selected();
       assert_eq!(page_for(&rows, opened, 1), 1);
    }
 

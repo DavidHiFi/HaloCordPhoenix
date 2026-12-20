@@ -29,6 +29,7 @@ use std::{
 };
 
 pub mod panel;
+#[cfg(windows)] pub mod plugin_receipt;
 #[cfg(windows)] pub mod second_client;
 
 /// The install folder under `%LOCALAPPDATA%`.

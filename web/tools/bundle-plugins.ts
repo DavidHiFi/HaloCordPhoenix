@@ -300,12 +300,17 @@ if (existsSync(so)) {
   );
   // Older runtimes read only `plugins`, so they never ask for a .wasm.
   const wasm_plugins = Object.fromEntries(wasm.map((name) => [name, crc32(readFileSync(`${out}${name}.wasm`))]));
+  // Existing installs can validate a package without downloading it again.
+  const plugin_sha256 = Object.fromEntries(
+    [...Object.keys(plugins).map((name) => name + '.js'), ...wasm.map((name) => name + '.wasm')]
+      .map((file) => [file, sha256Hex(readFileSync(out + file))]),
+  );
   // Last, and keyed by platform rather than file name: older launchers take the first `"loader"` and every
   // `"<loader file>": <crc>` line of this file, so the map must never repeat either.
   const discord_loaders = discordLoaders();
   writeFileSync(
     fileURLToPath(new URL('../version.json', import.meta.url)),
-    JSON.stringify({ loader, loader_crcs, launcher_crcs, plugins, wasm_plugins, discord_loaders }, null, 2) + '\n',
+    JSON.stringify({ loader, loader_crcs, launcher_crcs, plugins, wasm_plugins, plugin_sha256, discord_loaders }, null, 2) + '\n',
   );
 } else {
   console.log('no libphoenix-android-arm64.so, leaving web/version.json as it is');

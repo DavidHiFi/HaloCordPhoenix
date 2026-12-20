@@ -171,7 +171,7 @@ impl Entry {
 }
 
 /// Whether `name` is safe as a file stem under `plugins/`.
-fn plugin_name(name: &str) -> bool {
+pub(crate) fn plugin_name(name: &str) -> bool {
    (1..=64).contains(&name.len())
       && name
          .bytes()
@@ -493,6 +493,19 @@ pub fn sources() -> Sources {
       .unwrap_or_default()
 }
 
+/// Check one binding without cloning the entire installed source list.
+pub(crate) fn still_bound(name: &str, expected: Option<&str>) -> bool {
+   let Some((guard, _)) = sources_lock() else {
+      return false;
+   };
+   let current = guard.as_ref().and_then(|entries| entries.get(name));
+   if current.map(String::as_str) != expected {
+      return false;
+   }
+   drop(guard);
+   expected.is_none_or(|index| with_repos(|repos| repos.iter().any(|r| r.url == index)))
+}
+
 /// Records that plugin `name` came from `repo`, or from no repository.
 pub(crate) fn record(name: &str, repo: Option<&str>) {
    let Some((mut guard, path)) = sources_lock() else {
@@ -630,6 +643,7 @@ pub fn install(
 
 /// A newer copy of a plugin installed from a repository.
 pub(crate) struct Newer {
+   pub repo:     String,
    pub name:     String,
    /// With the SHA-256 of what this check downloaded, so the update installs
    /// those bytes or nothing.
@@ -672,6 +686,10 @@ pub(crate) fn updates(installed: &[(String, String)]) -> Vec<Newer> {
             continue;
          };
          if download.sha256.is_some() && download.sha256 == crate::code_sha256(name) {
+            #[cfg(windows)]
+            if let Some(hash) = &download.sha256 {
+               crate::package_receipt::backfill(name, Some(repo), hash);
+            }
             continue;
          }
          let bytes = match fetch_verified(&download) {
@@ -682,10 +700,16 @@ pub(crate) fn updates(installed: &[(String, String)]) -> Vec<Newer> {
             },
          };
          let crc = crc32fast::hash(&bytes);
-         if crate::code_crc(name).is_none_or(|running| running == crc) {
+         let Some(running) = crate::code_crc(name) else {
+            continue;
+         };
+         if running == crc {
+            #[cfg(windows)]
+            crate::package_receipt::backfill(name, Some(repo), &sha256(&bytes));
             continue;
          }
          newer.push(Newer {
+            repo: repo.to_owned(),
             name: name.to_owned(),
             download: Download {
                url:    download.url,

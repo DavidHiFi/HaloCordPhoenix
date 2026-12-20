@@ -16,10 +16,7 @@ use super::{
 type Sources = BTreeMap<String, String>;
 const SOURCES: &str = "plugin-sources.json";
 const REPOS: &str = "repos.json";
-const CATALOGUES: [&str; 2] = [
-   "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json",
-   "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Sunbird/catalog/index.json",
-];
+use crate::plugin_receipt::CATALOGUES;
 const BAD_SOURCES: &str = "Couldn't read the plugin update sources for the new window.";
 const CONFLICT: &str = "The plugin update sources for the new window don't match.";
 
@@ -50,8 +47,23 @@ impl Catalogues {
       CATALOGUES.contains(&url) && self.registered.iter().any(|listed| listed == url)
    }
 
-   pub(super) fn manages(&self, id: &str) -> bool {
-      self.bindings.get(id).is_some_and(|url| self.allowed(url))
+   pub(super) fn binding(&self, id: &str) -> Option<&str> {
+      self.bindings.get(id).map(String::as_str)
+   }
+
+   /// A missing binding may be a site plugin. It still needs a site receipt.
+   /// Skip a private peer binding instead of failing every unrelated copy.
+   pub(super) fn can_copy(&self, peer: &Self, id: &str) -> bool {
+      let catalog = self.binding(id);
+      catalog.is_none_or(|url| self.allowed(url))
+         && peer.binding(id).is_none_or(|previous| {
+            Some(previous) == catalog || (CATALOGUES.contains(&previous) && catalog.is_some())
+         })
+         && !self
+            .bindings
+            .keys()
+            .chain(peer.bindings.keys())
+            .any(|key| key != id && key.eq_ignore_ascii_case(id))
    }
 
    /// Prepare bindings before publishing packages. The caller holds the peer
@@ -64,7 +76,7 @@ impl Catalogues {
       let repos_path = dest.join(REPOS);
       let mut local: Sources =
          read(&sources_path, |bytes| serde_json::from_slice(&bytes))?.unwrap_or_default();
-      let local_list: Option<Vec<String>> =
+      let mut local_list: Option<Vec<String>> =
          read(&repos_path, |bytes| serde_json::from_slice(&bytes))?;
 
       let folded: BTreeMap<_, _> = pending
@@ -94,9 +106,24 @@ impl Catalogues {
                ""
             }
          });
-         if let Some(previous) = local.get(id) {
+         if let Some(previous) = local.get_mut(id) {
             if source != Some(previous.as_str()) {
-               return Err(CONFLICT);
+               // Only pending (absent) packages reach this point. An
+               // interrupted copy may have used the pre-rename public URL.
+               // Neither a removed binding nor a private one can be rebound.
+               let Some(current) = source.filter(|url| CATALOGUES.contains(url)) else {
+                  return Err(CONFLICT);
+               };
+               if !CATALOGUES.contains(&previous.as_str()) {
+                  return Err(CONFLICT);
+               }
+               if local_list.as_ref().is_some_and(|listed| {
+                  listed.contains(previous) && !listed.iter().any(|url| url == current)
+               }) {
+                  repositories.insert(current);
+               }
+               current.clone_into(previous);
+               changed = true;
             }
          } else if let Some(source) = source {
             local.insert(id.to_owned(), source.to_owned());
@@ -114,6 +141,20 @@ impl Catalogues {
          if !pending.contains(id.as_str()) {
             repositories.remove(url.as_str());
          }
+      }
+
+      // For a renamed catalogue, add the successor before changing the old
+      // binding. If writing the list fails, a retry still knows the old URL.
+      // An explicit empty list stays empty. Keep the old URL for other users.
+      if !repositories.is_empty()
+         && let Some(listed) = &mut local_list
+      {
+         listed.extend(repositories.iter().copied().map(str::to_owned));
+         replace(
+            &repos_path,
+            &serde_json::to_vec_pretty(listed).map_err(|_| COPY)?,
+         )?;
+         repositories.clear();
       }
 
       // A retry accepts an identical binding. Publish bindings first so even an
@@ -135,7 +176,8 @@ impl Catalogues {
    }
 }
 
-pub(super) fn prepare(home: &Path, dest: &Path, pending: &BTreeSet<&str>) -> Result<()> {
+#[cfg(test)]
+fn prepare(home: &Path, dest: &Path, pending: &BTreeSet<&str>) -> Result<()> {
    if pending.is_empty() {
       return Ok(());
    }
@@ -266,6 +308,30 @@ mod tests {
       assert_eq!(prepare(&home, &peer, &pending), Err(BAD_SOURCES));
       assert_eq!(fs::read(peer.join(SOURCES)).unwrap(), br#"{"plugin":null}"#);
       assert!(!peer.join(REPOS).exists());
+   }
+
+   #[test]
+   fn retry_after_rename_keeps_enabled_and_removed_catalogues_distinct() {
+      let [new, old] = CATALOGUES;
+      for (initial, expected) in [(vec![old], vec![old, new]), (vec![], vec![])] {
+         let fixture = Fixture::new();
+         let (home, peer) = profiles(&fixture);
+         for (dir, repo) in [(&home, new), (&peer, old)] {
+            fs::write(
+               dir.join(SOURCES),
+               serde_json::to_vec(&BTreeMap::from([("a", repo)])).unwrap(),
+            )
+            .unwrap();
+         }
+         fs::write(home.join(REPOS), serde_json::to_vec(&[new]).unwrap()).unwrap();
+         fs::write(peer.join(REPOS), serde_json::to_vec(&initial).unwrap()).unwrap();
+         for _ in 0..2 {
+            prepare(&home, &peer, &BTreeSet::from(["a"])).unwrap();
+            let copied = Catalogues::read(&peer).unwrap();
+            assert_eq!(copied.binding("a"), Some(new));
+            assert_eq!(copied.registered, expected);
+         }
+      }
    }
 
    #[test]

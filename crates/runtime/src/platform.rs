@@ -126,6 +126,8 @@ pub struct PanelSpec {
 pub struct AccountLayoutSpec {
    /// Preserves richer host-side placement on the existing layout ABI.
    pub position:         Option<String>,
+   /// Applies only to a split layout with its own mounted Show/Hide control.
+   pub plugins_collapsed: bool,
    /// Read at mount time, along with the position, for older layout guests.
    pub active_colours:   String,
    pub inactive_colours: String,
@@ -1143,6 +1145,12 @@ pub trait Platform: Sync {
    fn update_button(&self, _id: u64, _button: &ButtonSpec) {}
 
    fn unmount(&self, _id: u64) {}
+
+   /// Stable layout keys for the currently mounted account buttons.
+   /// A missing inventory lets the layout editor support older hosts too.
+   fn account_button_ids(&self) -> Option<Vec<String>> {
+      None
+   }
 
    /// Lays the account row out as `layout` says, as layout `id`, until
    /// [`Self::clear_account_layout`] takes `id` back. The latest layout wins.

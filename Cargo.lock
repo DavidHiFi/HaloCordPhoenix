@@ -818,6 +818,7 @@ version = "0.8.1"
 dependencies = [
  "phoenix-themes",
  "serde_json",
+ "sha2 0.11.3",
  "windows-sys",
 ]
 
@@ -1239,6 +1240,7 @@ dependencies = [
  "crc32fast",
  "flub",
  "futures",
+ "halocord-paths",
  "libc",
  "log",
  "phoenix-hook",

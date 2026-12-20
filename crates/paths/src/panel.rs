@@ -4,7 +4,9 @@ use std::collections::HashSet;
 pub(crate) const MAX_BUTTON_IDS: usize = 128;
 pub(crate) const MAX_BUTTON_ID_LEN: usize = 128;
 
-pub(crate) fn valid_plugin_id(id: &str) -> bool {
+/// A plugin or individual button key that can round-trip through a layout.
+#[must_use]
+pub fn valid_plugin_id(id: &str) -> bool {
    id.len() <= MAX_BUTTON_ID_LEN
       && id.bytes().any(|byte| byte.is_ascii_alphabetic())
       && id.split('.').all(|part| !part.is_empty())

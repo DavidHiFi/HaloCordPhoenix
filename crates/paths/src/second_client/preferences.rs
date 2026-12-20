@@ -120,7 +120,7 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       | ("hc-halo-stream-proof", "headerShield")
       | ("hc-halo-stream" | "hc-follow-user" | "hc-lyrics-status", "showPanelButton")
       | ("hc-force-mono", "showButton")
-      | ("hc-panel-layout", "hideChevrons")
+      | ("hc-panel-layout", "hideChevrons" | "pluginsCollapsed")
       | (
          "hc-mocha-look",
          "stateColours" | "stayDark" | "menuGlass" | "solidButtons" | "useDefaults",

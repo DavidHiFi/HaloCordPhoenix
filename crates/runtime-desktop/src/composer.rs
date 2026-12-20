@@ -208,9 +208,42 @@ pub mod buttons {
    }
 
    impl Button {
+      fn drawer(&self) -> bool {
+         self.owner == "hc-panel-layout" && self.tag == 2
+      }
+
+      fn layout_key(&self) -> Option<&str> {
+         let key = self.action().unwrap_or(&self.owner);
+         (!self.drawer() && halocord_paths::panel::valid_plugin_id(key)).then_some(key)
+      }
+
+      // Rebuild only when a layout or mount changes, never during painting.
+      fn set_drawer_face(&mut self, closed: bool) {
+         let (label, svg) = if closed {
+            (
+               "Show plugins",
+               r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="m5 15 7-7 7 7" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+            )
+         } else {
+            (
+               "Hide plugins",
+               r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="m5 9 7 7 7-7" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+            )
+         };
+         label.clone_into(&mut self.label);
+         self.icon = crate::icons::register(svg);
+      }
+
       /// A tooltip changes with state and language. Use the plugin's stable
       /// event tags.
       fn action(&self) -> Option<&'static str> {
+         if self.owner == "hc-halo-clips" {
+            return match self.tag {
+               1 => Some("hc-halo-clips.clip"),
+               2 => Some("hc-halo-clips.record"),
+               _ => None,
+            };
+         }
          if self.owner == "hc-better-user-tools" {
             return match self.tag {
                1 => Some("hc-better-user-tools.mic"),
@@ -315,7 +348,7 @@ pub mod buttons {
          self
             .visible
             .extend(self.buttons.iter().enumerate().filter_map(|(i, button)| {
-               if mode == Some("hidden") || button.listed(&self.layout.hidden) {
+               if button.drawer() || mode == Some("hidden") || button.listed(&self.layout.hidden) {
                   return None;
                }
                let inline = match mode {
@@ -347,6 +380,17 @@ pub mod buttons {
             let group = first.get(button.owner.as_str()).copied().unwrap_or(i);
             (position, file, group, button.action().map(|_| button.tag))
          });
+         // The toggle has its own slot, ahead of any user-ordered buttons.
+         // It can never be hidden by the row it toggles. During reload only
+         // the newest live mount owns that slot.
+         if matches!(
+            mode,
+            Some("split_grid2" | "split_grid3" | "split_grid4" | "split_row")
+         ) && let Some(i) = self.buttons.iter().rposition(|b| b.drawer() && !b.disabled)
+         {
+            self.buttons[i].set_drawer_face(self.layout.plugins_collapsed);
+            self.visible.insert(0, (i, true));
+         }
          #[cfg(x86_desktop)]
          CHEVRONS_HIDDEN.store(self.hide_chevrons(), Ordering::Release);
       }
@@ -355,21 +399,45 @@ pub mod buttons {
          self.layout.hide_chevrons.unwrap_or(self.file_chevrons)
       }
 
+      // List positioned actions first, then hidden actions so they can be
+      // brought back. The drawer is a layout control, never an editable slot.
+      fn button_ids(&self) -> Vec<String> {
+         let mut used = vec![false; self.buttons.len()];
+         let mut keys = Vec::new();
+         for index in self
+            .visible
+            .iter()
+            .map(|&(i, _)| i)
+            .chain(0..self.buttons.len())
+         {
+            if std::mem::replace(&mut used[index], true) {
+               continue;
+            }
+            if let Some(key) = self.buttons[index].layout_key() {
+               keys.push(key.to_owned());
+            }
+         }
+         keys
+      }
+
       #[cfg(any(windows, test))]
       fn owners(&self) -> Vec<String> {
-         let mut owners: Vec<_> = self
+         self
             .buttons
             .iter()
-            .map(|button| button.owner.as_str())
-            .filter(|owner| !owner.is_empty())
-            .collect();
-         owners.sort_unstable();
-         owners.dedup();
-         owners.into_iter().map(str::to_owned).collect()
+            .filter(|button| button.layout_key().is_some())
+            .map(|button| button.owner.clone())
+            .collect()
       }
 
       fn rows(&self, mut space: InlineSpace) -> impl Iterator<Item = (AccountRow, &Button)> {
-         self.visible.iter().map(move |&(i, inline)| {
+         let drawer = self
+            .visible
+            .first()
+            .map(|&(i, _)| i)
+            .filter(|&i| self.buttons[i].drawer());
+         let closed = self.layout.plugins_collapsed && drawer.is_some();
+         self.visible.iter().filter_map(move |&(i, inline)| {
             let button = &self.buttons[i];
             // Text labels can be wider than an icon slot, so they use the
             // wrapping row, where their hit areas have room.
@@ -378,7 +446,7 @@ pub mod buttons {
             } else {
                AccountRow::Above
             };
-            (row, button)
+            (!closed || row == AccountRow::Inline || drawer == Some(i)).then_some((row, button))
          })
       }
 
@@ -436,7 +504,14 @@ pub mod buttons {
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 
-   /// Owners with a registered account button, including ones the layout hides.
+   pub(crate) fn account_button_ids() -> Vec<String> {
+      ACCOUNT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .button_ids()
+   }
+
+   /// One owner per registered button, including ones the layout hides.
    #[cfg(windows)]
    pub(crate) fn account_owners() -> Vec<String> {
       ACCOUNT
@@ -478,7 +553,8 @@ pub mod buttons {
       match buttons.iter_mut().find(|known| known.id == button.id) {
          Some(known) if *known == button => None,
          Some(known) => {
-            let owner_changed = known.owner != button.owner || known.tag != button.tag;
+            let owner_changed =
+               known.owner != button.owner || known.tag != button.tag || button.drawer();
             *known = button;
             Some(owner_changed)
          },
@@ -1749,6 +1825,91 @@ pub mod buttons {
       }
 
       #[test]
+      fn a_split_drawer_keeps_its_toggle_and_real_inline_buttons() {
+         for mode in ["split_row", "split_grid2", "split_grid3", "split_grid4"] {
+            let mut toggle = account_button(3, "hc-panel-layout", false);
+            toggle.tag = 2;
+            let mut account = Account {
+               buttons: vec![
+                  account_button(1, "inline", true),
+                  account_button(2, "extra", true),
+                  toggle,
+                  account_button(4, "hc-panel-layout", true),
+               ],
+               file_inline: vec!["inline".into()],
+               explicit_inline: true,
+               ..Default::default()
+            };
+            let roomy = InlineSpace::new(Some(520.0), 0.0, 2.0, 0.5, Some(2.0), true);
+            for closed in [false, true, false] {
+               account.apply(AccountLayoutSpec {
+                  position: Some(mode.into()),
+                  hidden: vec!["hc-panel-layout".into()],
+                  order: vec!["extra".into()],
+                  plugins_collapsed: closed,
+                  ..Default::default()
+               });
+               // The test process has no icon renderer. Supply its successful
+               // result.
+               account.buttons[2].icon = Some("chevron");
+               let label = if closed {
+                  "Show plugins"
+               } else {
+                  "Hide plugins"
+               };
+               assert_eq!(account.buttons[2].label, label);
+               let cells = |space| {
+                  account
+                     .rows(space)
+                     .map(|(r, b)| (r, b.id))
+                     .collect::<Vec<_>>()
+               };
+               let mut expected = vec![(AccountRow::Inline, 3), (AccountRow::Inline, 1)];
+               if !closed {
+                  expected.insert(1, (AccountRow::Above, 2));
+               }
+               assert_eq!(cells(roomy), expected, "{mode}");
+               let narrow = cells(InlineSpace::EMPTY);
+               assert_eq!(narrow[0], (AccountRow::Above, 3));
+               assert_eq!(narrow.len(), if closed { 1 } else { 3 });
+            }
+         }
+      }
+
+      #[test]
+      fn an_unusable_or_removed_drawer_never_traps_the_user() {
+         let mut toggle = account_button(2, "hc-panel-layout", false);
+         toggle.tag = 2;
+         let mut account = Account {
+            buttons: vec![account_button(1, "other", true), toggle],
+            ..Default::default()
+         };
+         let ids = |a: &Account| {
+            a.rows(InlineSpace::EMPTY)
+               .map(|(_, b)| b.id)
+               .collect::<Vec<_>>()
+         };
+         for layout in ["default", "grid2", "all_top", "split_row"] {
+            account.apply(AccountLayoutSpec {
+               position: Some(layout.into()),
+               plugins_collapsed: true,
+               ..Default::default()
+            });
+            if layout == "split_row" {
+               assert_eq!(ids(&account), [2]);
+            } else {
+               assert_eq!(ids(&account), [1]);
+            }
+         }
+         account.buttons[1].disabled = true;
+         account.refresh();
+         assert_eq!(ids(&account), [1]);
+         account.buttons.pop();
+         account.refresh();
+         assert_eq!(ids(&account), [1]);
+      }
+
+      #[test]
       fn explicit_split_beats_legacy_inline_default_but_honours_file_exceptions() {
          let mut account = Account {
             buttons: vec![account_button(1, "hc-fake-voice", true)],
@@ -1869,7 +2030,51 @@ pub mod buttons {
             ..Default::default()
          };
          account.refresh();
-         assert_eq!(account.owners(), ["fake-voice", "hidden"]);
+         assert_eq!(account.owners(), ["hidden", "fake-voice", "fake-voice"]);
+         assert_eq!(account.button_ids(), ["fake-voice", "fake-voice", "hidden"]);
+      }
+
+      #[test]
+      fn recording_and_clipping_are_independent_layout_actions() {
+         let mut button = account_button(1, "hc-halo-clips", true);
+         let hidden = ["hc-halo-clips.record".to_owned()];
+         button.tag = 1;
+         assert_eq!(button.layout_key(), Some("hc-halo-clips.clip"));
+         assert!(!button.listed(&hidden));
+         button.tag = 2;
+         assert_eq!(button.layout_key(), Some("hc-halo-clips.record"));
+         assert!(button.listed(&hidden));
+         assert!(button.listed(&["hc-halo-clips".to_owned()]));
+      }
+
+      #[test]
+      fn panel_inventory_uses_individual_action_keys_and_ignores_the_drawer() {
+         let mut mute = account_button(1, "hc-fake-voice", true);
+         mute.tag = 1;
+         let mut deaf = account_button(2, "hc-fake-voice", true);
+         deaf.tag = 2;
+         let mut drawer = account_button(3, "hc-panel-layout", true);
+         drawer.tag = 2;
+         let mut account = Account {
+            buttons: vec![
+               mute,
+               drawer,
+               deaf,
+               account_button(4, "untrusted\nbad", true),
+            ],
+            layout: AccountLayoutSpec {
+               position: Some("split_row".to_owned()),
+               hidden: vec!["hc-fake-voice.mute".to_owned()],
+               ..Default::default()
+            },
+            ..Default::default()
+         };
+         account.refresh();
+         assert_eq!(account.button_ids(), [
+            "hc-fake-voice.deafen",
+            "hc-fake-voice.mute"
+         ]);
+         assert_eq!(account.owners(), ["hc-fake-voice", "hc-fake-voice"]);
       }
 
       #[test]

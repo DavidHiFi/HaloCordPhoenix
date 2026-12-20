@@ -602,6 +602,13 @@ impl settings::Host for Guest {
    }
 
    fn get(&mut self, key: String) -> settings::Value {
+      // Read on editor open only. No new required component import, no
+      // permanent setting and no exposure of labels or state to other guests.
+      if self.plugin.name == "hc-panel-layout" && key == "registeredPanelButtons" {
+         return crate::platform()
+            .and_then(|platform| platform.account_button_ids())
+            .map_or(settings::Value::None, |ids| settings::Value::Text(ids.join("\n")));
+      }
       let Some(spec) = lock(&self.plugin.specs)
          .iter()
          .find(|spec| spec.key == key)
@@ -3365,9 +3372,10 @@ impl ui::Host for Guest {
       slot: String,
       root: Resource<Node>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
+      let drawer = slot == "account-drawer-toggle";
       let slot = match slot.as_str() {
          "composer-actions" => MountSlot::ComposerActions,
-         "account-actions" => MountSlot::AccountActions,
+         "account-actions" | "account-drawer-toggle" => MountSlot::AccountActions,
          "header-actions" => MountSlot::HeaderActions,
          "server-list" => MountSlot::ServerList,
          "title-bar" => MountSlot::TitleBar,
@@ -3379,6 +3387,9 @@ impl ui::Host for Guest {
       let tree = self.tree(&root)?;
       let mut node = lock(&tree);
       let button = button_of(&node).ok_or(ui::UiError::NotOnThisPlatform)?;
+      if drawer && (self.plugin.name != "hc-panel-layout" || node.tag != 2) {
+         return Err(ui::UiError::NotFoundInThisBuild);
+      }
       let id = next_id();
       platform
          .mount_button(&self.plugin.name, slot, id, &button)
@@ -3576,6 +3587,11 @@ impl ui::Host for Guest {
       }
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let id = next_id();
+      let plugins_collapsed = self.plugin.name == "hc-panel-layout"
+         && matches!(
+            settings::Host::get(self, "pluginsCollapsed".to_owned()),
+            settings::Value::Switch(true)
+         );
       let mut panel_option = |key: &str| {
          if self.plugin.name == "hc-panel-layout" {
             match settings::Host::get(self, key.to_owned()) {
@@ -3587,6 +3603,7 @@ impl ui::Host for Guest {
          }
       };
       let spec = crate::platform::AccountLayoutSpec {
+         plugins_collapsed,
          position:         panel_option("userPanelLayout"),
          active_colours:   panel_option("buttonActiveColors").unwrap_or_default(),
          inactive_colours: panel_option("buttonInactiveColors").unwrap_or_default(),

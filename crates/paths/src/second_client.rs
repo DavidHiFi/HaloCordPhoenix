@@ -33,6 +33,7 @@ mod appearance;
 mod origin;
 mod preferences;
 mod profiles;
+mod receipts;
 mod sources;
 mod testcord;
 mod windows;
@@ -216,7 +217,7 @@ struct Prepared {
 
 #[cfg(test)]
 fn prepare(local: &Path) -> Result<Prepared> {
-   prepare_or_reopen(local, 1, Some(2), false)?.ok_or(BUSY)
+   prepare_or_reopen(local, 1, Some(2), false, &mut None)?.ok_or(BUSY)
 }
 
 fn runtime_source(local: &Path) -> Result<PathBuf> {
@@ -256,6 +257,7 @@ fn prepare_or_reopen(
    current: u32,
    number: Option<u32>,
    reopen: bool,
+   reserved: &mut Option<u32>,
 ) -> Result<Option<Prepared>> {
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);
@@ -270,6 +272,7 @@ fn prepare_or_reopen(
       .and_then(std::ffi::OsStr::to_str)
       .and_then(profiles::parse)
       .ok_or(PROFILE)?;
+   *reserved = Some(number);
    let write_guard = profiles::write_lock(&root, Duration::ZERO)?;
    let private = root.join("Local");
    let roaming = root.join("Roaming");
@@ -532,7 +535,7 @@ pub fn import_panel(path: &Path, number: u32, apply: bool) -> Result<usize> {
 
 fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usize> {
    const BAD_EXPORT: &str =
-      "Use a TestCord settings JSON file with supported Panel Layout options.";
+      "Use a TestCord settings JSON file with supported layout or shortcut settings.";
    const MAX_EXPORT: u64 = 32 * 1024 * 1024;
    let _source = crate::file_guard(path)
       .map_err(|_| BAD_EXPORT)?
@@ -549,15 +552,14 @@ fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usi
    }
    let settings = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
       .map_err(|_| BAD_EXPORT)?;
-   let incoming = testcord::convert(&settings).ok_or(BAD_EXPORT)?;
-   let approved =
-      preferences::plugin_settings(&serde_json::json!({"settings":{"hc-panel-layout":incoming}}));
-   let values = approved["hc-panel-layout"]
-      .as_object()
-      .filter(|v| !v.is_empty())
-      .ok_or(BAD_EXPORT)?;
+   let values = testcord::supported(&settings).ok_or(BAD_EXPORT)?;
+   let count = values
+      .values()
+      .filter_map(serde_json::Value::as_object)
+      .map(serde_json::Map::len)
+      .sum();
    if !apply {
-      return Ok(values.len());
+      return Ok(count);
    }
    if number == 1 {
       let main = main_origin(base, 1)?;
@@ -580,13 +582,13 @@ fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usi
       {
          return Err(BUSY);
       }
-      appearance::import_panel(&dest, values, &settings)?;
+      appearance::import_panel(&dest, &values, &settings)?;
    } else {
       with_closed_peer(base, number, |dest| {
-         appearance::import_panel(dest, values, &settings)
+         appearance::import_panel(dest, &values, &settings)
       })?;
    }
-   Ok(values.len())
+   Ok(count)
 }
 
 /// Keep the creation lock until the native client owns a window. The launcher
@@ -604,11 +606,23 @@ pub fn open_profile(number: Option<u32>, prepare_only: bool) -> Result<()> {
 /// Return the exact profile reserved under the launch lock, even when a
 /// gap in the profile numbers was reused.
 pub fn open_numbered(number: Option<u32>, prepare_only: bool) -> Result<u32> {
+   open_tracked(number, prepare_only, &mut None)
+}
+
+/// Report the reserved slot even when preparation or startup fails.
+/// This lets the manager retry the same profile instead of allocating another.
+pub fn open_tracked(
+   number: Option<u32>,
+   prepare_only: bool,
+   reserved: &mut Option<u32>,
+) -> Result<u32> {
+   *reserved = None;
    let (base, current) = profiles::context()?;
    if number == Some(current) {
       return Err(BUSY);
    }
-   let Some(mut target) = prepare_or_reopen(&base, current, number, !prepare_only)? else {
+   let Some(mut target) = prepare_or_reopen(&base, current, number, !prepare_only, reserved)?
+   else {
       return number.ok_or(PROFILE);
    };
    if prepare_only {
@@ -681,6 +695,28 @@ mod tests {
    }
 
    #[test]
+   fn failed_new_client_retains_the_reserved_number_for_retry() {
+      let f = Fixture::new();
+      let home = f.0.join("DiscordPhoenix/halocord");
+      fs::create_dir(&home).unwrap();
+      fs::write(home.join("plugins.json"), b"{").unwrap();
+      let mut reserved = None;
+      assert!(prepare_or_reopen(&f.0, 1, None, false, &mut reserved).is_err());
+      assert_eq!(reserved, Some(2));
+      fs::write(home.join("plugins.json"), b"{}").unwrap();
+      let retry = prepare_or_reopen(&f.0, 1, reserved, false, &mut reserved)
+         .unwrap()
+         .unwrap();
+      assert_eq!(retry.number, 2);
+      assert_eq!(reserved, Some(2));
+      drop(retry);
+      let next = prepare_or_reopen(&f.0, 1, None, false, &mut reserved)
+         .unwrap()
+         .unwrap();
+      assert_eq!(next.number, 3);
+   }
+
+   #[test]
    fn show_refuses_a_stale_tray_row_without_preparing_another_client() {
       let f = Fixture::new();
       let prep = prepare(&f.0).unwrap();
@@ -692,6 +728,38 @@ mod tests {
       assert_eq!(fs::read(image).unwrap(), b"old private program");
       assert!(show_existing(&f.0, 1).is_err());
       assert!(show_existing(&f.0, 999).is_err());
+   }
+
+   #[test]
+   fn visibility_only_import_preserves_local_settings_and_has_no_panel_side_effects() {
+      let f = Fixture::new();
+      let prep = prepare(&f.0).unwrap();
+      let dest = prep.data.join("halocord/plugins.json");
+      drop(prep);
+      let export = f.0.join("shortcuts.json");
+      fs::write(&export, br#"{"settings":{"plugins":{"FollowUser":{"showPanelButton":false,"account":"private"},"StreamProof":{"location":"headerbar"},"StereoMode":{"enabled":true}}}}"#).unwrap();
+      let local = br#"{"disabled":["hc-follow-user"],"settings":{"hc-follow-user":{"showPanelButton":true,"custom":true}}}"#;
+      fs::write(&dest, local).unwrap();
+      assert_eq!(import_from(&f.0, &export, 2, false), Ok(3));
+      assert_eq!(fs::read(&dest).unwrap(), local);
+      for _ in 0..2 {
+         assert_eq!(import_from(&f.0, &export, 2, true), Ok(3));
+         let after: serde_json::Value = serde_json::from_slice(&fs::read(&dest).unwrap()).unwrap();
+         assert_eq!(
+            after,
+            serde_json::json!({
+               "disabled":["hc-follow-user"],
+               "settings":{
+                  "hc-follow-user":{"showPanelButton":false,"custom":true},
+                  "hc-halo-stream-proof":{"headerShield":true,"showAccountShortcut":false}
+               }
+            })
+         );
+         assert_eq!(
+            fs::read(dest.with_added_extension("bak-before-testcord")).unwrap(),
+            local
+         );
+      }
    }
 
    #[test]
