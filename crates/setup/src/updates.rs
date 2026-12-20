@@ -265,6 +265,10 @@ fn identity(version: &str) -> Option<(Channel, String)> {
    Some((channel, format!("{}{sha}", channel.prefix())))
 }
 
+pub(super) fn published(version: &str) -> bool {
+   identity(version).is_some()
+}
+
 fn newer(installed: &Release, candidate: &Release) -> bool {
    // GitHub emits UTC RFC3339 timestamps with second precision. Commit times
    // are not reliable release order when a build is promoted or backported.
@@ -429,7 +433,11 @@ impl Release {
          && fs::read(actions::folder().join(SETUP)).is_ok_and(|bytes| self.matches(&bytes))
    }
    pub fn install(&self) -> Result<String, String> {
-      self.install_checked(None).map(|(message, _)| message)
+      self.install_for(actions::installed().as_deref())
+   }
+
+   pub fn install_for(&self, expected: Option<&str>) -> Result<String, String> {
+      self.install_checked(expected).map(|(message, _)| message)
    }
 
    fn install_checked(&self, expected: Option<&str>) -> Result<(String, bool), String> {
@@ -456,8 +464,11 @@ impl Release {
             .map_err(|_| "Could not save the installer.")?;
          drop(f);
          let mut command = Command::new(&exe);
+         command.env_remove("HALOCORD_UPDATE_FROM").env_remove("HALOCORD_EXPECT_EMPTY");
          if let Some(build) = expected {
             command.env("HALOCORD_UPDATE_FROM", build);
+         } else {
+            command.env("HALOCORD_EXPECT_EMPTY", "1");
          }
          let status = command
             .args(["--install", "--quiet"])

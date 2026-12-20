@@ -24,7 +24,7 @@ const HELP: &str = r"HaloCordPhoenix-Setup.exe [command]
   --check <target>            Show the selected build without installing.
   --install <target>          Download, verify and install the selected build.
   --install --quiet           Install the build bundled with this Setup.
-  --repair                    Reapply the build bundled with this Setup.
+  --repair                    Repair the same build from its own Setup.
   --remove                    Remove HaloCord for this Windows user.
   --help                      Show these commands.
 
@@ -233,7 +233,7 @@ pub fn run(command: Command<'_>) -> i32 {
             false,
          )
       },
-      Command::Repair => (actions::run(Task::Install), Some("Repair"), false),
+      Command::Repair => (actions::run_checked(Task::Install, Some(actions::installed().as_deref())), Some("Repair"), false),
       Command::Check(target) => (check(target), None, false),
       Command::List => (list(), None, false),
       Command::Help => (Ok(HELP.into()), None, false),

@@ -173,13 +173,12 @@ pub fn run_launcher(dir: &Path, args: &[&str]) -> io::Result<i32> {
    }
 }
 
-/// Starts Discord through the installed launcher and does not wait.
-pub fn open(dir: &Path) -> io::Result<()> {
+/// Leave the launcher running if Setup closes or it needs a user choice.
+pub fn open(dir: &Path) -> io::Result<std::process::Child> {
    Command::new(dir.join(halocord_paths::LAUNCHER))
       .current_dir(dir)
       .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
       .spawn()
-      .map(drop)
 }
 
 /// The installed Setup can't delete itself, so uninstalling from the install

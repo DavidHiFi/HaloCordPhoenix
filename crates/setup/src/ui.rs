@@ -328,6 +328,7 @@ pub enum Screen {
    Install,
    Update,
    Repair,
+   ReopenSetup,
    Channels,
    Checking,
    Available,
@@ -338,6 +339,8 @@ pub enum Screen {
    Busy(Task),
    Done(Task),
    Failed(Task),
+   Opening,
+   Opened(actions::Launch),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -347,6 +350,8 @@ enum Action {
    Check(Channel),
    Download,
    Open,
+   Show,
+   Recheck,
    Close,
 }
 
@@ -376,6 +381,7 @@ static RESULT: Mutex<Option<(Task, Result<String, String>)>> = Mutex::new(None);
 enum Outcome {
    Checked(Release, bool),
    Applied(String),
+   Launched(actions::Launch),
 }
 static UPDATE_RESULT: Mutex<Option<Result<Outcome, String>>> = Mutex::new(None);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -395,7 +401,8 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
       },
       Screen::Update => {
          &[
-            ("Check updates", Action::Go(Screen::Channels), Look::Primary),
+            ("Open HaloCord", Action::Open, Look::Primary),
+            ("Updates", Action::Go(Screen::Channels), Look::Plain),
             ("Repair", Action::Go(Screen::Repair), Look::Plain),
             ("Uninstall", Action::Go(Screen::Uninstall), Look::Plain),
          ]
@@ -406,6 +413,10 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
             ("Back", Action::Go(Screen::Update), Look::Plain),
          ]
       },
+      Screen::ReopenSetup => &[
+         ("Back", Action::Go(Screen::Update), Look::Primary),
+         ("Close", Action::Close, Look::Plain),
+      ],
       Screen::Channels => {
          &[
             ("Stable", Action::Check(Channel::Stable), Look::Primary),
@@ -437,22 +448,44 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
       Screen::Busy(_) => &[],
       Screen::Done(Task::Install) => {
          &[
-            ("Open Discord", Action::Open, Look::Primary),
+            ("Open HaloCord", Action::Open, Look::Primary),
+            ("Manage", Action::Go(Screen::Update), Look::Plain),
             ("Close", Action::Close, Look::Plain),
          ]
       },
+      Screen::Opening => &[("Close", Action::Close, Look::Plain)],
+      Screen::Opened(actions::Launch::Pending | actions::Launch::Occupied) => &[
+         ("Check again", Action::Recheck, Look::Primary),
+         ("Manage", Action::Go(Screen::Update), Look::Plain),
+         ("Close", Action::Close, Look::Plain),
+      ],
+      Screen::Opened(actions::Launch::Hidden) => &[
+         ("Show window", Action::Show, Look::Primary),
+         ("Manage", Action::Go(Screen::Update), Look::Plain),
+         ("Close", Action::Close, Look::Plain),
+      ],
+      Screen::Opened(actions::Launch::Window) => &[
+         ("Close", Action::Close, Look::Primary),
+         ("Manage", Action::Go(Screen::Update), Look::Plain),
+      ],
+      Screen::Opened(actions::Launch::NoWindow | actions::Launch::Failed) => &[
+         ("Try again", Action::Open, Look::Primary),
+         ("Manage", Action::Go(Screen::Update), Look::Plain),
+         ("Close", Action::Close, Look::Plain),
+      ],
       Screen::Done(Task::Uninstall) => &[("Close", Action::Close, Look::Primary)],
       Screen::Failed(task) => {
          match task {
             Task::Install => {
                &[
-                  ("Try again", Action::Run(Task::Install), Look::Primary),
+                  ("Try again", Action::Go(Screen::Repair), Look::Primary),
+                  ("Manage", Action::Go(Screen::Update), Look::Plain),
                   ("Close", Action::Close, Look::Plain),
                ]
             },
             Task::Uninstall => {
                &[
-                  ("Try again", Action::Run(Task::Uninstall), Look::Danger),
+                  ("Try again", Action::Go(Screen::Uninstall), Look::Danger),
                   ("Close", Action::Close, Look::Plain),
                ]
             },
@@ -489,9 +522,13 @@ fn words(state: &State) -> (String, String) {
       Screen::Repair => (
          "Repair or reinstall HaloCord".into(),
          format!(
-            "Repair reinstalls the build in this Setup file ({mine}), even when a newer build is installed.\n\n\
+            "Repair restores the files bundled with this copy of Setup ({mine}).\n\n\
              Your plugins, settings and Discord login stay in place. Restart Discord after repair."
          ),
+      ),
+      Screen::ReopenSetup => (
+         "Use the installed Setup".into(),
+         "This copy belongs to a different build. Close it and open the Setup file in the HaloCordPhoenix folder under Local AppData.\n\nTo change builds, go back and choose Updates.".into(),
       ),
       Screen::Channels => {
          (
@@ -536,7 +573,31 @@ fn words(state: &State) -> (String, String) {
          )
       },
       Screen::Busy(Task::Uninstall) => ("Uninstalling".into(), "Removing HaloCord.".into()),
-      Screen::Done(Task::Install) => ("HaloCord is ready".into(), state.message.clone()),
+      Screen::Done(Task::Install) => ("HaloCord is installed".into(), state.message.clone()),
+      Screen::Opening => (
+         "Opening HaloCord".into(),
+         "Checking for the HaloCord window. If Discord asks which build to use, choose it there. You can close Setup while it opens.".into(),
+      ),
+      Screen::Opened(actions::Launch::Pending) => (
+         "Still waiting for HaloCord".into(),
+         "Check for a launcher prompt on the taskbar, then choose Check again. That only looks for the window. You can close Setup at any time.".into(),
+      ),
+      Screen::Opened(actions::Launch::Hidden) => (
+         "HaloCord is in the background".into(),
+         "Choose Show window to bring back the open client. Your current session stays connected.".into(),
+      ),
+      Screen::Opened(actions::Launch::Occupied) => (
+         "Discord is already open".into(),
+         "Setup found Discord but couldn't confirm HaloCord is running. Finish any calls before closing Discord. Then choose Check again.".into(),
+      ),
+      Screen::Opened(actions::Launch::Window) => (
+         "Found the HaloCord window".into(),
+         "Check Discord for sign-in or update messages. If anything looks wrong, choose Manage to check for updates, repair or uninstall.".into(),
+      ),
+      Screen::Opened(result) => (
+         if result == actions::Launch::Failed { "HaloCord couldn't start" } else { "Couldn't find the HaloCord window" }.into(),
+         "Try again to open HaloCord. Choose Manage for updates, repair or removal.\n\nTo use Discord on its own, open the regular Discord shortcut from Start.".into(),
+      ),
       Screen::Done(Task::Uninstall) => {
          (
             "HaloCord is uninstalled".into(),
@@ -693,7 +754,7 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
 
    let (title, body) = words(state);
    let body_color = match state.screen {
-      Screen::Uninstall | Screen::Failed(_) | Screen::UpdateError => themed(RED, 8),
+      Screen::Uninstall | Screen::Failed(_) | Screen::UpdateError | Screen::Opened(actions::Launch::Failed | actions::Launch::NoWindow) => themed(RED, 8),
       Screen::Done(_) | Screen::Current => themed(GREEN, 8),
       _ => ink,
    };
@@ -794,7 +855,14 @@ fn act(hwnd: Hwnd, index: usize) {
    match action {
       Action::Go(screen) => {
          with_state(|state| {
-            state.screen = screen;
+            if screen == Screen::Update {
+               state.installed = actions::installed();
+            }
+            state.screen = if screen == Screen::Repair && !actions::can_repair(state.installed.as_deref()) {
+               Screen::ReopenSetup
+            } else {
+               screen
+            };
             state.release = None;
             state.focus = 0;
             state.hover = None;
@@ -803,7 +871,7 @@ fn act(hwnd: Hwnd, index: usize) {
          redraw(hwnd);
       },
       Action::Check(_) | Action::Download => {
-         let release = with_state(|state| {
+         let Some((release, expected)) = with_state(|state| {
             state.screen = if action == Action::Download {
                Screen::Downloading
             } else {
@@ -812,9 +880,8 @@ fn act(hwnd: Hwnd, index: usize) {
             state.focus = 0;
             state.hover = None;
             state.pressed = None;
-            state.release.take()
-         })
-         .flatten();
+            (state.release.take(), state.installed.clone())
+         }) else { return };
          redraw(hwnd);
          thread::spawn(move || {
             let result = if let Action::Check(channel) = action {
@@ -825,7 +892,7 @@ fn act(hwnd: Hwnd, index: usize) {
             } else {
                release
                   .ok_or_else(|| "Select a release first.".to_owned())
-                  .and_then(|r| r.install())
+                  .and_then(|r| r.install_for(expected.as_deref()))
                   .map(Outcome::Applied)
             };
             if let Ok(mut slot) = UPDATE_RESULT.lock() {
@@ -839,29 +906,34 @@ fn act(hwnd: Hwnd, index: usize) {
          // SAFETY: `hwnd` is our window.
          unsafe { DestroyWindow(hwnd) };
       },
-      Action::Open => {
-         if let Err(err) = actions::open() {
-            with_state(|state| {
-               state.message = format!("Discord didn't start: {err}");
-               state.screen = Screen::Failed(Task::Install);
-            });
-         } else {
-            // SAFETY: `hwnd` is our window.
-            unsafe { DestroyWindow(hwnd) };
-            return;
-         }
-         redraw(hwnd);
-      },
-      Action::Run(task) => {
+      Action::Open | Action::Show | Action::Recheck => {
          with_state(|state| {
-            state.screen = Screen::Busy(task);
+            state.screen = Screen::Opening;
             state.hover = None;
             state.pressed = None;
             state.focus = 0;
          });
          redraw(hwnd);
          thread::spawn(move || {
-            let result = actions::run(task);
+            let launch = actions::open(action == Action::Open, action == Action::Show);
+            if let Ok(mut slot) = UPDATE_RESULT.lock() {
+               *slot = Some(Ok(Outcome::Launched(launch)));
+            }
+            // SAFETY: the worker posts a notification, never a pointer.
+            unsafe { PostMessageW(WINDOW.load(Ordering::Relaxed), WM_APP, 0, 0) };
+         });
+      },
+      Action::Run(task) => {
+         let Some(installed) = with_state(|state| {
+            state.screen = Screen::Busy(task);
+            state.hover = None;
+            state.pressed = None;
+            state.focus = 0;
+            state.installed.clone()
+         }) else { return };
+         redraw(hwnd);
+         thread::spawn(move || {
+            let result = actions::run_checked(task, Some(installed.as_deref()));
             if let Ok(mut slot) = RESULT.lock() {
                *slot = Some((task, result));
             }
@@ -998,7 +1070,14 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
       WM_APP => {
          if let Some(result) = UPDATE_RESULT.lock().ok().and_then(|mut slot| slot.take()) {
             with_state(|state| {
+               state.focus = 0;
+               state.hover = None;
+               state.pressed = None;
+               state.installed = actions::installed();
                match result {
+                  Ok(Outcome::Launched(status)) => {
+                     state.screen = Screen::Opened(status);
+                  },
                   Ok(Outcome::Checked(r, true)) => {
                      state.message = format!(
                         "You're running the current {} build ({}).",
@@ -1033,6 +1112,10 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
          let result = RESULT.lock().ok().and_then(|mut slot| slot.take());
          if let Some((task, result)) = result {
             with_state(|state| {
+               state.installed = actions::installed();
+               state.focus = 0;
+               state.hover = None;
+               state.pressed = None;
                match result {
                   Ok(message) => {
                      state.message = message;
@@ -1242,6 +1325,15 @@ mod tests {
          Screen::Busy(Task::Install),
          Screen::Done(Task::Install),
          Screen::Done(Task::Uninstall),
+         Screen::Opening,
+         Screen::ReopenSetup,
+         Screen::Opened(actions::Launch::Hidden),
+         Screen::Opened(actions::Launch::Occupied),
+         Screen::Opened(actions::Launch::Failed),
+         Screen::Opened(actions::Launch::Window),
+         Screen::Opened(actions::Launch::Pending),
+         Screen::Opened(actions::Launch::NoWindow),
+         Screen::Failed(Task::Install),
          Screen::Failed(Task::Uninstall),
       ] {
          for dpi in [96, 120, 144, 192] {
@@ -1253,6 +1345,23 @@ mod tests {
             assert!(rects.iter().all(|r| r.top - body.bottom >= scale(20, dpi)), "{screen:?} at {dpi}");
             assert!(rects.windows(2).all(|pair| pair[0].left > pair[1].right), "{screen:?} at {dpi}");
          }
+      }
+   }
+
+   #[test]
+   fn launch_retry_never_installs_or_starts_two_windows() {
+      use actions::Launch;
+      for result in [Launch::NoWindow, Launch::Failed] {
+         let choices = buttons(Screen::Opened(result));
+         assert!(choices[0].1 == Action::Open);
+         assert!(choices[1].1 == Action::Go(Screen::Update));
+         assert!(!choices.iter().any(|(_, action, _)| matches!(action, Action::Run(_))));
+      }
+      assert!(buttons(Screen::Opened(Launch::Pending))[0].1 == Action::Recheck);
+      assert!(buttons(Screen::Opened(Launch::Hidden))[0].1 == Action::Show);
+      assert!(buttons(Screen::ReopenSetup).iter().all(|(_, action, _)| !matches!(action, Action::Run(_))));
+      for state in [Screen::Opening, Screen::Opened(Launch::Pending), Screen::Opened(Launch::Window), Screen::Opened(Launch::Occupied), Screen::Opened(Launch::Hidden)] {
+         assert!(!buttons(state).iter().any(|(_, action, _)| *action == Action::Open));
       }
    }
 
