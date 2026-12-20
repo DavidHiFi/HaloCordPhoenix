@@ -14,7 +14,8 @@ $identity="$next\halocord\userplugins\second-profile.txt"
 if (Test-Path -LiteralPath $base) { throw 'Second profile already existed.' }
 function Find-Native([string]$Image) {
     Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object {
-        $_.Path -eq $Image -and $_.MainWindowHandle -and $_.Responding
+        $_.Path -eq $Image -and $_.MainWindowHandle -and $_.Responding -and
+        ($_.Modules.ModuleName -contains 'phoenix.dll')
     }
 }
 function Assert-Native([Diagnostics.Process]$Client,[string]$Image,[string]$Loader) {
@@ -57,6 +58,10 @@ try {
         if (Test-Path "$next\halocord\userplugins\first-profile.txt"){throw 'Settings leaked into secondary.'}
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Invoke-Companion $false 0
+        Start-Sleep 6
+        foreach ($native in (Get-Process DiscordDevelopment | Where-Object Path -eq $nextPath)) {
+            "Peer process $($native.Id) handle $($native.MainWindowHandle) runtime $($native.Modules.ModuleName -contains 'phoenix.dll') working bytes $($native.WorkingSet64)"
+        }
         $clients=@(Find-Native $nextPath)
         if ($clients.Count -ne 1) {throw "Expected one second client, found $($clients.Count)."}
         $peer=$clients[0]
@@ -64,7 +69,7 @@ try {
         if ($Primary.Id -eq $peer.Id -or $main -eq $other) {throw 'Same client'}
         "Launch $attempt reached a native window after $($timer.ElapsedMilliseconds) ms."
         Invoke-Companion $false 1
-        Start-Sleep 12
+        Start-Sleep 8
         Assert-Native $Primary $firstPath $dll
         Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
         if ((Get-FileHash $firstPath).Hash -ne (Get-FileHash $nextPath).Hash) {throw 'Phoenix builds differ'}
