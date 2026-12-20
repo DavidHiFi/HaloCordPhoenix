@@ -166,7 +166,7 @@ pub(super) fn refresh(name: &str) {
    crate::modal::force_redraw();
 }
 
-fn page_button(
+pub(super) fn page_button(
    label: &str,
    primary: bool,
    on_press: impl Fn() + Send + Sync + 'static,

@@ -1,6 +1,8 @@
 //! The Sunbird page shell: the content column, the hero card, the tab bar,
 //! and the toolbar shared by the plugins and catalog tabs.
 
+const FLEX_WRAP: u8 = 1;
+
 use std::{
    collections::HashSet,
    ffi::c_void,
@@ -84,7 +86,7 @@ pub(super) fn render(
 }
 
 /// The one card above every tab: which Sunbird this is, what state it is in,
-/// and the two actions that matter everywhere.
+/// and the actions available on every settings tab.
 fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let total = all.len();
    let enabled = all.iter().filter(|plugin| matches!(plugin.state, phoenix_runtime::PluginState::On)).count();
@@ -112,6 +114,18 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    top = b.push_div(top, names);
 
    let mut actions = b.h_row(8.0, false);
+   b.style_div(&mut actions, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
+   #[cfg(windows)]
+   {
+      actions = b.push_button(
+         actions,
+         "halocord-header-clients",
+         "Clients",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ManageClients,
+      );
+   }
    actions = b.push_button(
       actions,
       "sunbird-header-reload",
@@ -223,7 +237,6 @@ pub(super) fn toolbar(
    let mut row = b.h_row(10.0, true);
    // The pickers plus the actions are wider than the page, so the actions
    // fold onto their own line instead of running off the card.
-   const FLEX_WRAP: u8 = 1;
    b.style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
    let mut menus = Vec::new();
    for dropdown in dropdowns {

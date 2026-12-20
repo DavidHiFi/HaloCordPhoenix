@@ -112,17 +112,34 @@ pub(super) fn render_tab(
       })
       .collect();
    let total = kept.len();
+   let root = if !query.trim().is_empty()
+      && ui.filter == PluginFilter::All
+      && ui.source_filter.is_none()
+      && ui.developer_filter.is_none()
+      && matches_query(
+         "user-panel",
+         &[Some("account buttons panel layout configurator controls")],
+         &query,
+      )
+   {
+      let result = b.push_div(root, super::general::panel_card(b));
+      if total == 0 {
+         return result;
+      }
+      result
+   } else {
+      root
+   };
    // This is a built-in action, not a downloadable WASM. Surface it for
    // searches without adding a phantom plugin to the installed count.
    #[cfg(windows)]
    let root = if !query.trim().is_empty()
-      && !halocord_paths::second_client::is_secondary()
       && ui.filter == PluginFilter::All
       && ui.source_filter.is_none()
       && ui.developer_filter.is_none()
       && matches_query(
          "multi-instance",
-         &[Some("multi client second client another account native Phoenix")],
+         &[Some("multi client second client another account native Phoenix clients profiles manage windows")],
          &query,
       )
    {

@@ -1579,6 +1579,8 @@ impl Platform for Desktop {
          return;
       };
       window::start();
+      #[cfg(windows)]
+      gpui::clients::install();
       let _ = std::fs::create_dir_all(state.plugins_dir());
       // Any local process could reach the shell's `/eval` and the session, so
       // it only listens once DevTools is opened, and only for holders of this

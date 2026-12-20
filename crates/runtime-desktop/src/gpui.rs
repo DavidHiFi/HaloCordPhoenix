@@ -49,11 +49,14 @@ use phoenix_sigs::{
 
 mod catalog;
 mod chrome;
+#[cfg(windows)]
+pub(crate) mod clients;
 mod general;
 mod status;
 pub mod hosted;
 mod markup;
 mod page;
+mod panel;
 mod plugin_page;
 mod plugins;
 mod themes;
@@ -615,8 +618,9 @@ pub fn open_sunbird_settings(plugin: Option<&str>) {
 #[derive(Clone)]
 enum Action {
    Health,
+   UserPanel,
    #[cfg(windows)]
-   SecondClient,
+   ManageClients,
    SetTab(Tab),
    SetFilter(PluginFilter),
    ToggleFilterMenu,
@@ -834,19 +838,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
    let _ = std::panic::catch_unwind(move || {
       match action {
          #[cfg(windows)]
-         Action::SecondClient => {
-            if std::thread::Builder::new()
-               .name("halocord-second-client".into())
-               .spawn(|| {
-                  if let Err(why) = halocord_paths::second_client::open(false) {
-                     phoenix_ui_desktop::toast(why);
-                  }
-               })
-               .is_err()
-            {
-               phoenix_ui_desktop::toast("Couldn't start the second client. Try again.");
-            }
-         },
+         Action::ManageClients => clients::show(),
+         Action::UserPanel => panel::show(),
          Action::Health => {
             let snapshot = std::sync::Arc::new(status::Snapshot::capture());
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);

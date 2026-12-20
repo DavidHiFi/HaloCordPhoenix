@@ -297,6 +297,10 @@ fn worker() -> &'static mpsc::Sender<u64> {
          .name("sunbird-header".to_owned())
          .spawn(move || {
             while let Ok(id) = rx.recv() {
+               #[cfg(windows)]
+               if crate::gpui::clients::handle_button(id) {
+                  continue;
+               }
                if id & phoenix_runtime::wasm::OWNED != 0 {
                   phoenix_runtime::wasm_button_pressed(id);
                } else if let Some(engine) = phoenix_runtime::engine() {

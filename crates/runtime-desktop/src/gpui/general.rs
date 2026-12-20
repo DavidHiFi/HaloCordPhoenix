@@ -34,6 +34,7 @@ use super::{
 pub(super) const SERVER_INVITE: &str = "https://discord.gg/PETWgTfS9x";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
+   root = b.push_div(root, panel_card(b));
    let card = b.card(12.0, 16.0, 8.0, 0.20);
    let row = b.action_row(
       "halocord-health",
@@ -47,9 +48,7 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, b.push_div(card, row));
    #[cfg(windows)]
    {
-      if !halocord_paths::second_client::is_secondary() {
-         root = b.push_div(root, second_client_card(b));
-      }
+      root = b.push_div(root, second_client_card(b));
    }
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
@@ -65,17 +64,31 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root
 }
 
+pub(super) fn panel_card(b: &Builder) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let row = b.action_row(
+      "halocord-user-panel",
+      "User panel",
+      "Choose buttons, change their order and adjust the space around your microphone.",
+      "Edit panel",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::UserPanel,
+   );
+   b.push_div(card, row)
+}
+
 #[cfg(windows)]
 pub(super) fn second_client_card(b: &Builder) -> RawDiv {
    let card = b.card(12.0, 16.0, 8.0, 0.20);
    let row = b.action_row(
       "halocord-second-client",
-      "Multi Instance",
-      "Open another HaloCord window with its own Discord sign-in and settings.",
-      "Open second client",
+      "Clients",
+      "Open another window or name a profile. Each window keeps its own Discord sign-in.",
+      "Manage clients",
       BtnVariant::Secondary,
       BtnSize::Medium,
-      Action::SecondClient,
+      Action::ManageClients,
    );
    b.push_div(card, row)
 }

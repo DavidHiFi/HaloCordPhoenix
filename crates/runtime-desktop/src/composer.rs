@@ -19,6 +19,7 @@ use phoenix_sigs::locate::{
    composer::composer_gift,
 };
 
+mod account_fit;
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub mod input;
 
@@ -137,13 +138,11 @@ pub mod buttons {
       },
       ptr,
       sync::{
+         LazyLock,
          Mutex,
          OnceLock,
          PoisonError,
-         atomic::{
-            AtomicBool,
-            Ordering,
-         },
+         atomic::Ordering,
          mpsc,
       },
    };
@@ -180,10 +179,6 @@ pub mod buttons {
       js,
       modal,
    };
-   use phoenix_runtime::wasm::{
-      OWNED,
-      imports,
-   };
 
    /// A plugin button as the render draws it: its icon, else its label, in
    /// its `tint` while it has one.
@@ -203,37 +198,115 @@ pub mod buttons {
       pub active:     bool,
    }
 
-   /// A layout plugin's account row layout, from `ui.set-account-layout`, and
-   /// the id that takes it back.
-   static LAYOUT: Mutex<Option<(u64, phoenix_runtime::AccountLayoutSpec)>> = Mutex::new(None);
-
-   fn layout() -> Option<phoenix_runtime::AccountLayoutSpec> {
-      LAYOUT
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .as_ref()
-         .map(|(_, layout)| layout.clone())
+   #[derive(Default)]
+   struct Account {
+      buttons:       Vec<Button>,
+      /// Indices in display order, with the ones that prefer the inline row
+      /// marked. Rebuilt when membership or layout changes.
+      visible:       Vec<(usize, bool)>,
+      layout:        AccountLayoutSpec,
+      layout_id:     Option<u64>,
+      file_above:    bool,
+      file_chevrons: bool,
+      file_order:    Vec<String>,
+      file_inline:   Vec<String>,
    }
 
+   impl Account {
+      fn refresh(&mut self) {
+         let split = self.layout.above.unwrap_or(self.file_above);
+         self.visible.clear();
+         self
+            .visible
+            .extend(self.buttons.iter().enumerate().filter_map(|(i, button)| {
+               if self.layout.hidden.contains(&button.owner) {
+                  return None;
+               }
+               let inline = !split || self.file_inline.contains(&button.owner);
+               Some((i, inline))
+            }));
+         self.visible.sort_by_key(|&(i, _)| {
+            let owner = &self.buttons[i].owner;
+            (
+               rank(&self.layout.order, owner),
+               rank(&self.file_order, owner),
+            )
+         });
+         #[cfg(x86_desktop)]
+         CHEVRONS_HIDDEN.store(self.hide_chevrons(), Ordering::Release);
+      }
+
+      fn hide_chevrons(&self) -> bool {
+         self.layout.hide_chevrons.unwrap_or(self.file_chevrons)
+      }
+
+      #[cfg(any(windows, test))]
+      fn owners(&self) -> Vec<String> {
+         let mut owners: Vec<_> = self
+            .buttons
+            .iter()
+            .map(|button| button.owner.as_str())
+            .filter(|owner| !owner.is_empty())
+            .collect();
+         owners.sort_unstable();
+         owners.dedup();
+         owners.into_iter().map(str::to_owned).collect()
+      }
+
+      fn rows(&self, mut space: InlineSpace) -> impl Iterator<Item = (AccountRow, &Button)> {
+         self.visible.iter().map(move |&(i, inline)| {
+            let button = &self.buttons[i];
+            // Text labels can be wider than an icon slot, so they use the
+            // wrapping row, where their hit areas have room.
+            let row = if inline && button.icon.is_some() && space.place() {
+               AccountRow::Inline
+            } else {
+               AccountRow::Above
+            };
+            (row, button)
+         })
+      }
+
+      fn inline_space(&self, sizes: &AccountSizes) -> InlineSpace {
+         InlineSpace::new(
+            crate::sidebar::sidebar_width(),
+            crate::sidebar::inset(),
+            sizes.side(),
+            sizes.gap,
+            sizes.native_side(),
+            self.hide_chevrons() && cfg!(x86_desktop),
+         )
+      }
+   }
+
+   static ACCOUNT: LazyLock<Mutex<Account>> = LazyLock::new(Mutex::default);
+   // Div::id can be called while our buttons are being built under ACCOUNT.
+   #[cfg(x86_desktop)]
+   static CHEVRONS_HIDDEN: std::sync::atomic::AtomicBool =
+      std::sync::atomic::AtomicBool::new(false);
+
    /// Lays the account row out as `layout` says, as layout `id`.
-   pub fn set_layout(id: u64, layout: phoenix_runtime::AccountLayoutSpec) {
-      let mut held = LAYOUT.lock().unwrap_or_else(PoisonError::into_inner);
-      if held.as_ref().is_some_and(|(_, known)| *known == layout) {
-         *held = Some((id, layout));
+   pub fn set_layout(id: u64, layout: AccountLayoutSpec) {
+      let mut account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      account.layout_id = Some(id);
+      if account.layout == layout {
          return;
       }
-      *held = Some((id, layout));
-      drop(held);
+      account.layout = layout;
+      account.refresh();
+      drop(account);
       log::info!("account buttons: a plugin set the layout");
       crate::user_panel::redraw();
    }
 
    /// Brings the file's layout back if layout `id` is the one showing.
    pub fn clear_layout(id: u64) {
-      let mut held = LAYOUT.lock().unwrap_or_else(PoisonError::into_inner);
-      if held.as_ref().is_some_and(|(known, _)| *known == id) {
-         *held = None;
-         drop(held);
+      let mut account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      if account.layout_id == Some(id) {
+         account.layout_id = None;
+         account.layout = AccountLayoutSpec::default();
+         account.refresh();
+         drop(account);
          log::info!("account buttons: back to the file's layout");
          crate::user_panel::redraw();
       }
@@ -249,13 +322,14 @@ pub mod buttons {
    }
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
-   static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 
-   fn list(place: Place) -> &'static Mutex<Vec<Button>> {
-      match place {
-         Place::Composer => &BUTTONS,
-         Place::Account => &ACCOUNT,
-      }
+   /// Owners with a registered account button, including ones the layout hides.
+   #[cfg(windows)]
+   pub(crate) fn account_owners() -> Vec<String> {
+      ACCOUNT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .owners()
    }
 
    type RenderFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> RawAnyElement;
@@ -265,24 +339,40 @@ pub mod buttons {
    /// Adds or replaces the button with `button.id` in `place` and redraws if
    /// it changed.
    pub fn set(place: Place, button: Button) {
-      let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
-      match buttons.iter_mut().find(|known| known.id == button.id) {
-         Some(known) if *known == button => return,
-         Some(known) => *known = button,
-         None => {
-            buttons.push(button);
-            if place == Place::Account {
-               let order = ORDER.lock().unwrap_or_else(PoisonError::into_inner);
-               // Stable, so buttons the layout doesn't name keep their mount
-               // order, after the named ones.
-               buttons.sort_by_key(|button| rank(&order, &button.owner));
+      match place {
+         Place::Composer => {
+            let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
+            if upsert(&mut buttons, button).is_some() {
+               drop(buttons);
+               invalidate_composers();
+            }
+         },
+         Place::Account => {
+            let mut account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(membership_changed) = upsert(&mut account.buttons, button) {
+               if membership_changed {
+                  account.refresh();
+               }
+               drop(account);
+               crate::user_panel::redraw();
             }
          },
       }
-      drop(buttons);
-      match place {
-         Place::Composer => invalidate_composers(),
-         Place::Account => crate::user_panel::redraw(),
+   }
+
+   /// None if unchanged, otherwise whether the owner's place may have changed.
+   fn upsert(buttons: &mut Vec<Button>, button: Button) -> Option<bool> {
+      match buttons.iter_mut().find(|known| known.id == button.id) {
+         Some(known) if *known == button => None,
+         Some(known) => {
+            let owner_changed = known.owner != button.owner;
+            *known = button;
+            Some(owner_changed)
+         },
+         None => {
+            buttons.push(button);
+            Some(true)
+         },
       }
    }
 
@@ -297,20 +387,6 @@ pub mod buttons {
    pub fn account_hooked() -> bool {
       ORIG_ID.get().is_some() && crate::user_panel::hooked()
    }
-
-   /// Whether the account buttons go in a row of their own above the account
-   /// row (the "all top" layout of Halo's old client), so the row keeps the
-   /// name and status.
-   static ABOVE: AtomicBool = AtomicBool::new(false);
-   /// Whether the account row's device-menu chevrons stay hidden, from a
-   /// line `chevrons=hide` in the same file.
-   static CHEVRONS_HIDDEN: AtomicBool = AtomicBool::new(false);
-   /// The plugins whose account buttons come first, left to right, from a
-   /// line `order=name,name` in the same file.
-   static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
-   /// Owners that stay beside the native voice controls when other buttons
-   /// go above the account row.
-   static INLINE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
    /// Where `owner`'s account buttons go: its place in `order`, else last.
    fn rank(order: &[String], owner: &str) -> usize {
@@ -335,29 +411,34 @@ pub mod buttons {
       let names = text
          .lines()
          .find_map(|line| line.trim().strip_prefix(key))?;
-      Some(
-         names
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect(),
-      )
+      let mut owners = Vec::new();
+      for name in names.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+         let name = match name {
+            "hc-stereo-mode" => "hc-stereo-loader",
+            owner => owner,
+         };
+         if !owners.contains(&name) {
+            owners.push(name);
+         }
+      }
+      Some(owners.into_iter().map(str::to_owned).collect())
    }
 
-   /// What turns [`ABOVE`] on, in Sunbird's home: a line `above=1`.
+   /// The account button defaults in Sunbird's home.
    const LAYOUT_FILE: &str = "account-buttons.conf";
 
-   /// Reads where the account buttons go, from [`crate::prepare`]. In the
-   /// account row unless [`LAYOUT_FILE`] says `above=1`.
+   /// Reads the account button preferences, from [`crate::prepare`].
    pub fn read_layout(home: &std::path::Path) {
       let text = std::fs::read_to_string(home.join(LAYOUT_FILE)).unwrap_or_default();
       let on = text.lines().any(|line| line.trim() == "above=1");
       let chevrons = text.lines().any(|line| line.trim() == "chevrons=hide");
-      ABOVE.store(on, Ordering::Release);
-      CHEVRONS_HIDDEN.store(chevrons, Ordering::Release);
-      *ORDER.lock().unwrap_or_else(PoisonError::into_inner) = parse_order(&text);
-      *INLINE.lock().unwrap_or_else(PoisonError::into_inner) = parse_inline(&text);
+      let mut account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      account.file_above = on;
+      account.file_chevrons = chevrons;
+      account.file_order = parse_order(&text);
+      account.file_inline = parse_inline(&text);
+      account.refresh();
+      drop(account);
       log::info!(
          "account buttons: {}{}",
          if on { "in a row above the account row" } else { "in the account row" },
@@ -365,72 +446,57 @@ pub mod buttons {
       );
    }
 
-   /// Whether this frame draws the account buttons in a row above the account
-   /// row: the layout says so and a plugin has one.
+   /// Whether a button belongs in the row above the account, by preference
+   /// or because the inline row ran out of room.
    pub fn above() -> bool {
-      let layout = layout().unwrap_or_default();
-      above_on(&layout) && has_account_buttons(AccountRow::Above, &layout, true)
+      let account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      let above = account
+         .rows(INLINE_DRAWN.get())
+         .any(|(row, _)| row == AccountRow::Above);
+      if !above {
+         INLINE_DRAWN.set(InlineSpace::EMPTY);
+      }
+      above
    }
 
-   fn above_on(layout: &phoenix_runtime::AccountLayoutSpec) -> bool {
-      layout
-         .above
-         .unwrap_or_else(|| ABOVE.load(Ordering::Acquire))
-   }
-
-   #[derive(Clone, Copy, PartialEq, Eq)]
+   #[derive(Clone, Copy, Debug, PartialEq, Eq)]
    enum AccountRow {
       Inline,
       Above,
    }
 
    impl AccountRow {
-      fn shows(
-         self,
-         owner: &str,
-         layout: &phoenix_runtime::AccountLayoutSpec,
-         split: bool,
-         inline: &[String],
-      ) -> bool {
-         let row = if split && !inline.iter().any(|name| name == owner) {
-            Self::Above
-         } else {
-            Self::Inline
-         };
-         self == row && !layout.hidden.iter().any(|name| name == owner)
-      }
-
       fn trailing_gap(self, sizes: &AccountSizes) -> Option<u64> {
          (self == Self::Inline).then(|| sizes.gap_length())
       }
    }
 
-   fn has_account_buttons(
-      row: AccountRow,
-      layout: &phoenix_runtime::AccountLayoutSpec,
-      split: bool,
-   ) -> bool {
-      let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
-      let inline = INLINE.lock().unwrap_or_else(PoisonError::into_inner);
-      buttons
-         .iter()
-         .any(|button| row.shows(&button.owner, layout, split, &inline))
-   }
-
    /// The colour behind the row of buttons above the account row, when a
    /// layout plugin set one.
    pub fn panel_background() -> Option<u32> {
-      layout().and_then(|layout| layout.panel_background)
+      ACCOUNT
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .layout
+         .panel_background
    }
 
    /// Stops drawing the buttons `ids`, wherever they are.
    pub fn remove(ids: &[u64]) {
-      let [composer_changed, account_changed] = [Place::Composer, Place::Account].map(|place| {
-         let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
+      let remove = |buttons: &mut Vec<Button>| {
          let before = buttons.len();
          buttons.retain(|button| !ids.contains(&button.id));
          buttons.len() != before
-      });
+      };
+      let composer_changed = remove(&mut BUTTONS.lock().unwrap_or_else(PoisonError::into_inner));
+      let account_changed = {
+         let mut account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+         let changed = remove(&mut account.buttons);
+         if changed {
+            account.refresh();
+         }
+         changed
+      };
       if account_changed {
          crate::user_panel::redraw();
       }
@@ -531,6 +597,9 @@ pub mod buttons {
    thread_local! {
       /// Whether this thread is inside the chat bar's render.
       static IN_BAR: Cell<bool> = const { Cell::new(false) };
+      /// The inline allocation used by this render. If the mic anchor was
+      /// absent, the wrapping row draws every visible account action.
+      static INLINE_DRAWN: Cell<InlineSpace> = const { Cell::new(InlineSpace::EMPTY) };
    }
 
    /// The emoji button's wrapper, which the plugin buttons join.
@@ -539,7 +608,7 @@ pub mod buttons {
    /// account buttons go ahead of.
    const ACCOUNT_ANCHOR: &[u8] = b"account-input-pair";
    /// The account row's buttons are 2rem boxes around 1.25rem icons.
-   const ACCOUNT_PAD_REMS: f32 = 0.375;
+   const ACCOUNT_SIDE_REMS: f32 = 2.0;
    const ACCOUNT_GAP_REMS: f32 = 0.5;
    /// The chat bar's icons sit 2.5rem apart, so they follow Discord's zoom:
    /// 1.25rem boxes with 1.25rem between ours, and less before the emoji
@@ -628,14 +697,7 @@ pub mod buttons {
    /// hooks the `Div::id` that names them.
    #[cfg(x86_desktop)]
    pub fn chevrons_hidden() -> bool {
-      hide_chevrons(layout().as_ref())
-   }
-
-   #[cfg(x86_desktop)]
-   fn hide_chevrons(layout: Option<&phoenix_runtime::AccountLayoutSpec>) -> bool {
-      layout
-         .and_then(|layout| layout.hide_chevrons)
-         .unwrap_or_else(|| CHEVRONS_HIDDEN.load(Ordering::Acquire))
+      CHEVRONS_HIDDEN.load(Ordering::Acquire)
    }
 
    /// Whether `Div::id` is hooked, which `phoenix.ui.addUserPanel` draws
@@ -700,26 +762,28 @@ pub mod buttons {
    }
 
    fn draw_account_row(row: AccountRow) -> Option<RawDiv> {
-      let layout = layout().unwrap_or_default();
-      let split = above_on(&layout) && crate::user_panel::hooked();
-      let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
-      let mut shown: Vec<&Button> = {
-         let inline = INLINE.lock().unwrap_or_else(PoisonError::into_inner);
-         buttons
-            .iter()
-            .filter(|button| row.shows(&button.owner, &layout, split, &inline))
-            .collect()
-      };
-      if shown.is_empty() {
+      const FLEX_WRAP: u8 = 1;
+      const CENTER: u8 = 4;
+      const OVERFLOW_HIDDEN: u8 = 2;
+      let account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      let layout = &account.layout;
+      let sizes = AccountSizes::of(layout);
+      if account.visible.is_empty() {
          return None;
       }
-      if !layout.order.is_empty() {
-         // Stable, so buttons the layout doesn't name stay after the named
-         // ones in the order they had.
-         shown.sort_by_key(|button| rank(&layout.order, &button.owner));
-      }
-      let sizes = AccountSizes::of(&layout);
+      let space = match row {
+         AccountRow::Inline => account.inline_space(&sizes),
+         AccountRow::Above => INLINE_DRAWN.replace(InlineSpace::EMPTY),
+      };
+      let mut shown = account
+         .rows(space)
+         .filter_map(|(place, button)| (place == row).then_some(button))
+         .peekable();
+      shown.peek()?;
       let gap = sizes.gap_length();
+      let icon = gpui_rems(sizes.icon);
+      let pad = gpui_rems(sizes.pad);
+      let side = gpui_rems(sizes.side());
       let mut ours = h_row(0.0, false)?;
       style_div(&mut ours, |s| {
          s.lengths(&s.at.gap, gap);
@@ -728,6 +792,10 @@ pub mod buttons {
             // buttons, even when there is just one plug-in button.
             s.length(s.at.padding[1], trailing);
             s.float(s.at.flex_shrink, 0.0);
+         } else {
+            s.length(s.at.size[0], W_FULL);
+            s.length(s.at.min_size[0], gpui_px(0.0));
+            s.set(s.at.flex_wrap, FLEX_WRAP);
          }
       });
       for button in shown {
@@ -739,33 +807,49 @@ pub mod buttons {
                .filter(|_| layout.colorful.contains(&button.owner)),
             hover:       layout.hover,
          };
-         if let Some(cell) =
-            icon_button_with(button, gpui_rems(sizes.icon), gpui_rems(sizes.pad), &look)
-         {
+         if let Some(mut cell) = icon_button_with(button, icon, pad, &look) {
+            style_div(&mut cell, |s| {
+               s.set(s.at.justify_content, CENTER);
+               if button.icon.is_some() {
+                  s.lengths(&s.at.size, side);
+                  s.lengths(&s.at.min_size, side);
+                  s.float(s.at.flex_shrink, 0.0);
+               } else {
+                  s.length(s.at.min_size[0], gpui_px(0.0));
+                  s.length(s.at.min_size[1], side);
+                  s.length(s.at.max_size[0], W_FULL);
+                  s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+               }
+            });
             ours = push_cell(ours, cell, button, "sunbird-account");
          }
       }
-      drop(buttons);
+      if row == AccountRow::Inline {
+         INLINE_DRAWN.set(space);
+      }
       Some(ours)
    }
 
-   /// Applies the inline row's dimensions to the native voice controls when
+   /// Applies the account row's dimensions to the native controls when
    /// the device menus are hidden. Called by both forms of `Div::id`.
    #[cfg(x86_desktop)]
    pub(crate) fn fit_account_control(id: &[u8], div: &mut RawDiv) {
       const CENTER: u8 = 4;
       let pair = matches!(id, ACCOUNT_ANCHOR | b"account-output-pair");
-      if !pair && !matches!(id, b"user-panel-mute" | b"user-panel-deafen") {
-         return;
-      }
-      let layout = layout().unwrap_or_default();
-      if !hide_chevrons(Some(&layout))
-         || !has_account_buttons(AccountRow::Inline, &layout, above_on(&layout))
+      if !pair
+         && !matches!(
+            id,
+            b"user-panel-mute" | b"user-panel-deafen" | b"settings-button"
+         )
       {
          return;
       }
-      let sizes = AccountSizes::of(&layout);
-      let Some(side) = sizes.native_side_length() else {
+      let account = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
+      if !account.hide_chevrons() || account.visible.is_empty() {
+         return;
+      }
+      let sizes = AccountSizes::of(&account.layout);
+      let Some(side) = account.inline_space(&sizes).native_side().map(gpui_rems) else {
          return;
       };
       style_div(div, |s| {
@@ -781,6 +865,7 @@ pub mod buttons {
             s.lengths(&s.at.size, side);
             s.lengths(&s.at.min_size, side);
             s.lengths(&s.at.max_size, side);
+            s.lengths(&s.at.padding, gpui_px(0.0));
             s.set(s.at.justify_content, CENTER);
          }
       });
@@ -798,12 +883,13 @@ pub mod buttons {
    impl AccountSizes {
       /// The layout's px sizes at 100% zoom (16px a rem), else the account
       /// row's own: 1.25rem icons in 2rem boxes, 0.5rem apart.
-      fn of(layout: &phoenix_runtime::AccountLayoutSpec) -> Self {
+      fn of(layout: &AccountLayoutSpec) -> Self {
          const PX_PER_REM: f32 = 16.0;
          let icon = layout.icon_size.map_or(ICON_REMS, |px| px / PX_PER_REM);
-         let pad = layout
+         let side = layout
             .button_size
-            .map_or(ACCOUNT_PAD_REMS, |px| ((px / PX_PER_REM - icon) / 2.0).max(0.0));
+            .map_or(ACCOUNT_SIDE_REMS, |px| px / PX_PER_REM);
+         let pad = ((side - icon) / 2.0).max(0.0);
          Self {
             icon,
             pad,
@@ -812,11 +898,14 @@ pub mod buttons {
          }
       }
 
-      #[cfg(any(x86_desktop, test))]
-      fn native_side_length(&self) -> Option<u64> {
-         let side = self.pad.mul_add(2.0, self.icon);
+      fn side(&self) -> f32 {
+         self.pad.mul_add(2.0, self.icon)
+      }
+
+      fn native_side(&self) -> Option<f32> {
+         let side = self.side();
          // A custom plug-in box can be smaller than the native glyph.
-         (side >= ICON_REMS).then(|| gpui_rems(side))
+         (side >= ICON_REMS).then_some(side)
       }
 
       fn gap_length(&self) -> u64 {
@@ -1232,6 +1321,10 @@ pub mod buttons {
             .name("sunbird-composer".to_owned())
             .spawn(move || {
                while let Ok(id) = rx.recv() {
+                  #[cfg(windows)]
+                  if crate::gpui::clients::handle_button(id) {
+                     continue;
+                  }
                   if id & OWNED != 0 {
                      imports::pressed(id);
                   } else if let Some(engine) = phoenix_runtime::engine() {
@@ -1248,8 +1341,11 @@ pub mod buttons {
       use phoenix_runtime::AccountLayoutSpec;
 
       use super::{
+         Account,
          AccountRow,
          AccountSizes,
+         Button,
+         InlineSpace,
          gpui_rems,
          parse_inline,
          parse_order,
@@ -1294,28 +1390,53 @@ pub mod buttons {
       }
 
       #[test]
+      fn legacy_stereo_owner_preserves_the_first_position() {
+         assert_eq!(
+            parse_order("order=hc-stereo-mode, hc-fake-voice, hc-stereo-loader, hc-fake-voice"),
+            ["hc-stereo-loader", "hc-fake-voice"]
+         );
+         assert_eq!(
+            parse_inline("inline=hc-fake-voice, hc-stereo-loader, hc-stereo-mode"),
+            ["hc-fake-voice", "hc-stereo-loader"]
+         );
+      }
+
+      #[test]
       fn inline_selection_keeps_fake_voice_beside_mute_without_duplicate_buttons() {
          let inline = parse_inline("above=1\n");
          assert_eq!(inline, ["hc-fake-voice"]);
-         for split in [false, true] {
-            let layout = AccountLayoutSpec {
+         let mut account = Account {
+            buttons: vec![
+               account_button(1, "hc-fake-voice", true),
+               account_button(2, "hc-fake-voice", true),
+               account_button(3, "other", true),
+               account_button(4, "hidden", true),
+            ],
+            layout: AccountLayoutSpec {
                hidden: vec!["hidden".to_owned()],
                ..Default::default()
+            },
+            file_inline: inline,
+            ..Default::default()
+         };
+         for split in [false, true] {
+            account.file_above = split;
+            account.refresh();
+            let room = InlineSpace::new(Some(500.0), 0.0, 2.0, 0.5, Some(2.0), true);
+            let rows: Vec<_> = account
+               .rows(room)
+               .map(|(row, button)| (row, button.id))
+               .collect();
+            let other = if split {
+               AccountRow::Above
+            } else {
+               AccountRow::Inline
             };
-            for (owner, inline_shown, above_shown) in [
-               ("hc-fake-voice", true, false),
-               ("other", !split, split),
-               ("hidden", false, false),
-            ] {
-               assert_eq!(
-                  AccountRow::Inline.shows(owner, &layout, split, &inline),
-                  inline_shown
-               );
-               assert_eq!(
-                  AccountRow::Above.shows(owner, &layout, split, &inline),
-                  above_shown
-               );
-            }
+            assert_eq!(rows, [
+               (AccountRow::Inline, 1),
+               (AccountRow::Inline, 2),
+               (other, 3)
+            ]);
          }
          assert!(parse_inline("above=1\ninline=\n").is_empty());
          assert_eq!(parse_inline("inline= hc-fake-voice, other ,"), [
@@ -1324,13 +1445,77 @@ pub mod buttons {
          ]);
       }
 
+      fn account_button(id: u64, owner: &str, icon: bool) -> Button {
+         Button {
+            id,
+            owner: owner.to_owned(),
+            label: "Button".to_owned(),
+            tint: None,
+            background: None,
+            icon: icon.then_some("icon"),
+            active: false,
+         }
+      }
+
+      #[test]
+      fn crowded_panel_wraps_every_extra_action_in_layout_order() {
+         let mut account = Account {
+            buttons: vec![
+               account_button(1, "camera", true),
+               account_button(2, "hc-fake-voice", true),
+               account_button(3, "hc-fake-voice", true),
+               account_button(4, "label-only", false),
+            ],
+            layout: AccountLayoutSpec {
+               order: vec!["label-only".to_owned(), "hc-fake-voice".to_owned()],
+               ..Default::default()
+            },
+            ..Default::default()
+         };
+         account
+            .buttons
+            .extend((5..=16).map(|id| account_button(id, "other", true)));
+         account.refresh();
+
+         let room = InlineSpace::new(Some(280.0), 0.0, 2.0, 0.5, Some(2.0), true);
+         let (inline, above): (Vec<_>, Vec<_>) = account
+            .rows(room)
+            .partition(|(row, _)| *row == AccountRow::Inline);
+         let ids =
+            |rows: Vec<(_, &Button)>| rows.into_iter().map(|(_, b)| b.id).collect::<Vec<_>>();
+         assert_eq!(ids(inline), [2, 3]);
+         assert_eq!(
+            ids(above),
+            [4, 1].into_iter().chain(5..=16).collect::<Vec<_>>()
+         );
+      }
+
+      #[test]
+      fn panel_editor_lists_each_nonempty_owner_even_when_hidden() {
+         let mut account = Account {
+            buttons: vec![
+               account_button(1, "hidden", true),
+               account_button(2, "fake-voice", true),
+               account_button(3, "fake-voice", true),
+               account_button(4, "", true),
+            ],
+            layout: AccountLayoutSpec {
+               hidden: vec!["hidden".to_owned()],
+               ..Default::default()
+            },
+            ..Default::default()
+         };
+         account.refresh();
+         assert_eq!(account.owners(), ["fake-voice", "hidden"]);
+      }
+
       #[test]
       fn one_inline_icon_uses_the_voice_gap_even_without_a_sibling() {
          let sizes = AccountSizes::of(&AccountLayoutSpec {
             gap: Some(6.0),
             ..Default::default()
          });
-         assert_eq!(sizes.native_side_length(), Some(gpui_rems(2.0)));
+         assert_eq!(sizes.native_side(), Some(2.0));
          assert_eq!(sizes.gap_length(), gpui_rems(0.375));
          assert_eq!(
             AccountRow::Inline.trailing_gap(&sizes),
@@ -1360,7 +1545,7 @@ pub mod buttons {
             let icon = pixels(gpui_rems(sizes.icon));
             let pad = pixels(gpui_rems(sizes.pad));
             let plugin_side = pad.mul_add(2.0, icon);
-            let native_side = pixels(sizes.native_side_length().unwrap());
+            let native_side = pixels(gpui_rems(sizes.native_side().unwrap()));
             let gap = pixels(sizes.gap_length());
             let leading_gap = pixels(AccountRow::Inline.trailing_gap(&sizes).unwrap());
             let fake_mute = plugin_side / 2.0;
@@ -1381,7 +1566,7 @@ pub mod buttons {
             button_size: Some(14.0),
             ..Default::default()
          });
-         assert_eq!(sizes.native_side_length(), None);
+         assert_eq!(sizes.native_side(), None);
       }
    }
 }
