@@ -778,12 +778,14 @@ struct RenderFrame {
 }
 
 struct ModalState {
-   stable_page: Option<u64>,
-   on_close:    Option<PageClose>,
-   active:      Option<ActiveModal>,
-   closing:     Option<ActiveModal>,
-   transition:  Option<Transition>,
-   instance_id: u64,
+   view:            u64,
+   widgets_changed: bool,
+   stable_page:     Option<u64>,
+   on_close:        Option<PageClose>,
+   active:          Option<ActiveModal>,
+   closing:         Option<ActiveModal>,
+   transition:      Option<Transition>,
+   instance_id:     u64,
 }
 
 impl ModalState {
@@ -825,6 +827,7 @@ impl ModalState {
       if !self.contains_page(id) {
          return false;
       }
+      self.widgets_changed = true;
       self.on_close = None;
       if let Some(
          ActiveModal::Choice { under, .. }
@@ -864,6 +867,7 @@ impl ModalState {
          ) if slot.0 == current => {
             *slot = (next, spec);
             self.stable_page = Some(next);
+            self.widgets_changed = true;
             true
          },
          _ => self.advance(current, next, spec),
@@ -876,17 +880,25 @@ impl ModalState {
       }
       self.active = Some(ActiveModal::Page { id: next, spec });
       self.stable_page = Some(next);
+      self.navigate();
       true
+   }
+
+   fn navigate(&mut self) {
+      self.view = self.view.wrapping_add(1);
+      self.widgets_changed = true;
    }
 
    const fn empty() -> Self {
       Self {
-         stable_page: None,
-         on_close:    None,
-         active:      None,
-         closing:     None,
-         transition:  None,
-         instance_id: 0,
+         view:            0,
+         widgets_changed: false,
+         stable_page:     None,
+         on_close:        None,
+         active:          None,
+         closing:         None,
+         transition:      None,
+         instance_id:     0,
       }
    }
 
@@ -906,6 +918,7 @@ impl ModalState {
    }
 
    fn open(&mut self, modal: ActiveModal, now: Instant) {
+      self.navigate();
       if self.active.is_none() {
          if let Some(tr) = self.transition {
             let (pos, vel, _) = tr.sample(now);
@@ -923,6 +936,7 @@ impl ModalState {
       let Some(taken) = self.active.take() else {
          return false;
       };
+      self.navigate();
       if let Some(restored) = uncover(&taken) {
          self.active = Some(restored);
          self.closing = None;
@@ -967,6 +981,7 @@ impl ModalState {
       });
       if settled {
          self.closing = None;
+         self.widgets_changed = true;
          self.transition = None;
          return None;
       }
@@ -1152,6 +1167,7 @@ static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
 /// be filled from its section's `initial`.
 struct PageFieldState {
    entity:   RawEntity,
+   style:    FieldStyle,
    seen:     String,
    refill:   bool,
    revision: u64,
@@ -1159,9 +1175,151 @@ struct PageFieldState {
    written:  Option<String>,
 }
 
-/// Page text boxes by section id, kept while Discord runs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FieldStyle {
+   multiline:   bool,
+   placeholder: &'static str,
+}
+
+/// Native entities remain owned by the desktop. Keep only the reusable
+/// handle, never a removed field's draft, revision or delivery flags.
 static PAGE_FIELDS: LazyLock<Mutex<HashMap<String, PageFieldState>>> =
    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+type SpareFields = HashMap<FieldStyle, Vec<RawEntity>>;
+static SPARE_FIELDS: LazyLock<Mutex<SpareFields>> = LazyLock::new(Mutex::default);
+
+type WidgetKey = (u64, u32);
+
+/// GPUI interns control names permanently. Name a physical slot once,
+/// while keying actual input and callbacks by their original page and node.
+#[derive(Default)]
+struct WidgetSlots {
+   live:  HashMap<WidgetKey, usize>,
+   spare: Vec<usize>,
+}
+
+impl WidgetSlots {
+   fn slot(&mut self, key: WidgetKey) -> usize {
+      let next = self.live.len();
+      *self
+         .live
+         .entry(key)
+         .or_insert_with(|| self.spare.pop().unwrap_or(next))
+   }
+
+   fn retain(&mut self, present: &BTreeSet<WidgetKey>) {
+      self.live.retain(|key, slot| {
+         if present.contains(key) {
+            return true;
+         }
+         self.spare.push(*slot);
+         false
+      });
+   }
+}
+
+static WIDGET_SLOTS: LazyLock<Mutex<WidgetSlots>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct PageWidgets {
+   fields:   BTreeSet<String>,
+   controls: BTreeSet<WidgetKey>,
+   sliders:  BTreeSet<String>,
+}
+
+impl PageWidgets {
+   fn collect(&mut self, page: u64, node: &PageNode) {
+      match &node.kind {
+         PageKind::Input { .. } => {
+            self.fields.insert(tree_key(page, node.key));
+         },
+         PageKind::Slider { .. } => {
+            self.sliders.insert(tree_key(page, node.key));
+         },
+         _ => {
+            self.controls.insert((page, node.key));
+         },
+      }
+      for child in &node.children {
+         self.collect(page, child);
+      }
+   }
+
+   fn recycle_removed(self) {
+      WIDGET_SLOTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .retain(&self.controls);
+      OPEN_SELECTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .retain(|key| self.controls.contains(key));
+      {
+         let mut sliders = PAGE_SLIDERS.lock().unwrap_or_else(PoisonError::into_inner);
+         let PageSliders { live, free } = &mut *sliders;
+         live.retain(|id, slider| {
+            if self.sliders.contains(id) {
+               return true;
+            }
+            free.push(slider.entity);
+            false
+         });
+      }
+      let mut live = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      let mut spare = SPARE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      self.recycle_fields(&mut live, &mut spare);
+   }
+
+   fn recycle_fields(&self, live: &mut HashMap<String, PageFieldState>, spare: &mut SpareFields) {
+      live.retain(|id, field| {
+         if self.fields.contains(id) {
+            return true;
+         }
+         spare.entry(field.style).or_default().push(field.entity);
+         false
+      });
+   }
+}
+
+impl ModalState {
+   /// Visit a changed layout once, never on every animation frame. A
+   /// covered or still-closing editor keeps its controls until it is gone.
+   fn changed_widgets(&mut self) -> Option<PageWidgets> {
+      if !std::mem::take(&mut self.widgets_changed) {
+         return None;
+      }
+      let mut out = PageWidgets::default();
+      let spec = match self.active.as_ref().or(self.closing.as_ref()) {
+         Some(
+            ActiveModal::Page { spec, .. }
+            | ActiveModal::Choice {
+               under: Some((_, spec)),
+               ..
+            }
+            | ActiveModal::InstallUrl(InstallUrlModal {
+               under: Some((_, spec)),
+               ..
+            })
+            | ActiveModal::CodeEditor(CodeEditorModal {
+               under: Some((_, spec)),
+               ..
+            }),
+         ) => spec,
+         _ => return Some(out),
+      };
+      for section in &spec.sections {
+         match section {
+            ModalSection::Field { id, .. } => {
+               out.fields.insert(id.clone());
+            },
+            ModalSection::Tree { page, root, .. } => out.collect(*page, root),
+            _ => {},
+         }
+      }
+      Some(out)
+   }
+}
 
 /// A page slider's `Entity<SliderState>`, the range and value the plugin
 /// last set, and the value last seen in the state.
@@ -1247,20 +1405,31 @@ fn ensure_page_field(
    multiline: bool,
    placeholder: &'static str,
 ) -> Option<RawEntity> {
-   let existing = PAGE_FIELDS
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .get(id)
-      .map(|field| field.entity);
-   if let Some(entity) = existing {
-      return Some(entity);
-   }
+   let style = FieldStyle {
+      multiline,
+      placeholder,
+   };
+   let recycled = {
+      let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(field) = fields.get(id)
+         && field.style == style
+      {
+         return Some(field.entity);
+      }
+      let mut spare = SPARE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
+      if let Some(field) = fields.remove(id) {
+         spare.entry(field.style).or_default().push(field.entity);
+      }
+      spare.get_mut(&style).and_then(Vec::pop)
+   };
    // SAFETY: called from a GPUI callback with live `app` and `window`.
-   let entity = unsafe { new_field_entity(app, window, multiline, placeholder) }?;
+   let entity =
+      recycled.or_else(|| unsafe { new_field_entity(app, window, multiline, placeholder) })?;
    {
       let mut fields = PAGE_FIELDS.lock().unwrap_or_else(PoisonError::into_inner);
       fields.entry(id.to_owned()).or_insert(PageFieldState {
          entity,
+         style,
          seen: String::new(),
          refill: true,
          revision: 0,
@@ -1352,12 +1521,28 @@ enum ModalAction {
 // queued clicks operate on a different button in the next frame.
 #[derive(Default)]
 struct FrameActions {
+   view:    u64,
    base:    u64,
    page:    Option<u64>,
    entries: Vec<ModalAction>,
 }
 
 impl FrameActions {
+   fn bind(&mut self, view: u64, page: Option<u64>) {
+      if self.view != view {
+         self.clear();
+         self.view = view;
+      }
+      self.begin(page);
+   }
+
+   fn visible(&self, state: &ModalState, id: u64) -> Option<ModalAction> {
+      if self.view != state.view || state.active.is_none() {
+         return None;
+      }
+      self.get(id)
+   }
+
    fn begin(&mut self, page: Option<u64>) {
       // Clients pages are immutable. Keep callbacks for cached views
       // until navigation, even if another frame redraws the same page.
@@ -1409,10 +1594,11 @@ fn register_modal_action(action: ModalAction) -> u64 {
 }
 
 fn lookup_modal_action(id: u64) -> Option<ModalAction> {
+   let state = active_modal();
    MODAL_ACTIONS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .get(id)
+      .visible(&state, id)
 }
 
 // ---------------------------------------------------------------------------
@@ -1604,7 +1790,7 @@ unsafe fn modal_press(
       }
       if let Some(ModalAction::PageButton(cb)) = lookup_modal_action((data as u64).wrapping_sub(1))
       {
-         page_work(move || cb());
+         dispatch_page_action(_app.cast(), move || cb());
       }
    });
 }
@@ -1734,7 +1920,7 @@ unsafe fn modal_switch_callback(
       let id = unsafe { *self_ptr };
       if let Some(ModalAction::Switch(on_toggle)) = lookup_modal_action(id) {
          let on = checked != 0;
-         page_work(move || on_toggle(on));
+         dispatch_page_action(_app, move || on_toggle(on));
       }
    });
 }
@@ -1758,7 +1944,7 @@ unsafe fn modal_select_callback(
          return;
       };
       if let Some(pick) = value.and_then(|at| options.get(at.parse::<usize>().ok()?).cloned()) {
-         page_work(move || pick());
+         dispatch_page_action(_app, move || pick());
       }
    });
 }
@@ -1839,6 +2025,18 @@ fn owns_enter(section: &ModalSection) -> bool {
    }
 }
 
+/// Preserve the last keystroke even when the action changes which fields
+/// exist. Both tasks go through the same ordered worker in a single job.
+fn dispatch_page_action(app: *mut c_void, press: impl FnOnce() + Send + 'static) {
+   let edits = changed_page_fields(app);
+   page_work(move || {
+      for (on_event, key, value) in edits {
+         on_event(PageEvent::Typed(key, value));
+      }
+      press();
+   });
+}
+
 /// What a modal button or Enter does, with the live `app` for reading fields.
 fn run_action(action: ModalAction, app: *mut c_void) {
    match action {
@@ -1850,17 +2048,7 @@ fn run_action(action: ModalAction, app: *mut c_void) {
          }
       },
       ModalAction::Close => close_active(),
-      ModalAction::PageButton(cb) => {
-         // A press may beat the redraw which normally reports edited text.
-         // Queue the last edits and the action together on the page worker.
-         let edits = changed_page_fields(app);
-         page_work(move || {
-            for (on_event, key, value) in edits {
-               on_event(PageEvent::Typed(key, value));
-            }
-            cb();
-         });
-      },
+      ModalAction::PageButton(cb) => dispatch_page_action(app, move || cb()),
       ModalAction::Switch(_) | ModalAction::Select(_) => {},
       ModalAction::CopyCode => {
          if let Some(code) = read_field(app, FieldSlot::Code) {
@@ -2182,6 +2370,7 @@ pub fn replace_page(id: u64, spec: PageModalSpec) -> bool {
       _ => return false,
    };
    *slot = spec;
+   guard.widgets_changed = true;
    drop(guard);
    refresh_overlays();
    true
@@ -3907,7 +4096,14 @@ struct Tree<'a> {
 
 impl Tree<'_> {
    fn id(&self, node: &PageNode) -> String {
-      tree_key(self.page, node.key)
+      if matches!(node.kind, PageKind::Input { .. } | PageKind::Slider { .. }) {
+         return tree_key(self.page, node.key);
+      }
+      let slot = WIDGET_SLOTS
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .slot((self.page, node.key));
+      format!("halocord-widget-{slot}")
    }
 
    fn children(&self, mut div: RawDiv, node: &PageNode) -> RawDiv {
@@ -4633,6 +4829,14 @@ unsafe fn field_element(
 fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    let msym = MODAL_SYM.get()?;
 
+   let (frame, view, widgets) = {
+      let mut state = active_modal();
+      let frame = state.render_frame(Instant::now());
+      (frame, state.view, state.changed_widgets())
+   };
+   if let Some(widgets) = widgets {
+      widgets.recycle_removed();
+   }
    let RenderFrame {
       snapshot: modal_snapshot,
       stable_page,
@@ -4640,7 +4844,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
       animating,
       interactive,
       instance_id,
-   } = active_modal().render_frame(Instant::now())?;
+   } = frame?;
    if animating {
       schedule_next_frame(window, app);
    }
@@ -4648,7 +4852,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
    MODAL_ACTIONS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .begin(stable_page);
+      .bind(view, stable_page);
    let append = |div: &mut RawDiv, child: RawDiv| {
       *div = gpui::push_div(std::mem::replace(div, RawDiv::zeroed()), child);
    };
@@ -5016,6 +5220,162 @@ fn take_refill(force: &mut bool, applied: &mut u64, requested: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn late_clicks_cannot_close_a_replacement_or_an_uncovered_editor_before_redraw() {
+      use super::{
+         ActiveModal,
+         Choice,
+         FrameActions,
+         ModalAction,
+         ModalState,
+         PageModalSpec,
+      };
+
+      let mut state = ModalState::empty();
+      let mut actions = FrameActions::default();
+      let empty = || {
+         PageModalSpec {
+            title:    "Editor".into(),
+            sections: vec![],
+         }
+      };
+      state.replace(
+         ActiveModal::Page {
+            id:   1,
+            spec: empty(),
+         },
+         None,
+      );
+      actions.bind(state.view, Some(1));
+      let first = actions.register(ModalAction::Close);
+      assert!(actions.visible(&state, first).is_some());
+      let prompt = ActiveModal::Choice {
+         spec:   empty(),
+         choice: std::sync::Arc::new(Choice::new()),
+         under:  state.covered(),
+      };
+      state.replace(prompt, None);
+      assert!(actions.visible(&state, first).is_none());
+      actions.bind(state.view, None);
+      let dialog = actions.register(ModalAction::Close);
+      assert!(state.close(std::time::Instant::now()));
+      assert!(actions.visible(&state, dialog).is_none());
+      assert!(actions.visible(&state, first).is_none());
+      actions.bind(state.view, Some(1));
+      let second = actions.register(ModalAction::Close);
+      assert!(state.advance(1, 2, empty()));
+      assert!(actions.visible(&state, second).is_none());
+   }
+
+   #[test]
+   fn repeated_selection_changes_reuse_slots_and_only_compatible_fields() {
+      use super::{
+         FieldStyle,
+         PageFieldState,
+         PageWidgets,
+         RawEntity,
+         SpareFields,
+         WidgetSlots,
+      };
+      let style = FieldStyle {
+         multiline:   false,
+         placeholder: "#fff",
+      };
+      let mut spare = SpareFields::default();
+      let mut live = std::collections::HashMap::new();
+      let mut slots = WidgetSlots::default();
+      let shared = (1, 1);
+      let shared_slot = slots.slot(shared);
+      let mut made = 0;
+      for key in 2..1002 {
+         let widget = (1, key);
+         let mut present = PageWidgets::default();
+         present.controls.extend([shared, widget]);
+         present.fields.insert(key.to_string());
+         present.recycle_fields(&mut live, &mut spare);
+         slots.retain(&present.controls);
+         assert!(live.is_empty());
+         assert_eq!(slots.slot(shared), shared_slot);
+         assert_eq!(slots.slot(widget), 1);
+         let entity = spare.get_mut(&style).and_then(Vec::pop).unwrap_or_else(|| {
+            made += 1;
+            RawEntity {
+               id_lo: 1,
+               id_hi: 1,
+               rest:  [0; 3],
+            }
+         });
+         live.insert(key.to_string(), PageFieldState {
+            entity,
+            style,
+            seen: "draft".into(),
+            revision: 0,
+            written: None,
+            refill: false,
+         });
+      }
+      assert_eq!(made, 1);
+      assert_eq!(slots.live.len(), 2);
+      PageWidgets::default().recycle_fields(&mut live, &mut spare);
+      assert!(live.is_empty());
+      assert!(!spare.contains_key(&FieldStyle {
+         multiline: true,
+         ..style
+      }));
+      assert!(!spare.contains_key(&FieldStyle {
+         placeholder: "Name",
+         ..style
+      }));
+      assert_eq!(spare[&style].len(), 1);
+   }
+
+   #[test]
+   fn covered_fields_survive_until_the_editor_finishes_closing() {
+      use super::{
+         ActiveModal,
+         Choice,
+         ModalSection,
+         ModalState,
+         PageModalSpec,
+      };
+      let spec = PageModalSpec {
+         title:    "Panel".into(),
+         sections: vec![ModalSection::Field {
+            id:          "colour".into(),
+            label:       "Colour".into(),
+            initial:     String::new(),
+            multiline:   false,
+            description: None,
+            on_change:   std::sync::Arc::new(|_| {}),
+         }],
+      };
+      let mut state = ModalState::empty();
+      let now = std::time::Instant::now();
+      state.open(ActiveModal::Page { id: 2, spec }, now);
+      assert!(state.changed_widgets().unwrap().fields.contains("colour"));
+      assert!(state.changed_widgets().is_none());
+      let choice = ActiveModal::Choice {
+         spec:   PageModalSpec {
+            title:    "Choose".into(),
+            sections: vec![],
+         },
+         choice: std::sync::Arc::new(Choice::new()),
+         under:  state.covered(),
+      };
+      state.open(choice, now);
+      assert!(state.changed_widgets().unwrap().fields.contains("colour"));
+      assert!(state.close(now));
+      assert!(state.changed_widgets().unwrap().fields.contains("colour"));
+      assert!(state.close(now));
+      assert!(state.changed_widgets().unwrap().fields.contains("colour"));
+      assert!(
+         state
+            .render_frame(now + std::time::Duration::from_secs(4))
+            .is_none()
+      );
+      assert!(state.changed_widgets().unwrap().fields.is_empty());
+   }
+
    #[test]
    fn same_manager_view_keeps_cached_buttons_until_navigation() {
       use super::{
