@@ -77,7 +77,7 @@ impl Search<'_> {
       same_path(image, self.image)
    }
 
-   fn found_window(&self) -> bool {
+   const fn found_window(&self) -> bool {
       self.visible || !self.minimized.is_null() || !self.hidden.is_null()
    }
 }
