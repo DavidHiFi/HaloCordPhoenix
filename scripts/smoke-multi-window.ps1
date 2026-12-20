@@ -377,12 +377,12 @@ try {
                 Write-Warning "$($sample.Role) reported $($sample.Notice) on $($sample.Stage)."
             }
         }
-        if ($observations.Count -ne 3 -or $observations.WindowCheck -ne 'ObservedHealthy') {
-            throw 'Missing a responsive, visible window for each test profile.'
-        }
+        if ($observations.Count -ne 3) { throw 'Missing a test profile.' }
         if ($observations.Notice -contains 'Expired') {throw 'Discord reported an expired build in a test client.'}
-        if ($observations.Notice -ne 'SignedOut') {
-            throw 'Not all three profiles showed an unobstructed sign-in form. Capture skipped.'
+        if ($observations.WindowCheck -ne 'ObservedHealthy' -or $observations.Notice -ne 'SignedOut') {
+            $reasons = @($observations | Where-Object { $_.WindowCheck -ne 'ObservedHealthy' -or $_.Notice -ne 'SignedOut' } |
+                ForEach-Object { "$($_.Role) $($_.WindowCheck) ($($_.Notice))" })
+            throw ('Sign-in was not clear and responsive. Capture skipped. ' + ($reasons -join ', '))
         }
         $paint = @(Invoke-HcPaintProbe @windowProbe -Windows @($main, $other, $thirdHandle) -FixtureStartedUtc $FixtureStartedUtc -FreshSignedOut)
         foreach ($sample in $paint) {

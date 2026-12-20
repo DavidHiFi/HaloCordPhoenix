@@ -16,6 +16,18 @@ foreach ($caption in @('Build expired', 'This build has expired. Please update t
     Assert-Equal 'Expired' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags $caption))) 'expired heading'
 }
 $version = '2.0.101652'
+Assert-Equal 'ObservedHealthy' (Resolve-HcWindowCheck 'Responsive' 'SignedOut') 'only ready sign-in passes'
+Assert-Equal 'Failed' (Resolve-HcWindowCheck 'Failed' 'SignedOut') 'a form alone cannot pass'
+Assert-Equal 'Inconclusive' (Resolve-HcWindowCheck 'Inconclusive' 'SignedOut') 'brief form'
+foreach ($category in 'Expired','PatchError','GraphicsError','NetworkError','Verification','UnsupportedBuild','Dialog','ErrorScreen') {
+    Assert-Equal 'Blocked' (Resolve-HcWindowCheck 'Responsive' $category) "responsive $category"
+}
+foreach ($category in 'SignedOutExpiring','SignedOutUpdate','SignedOutExpiringUpdate') {
+    Assert-Equal 'UpdateRequired' (Resolve-HcWindowCheck 'Responsive' $category) "form with $category"
+}
+foreach ($category in 'TimedOut','Loading','Unavailable','UnknownScreen','UnknownScreenExpiring','BrowserPending','NotSampled','') {
+    Assert-Equal 'Inconclusive' (Resolve-HcWindowCheck 'Responsive' $category) "unknown status $category"
+}
 $package = @{version=$version;sha256='a' * 64;url="https://stable.dl2.discordapp.net/distro/phoenix/stable/win/x64/$version/full.distro"}
 $pin = @{desktop=@{windows=$version};distros=@{'windows-x86_64'=$package}}
 Assert-Equal $version (Get-HcStablePin $pin) 'expected Stable build'

@@ -136,6 +136,18 @@ function Resolve-HcWindowNotice([int]$Code) {
     return $result
 }
 
+function Resolve-HcWindowCheck([string]$WindowState, [string]$Notice) {
+    # A responsive patch error or update prompt is not a usable client.
+    if ($WindowState -eq 'Failed') { return 'Failed' }
+    if ($Notice -in 'Expired','PatchError','GraphicsError','NetworkError','Verification','UnsupportedBuild','Dialog','ErrorScreen') {
+        return 'Blocked'
+    }
+    if ($WindowState -ne 'Responsive') { return 'Inconclusive' }
+    if ($Notice -eq 'SignedOut') { return 'ObservedHealthy' }
+    if ($Notice -in 'SignedOutExpiring','SignedOutUpdate','SignedOutExpiringUpdate') { return 'UpdateRequired' }
+    return 'Inconclusive'
+}
+
 function Get-HcWindowNotice {
     param([IntPtr]$Window, [int]$ClientId)
 
@@ -432,7 +444,7 @@ namespace HaloCord.Smoke
             $_.Window -eq $last.Window -and $_.Geometry -eq 'Visible' -and $_.Health -eq 'NotHung'
         }).Count
         $check = if ($fault) { 'Failed' }
-            elseif ($last.Geometry -eq 'Visible' -and $last.Health -eq 'NotHung' -and $healthy -ge 2) { 'ObservedHealthy' }
+            elseif ($last.Geometry -eq 'Visible' -and $last.Health -eq 'NotHung' -and $healthy -ge 2) { 'Responsive' }
             else { 'Inconclusive' }
 
         $notice = 'NotSampled'
@@ -444,7 +456,7 @@ namespace HaloCord.Smoke
                     if (![HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) { $notice = 'Inconclusive'; break }
                     $notice = Get-HcWindowNotice -Window $last.Window -ClientId $clientId
                     if (![HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) { $notice = 'Inconclusive'; break }
-                    if ($notice -match '^(SignedOut|Expired)') { break }
+                    if ($notice -match '^(SignedOut|Expired|PatchError|UnsupportedBuild|GraphicsError)') { break }
                 }
             }
         }
@@ -453,7 +465,8 @@ namespace HaloCord.Smoke
         [pscustomobject][ordered]@{
             Stage = $Stage
             Role = $role
-            WindowCheck = $check
+            WindowCheck = Resolve-HcWindowCheck $check $notice
+            WindowState = $check
             Identity = $last.Identity
             Geometry = $last.Geometry
             VisibleSamples = $visible
