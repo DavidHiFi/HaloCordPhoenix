@@ -31,20 +31,60 @@ fn read<T>(path: &Path, parse: impl FnOnce(Vec<u8>) -> serde_json::Result<T>) ->
 pub(super) struct Catalogues {
    bindings:   Sources,
    registered: Vec<String>,
+   explicit:   bool,
 }
 
 impl Catalogues {
    pub(super) fn read(home: &Path) -> Result<Self> {
+      let repositories: Option<Vec<String>> =
+         read(&home.join(REPOS), |bytes| serde_json::from_slice(&bytes))?;
       Ok(Self {
          bindings:   read(&home.join(SOURCES), |bytes| serde_json::from_slice(&bytes))?
             .unwrap_or_default(),
-         registered: read(&home.join(REPOS), |bytes| serde_json::from_slice(&bytes))?
-            .unwrap_or_default(),
+         explicit:   repositories.is_some(),
+         registered: repositories.unwrap_or_default(),
+      })
+   }
+
+   /// Only after comparing a package with the pinned public release. A
+   /// user-managed repository list takes priority, including an empty one.
+   pub(super) fn recognise_release(&mut self, id: &str) -> bool {
+      if let Some(url) = self.binding(id) {
+         return self.allowed(url);
+      }
+      let public = CATALOGUES[0];
+      if self.explicit && !self.allowed(public) {
+         return false;
+      }
+      if !self.allowed(public) {
+         self.registered.push(public.into());
+      }
+      self.bindings.insert(id.into(), public.into());
+      true
+   }
+
+   /// Keep a manually imported plugin out of the site updater. This is
+   /// the same empty binding used for an unregistered source.
+   pub(super) fn hold_local(&mut self, id: &str) {
+      self.bindings.insert(id.into(), String::new());
+   }
+
+   pub(super) fn may_import_local(&self, peer: &Self, id: &str) -> bool {
+      [self, peer].into_iter().all(|catalogue| {
+         catalogue.binding(id).is_none_or(str::is_empty)
+            && !catalogue
+               .bindings
+               .keys()
+               .any(|key| key != id && key.eq_ignore_ascii_case(id))
       })
    }
 
    fn allowed(&self, url: &str) -> bool {
-      CATALOGUES.contains(&url) && self.registered.iter().any(|listed| listed == url)
+      CATALOGUES.contains(&url)
+         && self
+            .registered
+            .iter()
+            .any(|listed| CATALOGUES.contains(&listed.as_str()))
    }
 
    pub(super) fn binding(&self, id: &str) -> Option<&str> {

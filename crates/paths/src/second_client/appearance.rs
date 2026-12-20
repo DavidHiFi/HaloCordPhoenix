@@ -3,9 +3,14 @@
 //! Installed packages are independent copies. Afterwards each profile can
 //! update or remove its own packages without the next launch undoing it.
 use std::{
-   collections::BTreeSet,
+   collections::{
+      BTreeMap,
+      BTreeSet,
+   },
    path::PathBuf,
 };
+
+pub(super) mod local_plugins;
 
 use serde_json::{
    Value,
@@ -49,7 +54,7 @@ fn pending(
    if !plain(&from, true)? {
       return Ok(files);
    }
-   let mut ids = BTreeSet::new();
+   let mut ids: BTreeMap<String, Option<(PathBuf, PathBuf)>> = BTreeMap::new();
    // A user plugin can be a single file or a directory with an entry point.
    // Never shadow the owner's version with another format or a stale build.
    let mut reserved = BTreeSet::new();
@@ -104,14 +109,31 @@ fn pending(
          {
             continue;
          }
-         if !ids.insert(id.to_ascii_lowercase()) {
-            return Err(BAD_SETTINGS);
+         // The runtime gives Wasm precedence when a JS port is left behind.
+         // A case collision is ambiguous. Skip just that ID, and never fall
+         // back to executing the shadowed JS if Wasm fails verification.
+         let slot = ids.entry(id.to_ascii_lowercase());
+         match slot {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+               slot.insert(Some((path, target)));
+            },
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+               if let Some((seen, _)) = slot.get() {
+                  if seen.file_stem() != path.file_stem() || seen.extension() == path.extension() {
+                     slot.insert(None);
+                  } else if path.extension().is_some_and(|ext| ext == "wasm") {
+                     slot.insert(Some((path, target)));
+                  }
+               }
+            },
          }
+         continue;
       }
       if !plain(&target, false)? {
          files.push((path, target));
       }
    }
+   files.extend(ids.into_values().flatten());
    Ok(files)
 }
 
@@ -208,7 +230,7 @@ type Copies = Vec<(super::receipts::Verified, PathBuf)>;
 fn verified_plugins(
    home: &Path,
    dest: &Path,
-   catalogues: &super::sources::Catalogues,
+   catalogues: &mut super::sources::Catalogues,
 ) -> Result<Copies> {
    let peer = super::sources::Catalogues::read(dest)?;
    let candidates = pending(home, dest, "plugins", |id| catalogues.can_copy(&peer, id))?;
@@ -216,6 +238,9 @@ fn verified_plugins(
    for (from, to) in candidates {
       let id = from.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
       if let Some(file) = super::receipts::verified(&from, catalogues.binding(id))? {
+         if file.legacy && !catalogues.recognise_release(id) {
+            continue;
+         }
          copies.push((file, to));
       }
    }
@@ -242,6 +267,7 @@ fn prepare_plugins(
    dest: &Path,
    added: &BTreeSet<&str>,
    missing_only: bool,
+   running: Option<&BTreeSet<String>>,
 ) -> Result<()> {
    if missing_only && added.is_empty() {
       return Ok(());
@@ -296,7 +322,8 @@ fn prepare_plugins(
          }
          // Unknown defaults must not silently start new code on an established
          // account.
-         if id != DECK && on.contains(id) && !off.contains(id) {
+         let switched_on = running.map_or_else(|| on.contains(id), |ids| ids.contains(id));
+         if id != DECK && switched_on && !off.contains(id) {
             enable.push(Value::from(id));
          } else {
             disable.push(Value::from(id));
@@ -667,8 +694,8 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    if !plain(&home, true)? {
       return Ok(());
    }
-   let catalogues = super::sources::Catalogues::read(&home)?;
-   let plugins = verified_plugins(&home, dest, &catalogues)?;
+   let mut catalogues = super::sources::Catalogues::read(&home)?;
+   let plugins = verified_plugins(&home, dest, &mut catalogues)?;
    let themes = pending(&home, dest, "themes", |_| true)?;
    let pending_ids = package_ids(&plugins);
    catalogues.prepare(dest, &pending_ids)?;
@@ -676,7 +703,7 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
       mirror_file(&from, &to)?;
    }
    copy_preferences(&home, dest)?;
-   prepare_plugins(&home, dest, &pending_ids, false)?;
+   prepare_plugins(&home, dest, &pending_ids, false, None)?;
    publish_plugins(plugins)?;
    save(&marker, b"1\n")
 }
@@ -712,6 +739,14 @@ fn publish_package(to: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -
 /// active theme and quick CSS. The bundled themes have no saved parameters.
 /// On error, any files already published can be kept and the action retried.
 pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usize, usize)> {
+   copy_missing_with_switches(original, dest, None)
+}
+
+pub(super) fn copy_missing_with_switches(
+   original: &Path,
+   dest: &Path,
+   running: Option<&BTreeSet<String>>,
+) -> Result<(usize, usize)> {
    let _original = crate::directory_guard(original)
       .map_err(|_| COPY)?
       .ok_or(COPY)?;
@@ -725,8 +760,8 @@ pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usi
    let Some(_home) = crate::directory_guard(&home).map_err(|_| COPY)? else {
       return Ok((0, 0));
    };
-   let catalogues = super::sources::Catalogues::read(&home)?;
-   let copies = verified_plugins(&home, dest, &catalogues)?;
+   let mut catalogues = super::sources::Catalogues::read(&home)?;
+   let copies = verified_plugins(&home, dest, &mut catalogues)?;
    let themes = pending(&home, dest, "themes", |file| managed_theme(file).is_some())?;
    let _package_dirs = (
       crate::directory_guard(&home.join("plugins")).map_err(|_| COPY)?,
@@ -758,7 +793,7 @@ pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usi
    // package visible. Retrying keeps any choices that already reached disk.
    let ids = package_ids(&copies);
    catalogues.prepare(dest, &ids)?;
-   prepare_plugins(&home, dest, &ids, true)?;
+   prepare_plugins(&home, dest, &ids, true, running)?;
    let count = (copies.len(), managed.len());
    for (css, to) in managed {
       publish_package(&to, |file| io::Write::write_all(file, css.as_bytes()))?;
@@ -979,6 +1014,201 @@ mod tests {
       seed(&original, &peer).unwrap();
       assert!(!peer.join("plugins/hc-panel-layout.wasm").exists());
       assert!(!peer.join("themes").join(theme).exists());
+   }
+
+   #[test]
+   fn local_review_rechecks_bytes_choices_and_target_before_copy() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      for name in [
+         "hc-panel-layout.wasm",
+         "hc-deck.js",
+         "paused.js",
+         "same.js",
+         "foreign.js",
+         "site.js",
+      ] {
+         fs::write(source.join("plugins").join(name), b"initial").unwrap();
+      }
+      add_receipt(&source.join("plugins/site.js"), None);
+      fs::write(
+         source.join("plugin-sources.json"),
+         br#"{"foreign":"private"}"#,
+      )
+      .unwrap();
+      fs::write(
+         source.join("plugins.json"),
+         br#"{"settings":{"other":{"session":"ignore"}}}"#,
+      )
+      .unwrap();
+      fs::write(peer.join("plugins.json"), br#"{"disabled":["paused"]}"#).unwrap();
+      fs::create_dir_all(peer.join("userplugins/same")).unwrap();
+      let running = BTreeSet::from([
+         "hc-panel-layout".to_owned(),
+         "paused".to_owned(),
+         DECK.to_owned(),
+      ]);
+      let review = || local_plugins::review(&original, &peer, 23, &running).unwrap();
+      let plan = review();
+      assert_eq!(plan.number(), 23);
+      assert_eq!(plan.files().collect::<Vec<_>>(), [
+         ("hc-deck.js", false),
+         ("hc-panel-layout.wasm", true),
+         ("paused.js", false)
+      ]);
+      let apply = || local_plugins::apply(&original, &peer, &plan, &running);
+      let panel = source.join("plugins/hc-panel-layout.wasm");
+      fs::write(&panel, b"changed").unwrap();
+      assert!(apply().is_err());
+      fs::write(&panel, b"initial").unwrap();
+      assert!(local_plugins::apply(&original, &peer, &plan, &BTreeSet::new()).is_err());
+      assert!(!peer.join("plugin-sources.json").exists());
+      assert!(!peer.join("plugins/hc-deck.js").exists());
+      assert_eq!(apply(), Ok(3));
+      assert!(apply().is_err());
+      assert_eq!(review().files().len(), 0);
+      let choices = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
+      assert_eq!(choices["enabled"], json!(["hc-panel-layout"]));
+      assert_eq!(choices["disabled"], json!(["paused", "hc-deck"]));
+      assert!(choices["settings"]["other"].is_null());
+      assert_eq!(
+         fs::read(peer.join("plugins/hc-panel-layout.wasm")).unwrap(),
+         b"initial"
+      );
+      assert!(!peer.join("plugins/hc-panel-layout.wasm.catalogue").exists());
+      assert_eq!(
+         object(&fs::read(peer.join("plugin-sources.json")).unwrap()).unwrap()["hc-panel-layout"],
+         ""
+      );
+      assert!(!peer.join("plugins/foreign.js").exists());
+      assert!(!peer.join("plugins/site.js").exists());
+   }
+
+   #[test]
+   #[ignore = "scripts/generate_legacy_catalogue.py --check --exercise-copy provides the released \
+               packages"]
+   fn copy_full_published_catalogue() {
+      let path = PathBuf::from(std::env::var_os("HALOCORD_TEST_CATALOGUE").unwrap());
+      let mut packages: Vec<_> = fs::read_dir(path)
+         .unwrap()
+         .map(|entry| entry.unwrap().path())
+         .collect();
+      packages.sort();
+      assert!(packages.len() > 400);
+      for modified in [0, 95] {
+         let f = Fixture::new();
+         let (original, source, peer) = late_packages(&f);
+         let mut names = BTreeSet::new();
+         for (index, package) in packages.iter().enumerate() {
+            let target = source.join("plugins").join(package.file_name().unwrap());
+            if index < modified {
+               fs::write(target, b"test-only locally edited version").unwrap();
+            } else {
+               fs::copy(package, target).unwrap();
+            }
+            let name = package.file_stem().unwrap().to_str().unwrap();
+            assert!(names.insert(name.to_owned()));
+         }
+         for i in 0..120 {
+            let name = format!("local-sample-{i}");
+            fs::write(
+               source.join("plugins").join(format!("{name}.js")),
+               b"// local fixture",
+            )
+            .unwrap();
+            assert!(names.insert(name));
+         }
+         let running = names
+            .iter()
+            .filter(|v| v.as_str() != DECK)
+            .step_by(3)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+         let start = std::time::Instant::now();
+         let verified = packages.len() - modified;
+         assert_eq!(
+            copy_missing_with_switches(&original, &peer, Some(&running)),
+            Ok((verified, 0))
+         );
+         let auto = start.elapsed();
+         let plan = local_plugins::review(&original, &peer, 2, &running).unwrap();
+         assert_eq!(plan.files().len(), 120 + modified);
+         assert_eq!(
+            local_plugins::apply(&original, &peer, &plan, &running),
+            Ok(120 + modified)
+         );
+         let manual = start.elapsed() - auto;
+         assert_eq!(
+            copy_missing_with_switches(&original, &peer, Some(&running)),
+            Ok((0, 0))
+         );
+         assert_eq!(
+            local_plugins::review(&original, &peer, 2, &running)
+               .unwrap()
+               .files()
+               .len(),
+            0
+         );
+         let retry = start.elapsed() - auto - manual;
+         let choices_json = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
+         let enabled = choices(&choices_json, "enabled").unwrap();
+         let disabled = choices(&choices_json, "disabled").unwrap();
+         let bindings: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(peer.join("plugin-sources.json")).unwrap()).unwrap();
+         assert_eq!(bindings.len(), names.len());
+         assert_eq!(
+            bindings.values().filter(|url| !url.is_empty()).count(),
+            verified
+         );
+         for name in &names {
+            assert_eq!(
+               enabled.contains(name.as_str()),
+               running.contains(name),
+               "{name}"
+            );
+            assert_eq!(
+               disabled.contains(name.as_str()),
+               !running.contains(name),
+               "{name}"
+            );
+         }
+         for item in fs::read_dir(source.join("plugins")).unwrap() {
+            let file = item.unwrap();
+            assert_eq!(
+               fs::read(file.path()).unwrap(),
+               fs::read(peer.join("plugins").join(file.file_name())).unwrap()
+            );
+         }
+         eprintln!(
+            "{} plugins, {verified} verified, {modified} changed. Auto {auto:?}, review + apply \
+             {manual:?}, retry {retry:?}",
+            names.len()
+         );
+      }
+   }
+
+   #[test]
+   fn mixed_plugin_formats_use_wasm_and_running_defaults_follow_the_main_client() {
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      for name in ["same.js", "same.wasm", "other.js", "stale.js", "stale.wasm"] {
+         let file = source.join("plugins").join(name);
+         fs::write(&file, name).unwrap();
+         if name != "stale.wasm" {
+            add_receipt(&file, None);
+         }
+      }
+      let running = BTreeSet::from(["same".to_owned()]);
+      assert_eq!(
+         copy_missing_with_switches(&original, &peer, Some(&running)),
+         Ok((2, 0))
+      );
+      assert!(!peer.join("plugins/same.js").exists());
+      assert!(!peer.join("plugins/stale.js").exists());
+      assert!(peer.join("plugins/same.wasm").exists());
+      let choices = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
+      assert_eq!(choices["enabled"], json!(["same"]));
+      assert_eq!(choices["disabled"], json!(["other"]));
    }
 
    #[test]

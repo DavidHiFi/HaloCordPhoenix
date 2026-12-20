@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod appearance;
+mod legacy_catalogue;
 mod origin;
 mod preferences;
 mod profiles;
@@ -37,7 +38,7 @@ mod receipts;
 mod sources;
 mod testcord;
 mod windows;
-
+pub use appearance::local_plugins::LocalPlan;
 pub use profiles::{
    Client,
    ClientState,
@@ -448,6 +449,38 @@ pub fn copy_panel(number: u32) -> Result<()> {
 /// Add absent catalog plugins and unmodified bundled themes to a closed
 /// client. Returns the number of plugins and themes added, respectively.
 pub fn copy_missing(number: u32) -> Result<(usize, usize)> {
+   with_main_and_peer(number, appearance::copy_missing_packages)
+}
+
+/// Match effective switches for new packages, including plugins that default
+/// to on and have no saved switch in the main window.
+pub fn copy_missing_running(
+   number: u32,
+   running: &std::collections::BTreeSet<String>,
+) -> Result<(usize, usize)> {
+   with_main_and_peer(number, |main, peer| {
+      appearance::copy_missing_with_switches(main, peer, Some(running))
+   })
+}
+
+/// Review local package names and their on/off state before authorising a copy.
+pub fn review_local(
+   number: u32,
+   running: &std::collections::BTreeSet<String>,
+) -> Result<LocalPlan> {
+   with_main_and_peer(number, |main, peer| {
+      appearance::local_plugins::review(main, peer, number, running)
+   })
+}
+
+/// Recheck the exact plan under the destination's exclusive profile lock.
+pub fn copy_local(plan: &LocalPlan, running: &std::collections::BTreeSet<String>) -> Result<usize> {
+   with_main_and_peer(plan.number(), |main, peer| {
+      appearance::local_plugins::apply(main, peer, plan, running)
+   })
+}
+
+fn with_main_and_peer<T>(number: u32, action: impl FnOnce(&Path, &Path) -> Result<T>) -> Result<T> {
    let (base, current) = profiles::context()?;
    if current != 1 || number < 2 {
       return Err("Copy plugins and themes from the main HaloCord window.");
@@ -456,9 +489,7 @@ pub fn copy_missing(number: u32) -> Result<(usize, usize)> {
    if !plain(&main.data, true)? {
       return Err(PROFILE);
    }
-   with_closed_peer(&base, number, |settings| {
-      appearance::copy_missing_packages(&main.data, settings)
-   })
+   with_closed_peer(&base, number, |settings| action(&main.data, settings))
 }
 
 /// Serialise a private launcher, including a native restart, with profile

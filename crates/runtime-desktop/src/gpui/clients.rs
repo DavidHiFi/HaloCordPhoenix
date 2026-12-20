@@ -15,6 +15,7 @@ use halocord_paths::second_client::{
    self,
    Client,
    ClientState,
+   LocalPlan,
 };
 
 use crate::{
@@ -124,27 +125,37 @@ enum Task {
    Rename(u32, String),
    CopyPanel(u32),
    CopyMissing(u32),
+   ReviewLocal(u32),
+   CopyLocal(Arc<LocalPlan>),
 }
 
-#[derive(Clone, Copy)]
 enum Outcome {
    Refresh,
    Select(u32),
    Layout(u32),
    Packages(u32, usize, usize),
+   Reviewed(Arc<LocalPlan>),
+   Local(u32, usize),
 }
 
 impl Outcome {
-   fn selected(self) -> Option<u32> {
+   fn selected(&self) -> Option<u32> {
       match self {
          Self::Refresh => None,
-         Self::Select(n) | Self::Layout(n) | Self::Packages(n, ..) => Some(n),
+         Self::Select(n) | Self::Layout(n) | Self::Packages(n, ..) | Self::Local(n, _) => Some(*n),
+         Self::Reviewed(plan) => Some(plan.number()),
       }
    }
 
    fn receipt(self) -> Option<String> {
       match self {
-         Self::Refresh | Self::Select(_) => None,
+         Self::Refresh | Self::Select(_) | Self::Reviewed(_) => None,
+         Self::Local(n, count) => {
+            Some(format!(
+               "Copied {count} local {} to client {n}. Open it to check the controls.",
+               if count == 1 { "plugin" } else { "plugins" }
+            ))
+         },
          Self::Layout(n) => {
             Some(format!(
                "Client {n} has the main window’s panel layout. Open it to see the changes."
@@ -152,7 +163,8 @@ impl Outcome {
          },
          Self::Packages(n, 0, 0) => {
             Some(format!(
-               "No missing catalog plugins or bundled themes found for client {n}."
+               "No missing catalog plugins or bundled themes found for client {n}. Use Review \
+                local for your own builds."
             ))
          },
          Self::Packages(n, plugins, themes) => {
@@ -166,6 +178,20 @@ impl Outcome {
    }
 }
 
+// Read the effective switches on the worker so default-on packages need
+// no saved override. Do not copy a failed startup or a user plugin override.
+fn running_plugins() -> std::collections::BTreeSet<String> {
+   phoenix_runtime::plugins()
+      .into_iter()
+      .filter(|plugin| {
+         plugin.installed
+            && matches!(plugin.state, phoenix_runtime::PluginState::On)
+            && !phoenix_runtime::is_user_plugin(&plugin.name)
+      })
+      .map(|plugin| plugin.name)
+      .collect()
+}
+
 impl Task {
    const fn progress(&self) -> &'static str {
       match self {
@@ -176,13 +202,19 @@ impl Task {
          Self::Rename(..) => "Saving the name…",
          Self::CopyPanel(_) => "Copying the main window’s panel layout…",
          Self::CopyMissing(_) => "Adding missing plugins and themes…",
+         Self::ReviewLocal(_) => "Checking local plugins…",
+         Self::CopyLocal(_) => "Checking your selection and copying local plugins…",
       }
    }
 
    fn execute(&self, reserved: &mut Option<u32>) -> Result<Outcome, &'static str> {
       if matches!(
          self,
-         Self::Open(_) | Self::CopyPanel(_) | Self::CopyMissing(_)
+         Self::Open(_)
+            | Self::CopyPanel(_)
+            | Self::CopyMissing(_)
+            | Self::ReviewLocal(_)
+            | Self::CopyLocal(_)
       ) && !phoenix_runtime::flush_settings()
       {
          return Err("HaloCord is still saving your settings. Try again in a moment.");
@@ -197,9 +229,17 @@ impl Task {
             if matches!(self, Self::CopyPanel(_)) {
                second_client::copy_panel(*n).map(|()| Outcome::Layout(*n))
             } else {
-               second_client::copy_missing(*n)
+               second_client::copy_missing_running(*n, &running_plugins())
                   .map(|(plugins, themes)| Outcome::Packages(*n, plugins, themes))
             }
+         },
+         Self::ReviewLocal(n) => {
+            second_client::review_local(*n, &running_plugins())
+               .map(|plan| Outcome::Reviewed(Arc::new(plan)))
+         },
+         Self::CopyLocal(plan) => {
+            second_client::copy_local(plan, &running_plugins())
+               .map(|count| Outcome::Local(plan.number(), count))
          },
       }
    }
@@ -250,7 +290,11 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
          let result = std::panic::catch_unwind(|| {
             let mut reserved = None;
             let outcome = task.execute(&mut reserved);
-            let target = outcome.ok().and_then(Outcome::selected).or(reserved);
+            let target = outcome
+               .as_ref()
+               .ok()
+               .and_then(Outcome::selected)
+               .or(reserved);
             if !modal::page_present(progress) {
                if let Err(message) = outcome {
                   phoenix_ui_desktop::toast(message);
@@ -258,7 +302,10 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
                return;
             }
             let _ = modal::finish_page(progress, |id| {
-               let error = outcome.err();
+               if let Ok(Outcome::Reviewed(plan)) = &outcome {
+                  return local_page(id, index, plan, 0);
+               }
+               let error = outcome.as_ref().err().copied();
                if let (Task::Rename(n, label), Some(why)) = (&task, error) {
                   return editor(id, index, *n, label, Some(why));
                }
@@ -498,13 +545,71 @@ fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
           removed. New plugins follow the main window’s switches unless this client has its own \
           choice. Existing files stay untouched.",
       ),
+      actions(None, vec![button("Add missing", false, move || {
+         run(id, index, Task::CopyMissing(number))
+      })]),
+      text("Use Review local to check missing plugins you built or installed yourself."),
       actions(None, vec![
-         button("Add missing", false, move || {
-            run(id, index, Task::CopyMissing(number))
+         button("Review local", false, move || {
+            run(id, index, Task::ReviewLocal(number))
          }),
          button("Cancel", false, move || run(id, index, Task::Refresh)),
       ]),
    ])
+}
+
+fn local_page(id: u64, index: usize, plan: &Arc<LocalPlan>, requested: usize) -> PageModalSpec {
+   let client = plan.number();
+   let count = plan.files().len();
+   let pages = count.div_ceil(PER_PAGE).max(1);
+   let current = requested.min(pages - 1);
+   let mut sections = Vec::new();
+   let mut controls = Vec::new();
+   if count == 0 {
+      sections.push(text(&format!(
+         "Client {client} has no missing local plugins. Use Add missing for catalog plugins."
+      )));
+   } else {
+      let enabled = plan.files().filter(|(_, on)| *on).count();
+      sections.push(text(&format!(
+         "Client {client} · {count} local files · {enabled} on · Page {} of {pages}",
+         current + 1
+      )));
+      sections.push(text(
+         "Only copy code you trust. Plugins marked On can run in this account the next time you \
+          open it. Local builds won’t get catalog updates.",
+      ));
+      for (file, on) in plan.files().skip(current * PER_PAGE).take(PER_PAGE) {
+         sections.push(text(&format!("{}   {file}", if on { "On" } else { "Off" })));
+      }
+      for (label, target) in [
+         ("Previous", current.checked_sub(1)),
+         ("Next", (current + 1 < pages).then_some(current + 1)),
+      ] {
+         if let Some(target) = target {
+            let plan = Arc::clone(plan);
+            controls.push(button(label, false, move || {
+               if let Some(_guard) = Pending::take() {
+                  let _ = modal::advance_page(id, |next| local_page(next, index, &plan, target));
+               }
+            }));
+         }
+      }
+      let plan = Arc::clone(plan);
+      if !controls.is_empty() {
+         sections.push(actions(None, controls));
+      }
+      controls = vec![button(&format!("Copy all {count}"), false, move || {
+         run(id, index, Task::CopyLocal(Arc::clone(&plan)))
+      })];
+   }
+   controls.push(button("Back", false, move || {
+      if let Some(_guard) = Pending::take() {
+         let _ = modal::advance_page(id, |next| confirm_copy(next, index, client));
+      }
+   }));
+   sections.push(actions(None, controls));
+   page(sections)
 }
 
 fn edit(id: u64, index: usize, number: u32, initial: &str) {
@@ -638,6 +743,7 @@ mod tests {
       assert_eq!(labels(&confirm_copy(1, 0, 2)), [
          "Copy layout",
          "Add missing",
+         "Review local",
          "Cancel"
       ]);
    }
