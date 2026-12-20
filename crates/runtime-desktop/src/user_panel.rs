@@ -71,6 +71,17 @@ use crate::{
 
 /// The id the user panel render gives its panel stack.
 pub const ANCHOR: &[u8] = b"user-panels";
+/// Internal title sentinel used by Who's Watching to render viewer avatars and
+/// count inline inside Discord's Go Live row instead of the top panel strip.
+const STREAM_WATCHERS_MARKER: &str = "__hc_stream_watchers__";
+/// Compact avatar size and max inline faces shown beside Go Live.
+const INLINE_FACE_PX: f32 = 20.0;
+const INLINE_FACE_RING_PX: f32 = 1.5;
+const INLINE_MAX_FACES: usize = 4;
+/// Clearance from the Go Live card's right edge for the stop-stream `[X]` button.
+const GO_LIVE_STOP_CLEARANCE_PX: f32 = 44.0;
+/// Cap on distinct inner `user-panels` ids logged for diagnostics.
+const INNER_ID_LOG_CAP: usize = 64;
 
 /// A button on a plugin panel: its icon, else its label.
 #[derive(PartialEq, Eq)]
@@ -160,6 +171,11 @@ thread_local! {
    static QUEST_SEEN: Cell<bool> = const { Cell::new(false) };
    /// Whether this thread is inside the Quest bar's render.
    static IN_QUEST: Cell<bool> = const { Cell::new(false) };
+   /// Discord's own inner panel cards seen during `IN_PANEL`, whose top corners
+   /// are flattened in [`wrap_detour`] whenever plugin cards sit above them.
+   static INNER_CARDS: RefCell<Vec<crate::gpui::Styled>> = const { RefCell::new(Vec::new()) };
+   /// Whether the inline stream watchers overlay was already placed in this render.
+   static WATCHERS_PLACED: Cell<bool> = const { Cell::new(false) };
    /// The open card's body this Quest bar render drew, with the height
    /// Discord gave it.
    static QUEST_BODY: Cell<Option<Option<f32>>> = const { Cell::new(None) };
@@ -434,6 +450,8 @@ unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usiz
    let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
    let outer = IN_PANEL.replace(true);
    let cards = CARDS.take();
+   let inner_cards = INNER_CARDS.take();
+   let watchers_placed = WATCHERS_PLACED.replace(false);
    // SAFETY: the render's arguments are live, and only one that is the
    // current view's Window is read as such.
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -447,6 +465,8 @@ unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usiz
       orig(a0, a1, a2, a3, a4)
    });
    IN_PANEL.set(outer);
+   WATCHERS_PLACED.set(watchers_placed);
+   let _ = INNER_CARDS.replace(inner_cards);
    if !CARDS.replace(cards).is_empty() {
       // A `Div` has no drop of its own here, so cards the wrap call never took leak.
       log::warn!("user panel: the render returned before its wrap call");
@@ -477,6 +497,7 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
       }
    }
    let mut cards = if ours { CARDS.take() } else { Vec::new() };
+   let inner_cards = if ours { INNER_CARDS.take() } else { Vec::new() };
    if ours && !stack.is_null() {
       // SAFETY: `stack` is the render's finished stack `Div`, which the locator
       // checked the wrap call takes, and gets back the div it becomes. Appended
@@ -514,6 +535,14 @@ unsafe extern "C" fn wrap_detour(slot: usize, stack: *mut u8, rc: usize, ret: us
          let quest = quest_holder(pad);
          if quest.is_none() {
             QUEST_SEEN.set(false);
+         }
+         if !cards.is_empty() || quest.is_some() {
+            for styled in inner_cards {
+               crate::gpui::restyle_base(styled, |s| {
+                  s.length(s.at.corner_radii[0], gpui_px(0.0));
+                  s.length(s.at.corner_radii[1], gpui_px(0.0));
+               });
+            }
          }
          if pad > 0.0 {
             for card in &mut cards {
@@ -943,18 +972,30 @@ pub fn join(stack: *mut RawDiv) {
          room.push(spacer);
          top = tune.quest_room;
       }
-      let short: Vec<bool> = panels.iter().map(|panel| tune.compact_panels && short(panel)).collect();
+      let visible: Vec<usize> = panels
+         .iter()
+         .enumerate()
+         .filter(|(_, panel)| !is_stream_watchers_panel(panel))
+         .map(|(index, _)| index)
+         .collect();
+      let short: Vec<bool> = visible
+         .iter()
+         .map(|&at| tune.compact_panels && short(&panels[at]))
+         .collect();
       let mut cards = Vec::new();
       for (index, block) in blocks(&short).into_iter().enumerate() {
          let first = index == 0 && top <= 0.0;
          let (built, px) = match block {
             Block::Card(at) => {
-               let px = height(&panels[at]);
-               (card(&panels[at], top, px, first), px)
+               let panel = &panels[visible[at]];
+               let px = height(panel);
+               (card(panel, top, px, first), px)
             },
             Block::Line(from, to) => {
+               let line_panels: Vec<&Panel> =
+                  visible[from..to].iter().map(|&at| &panels[at]).collect();
                let px = line_height();
-               (line_card(&panels[from..to], top, px, first), px)
+               (line_card(&line_panels, top, px, first), px)
             },
          };
          if let Some((card, spacer)) = built.zip(spacer(px)) {
@@ -963,7 +1004,7 @@ pub fn join(stack: *mut RawDiv) {
             top += px;
          }
       }
-      let count = panels.len();
+      let count = visible.len();
       drop(panels);
       // The open Quest card's room, under the panels and over its bar.
       let open = *QUEST_OPEN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1024,8 +1065,145 @@ fn short(panel: &Panel) -> bool {
    panel.image.is_none()
       && panel.progress.is_none()
       && panel.buttons.is_empty()
+      && !has_faces(panel.id)
       && !panel.title.contains('\n')
       && !panel.subtitle.contains('\n')
+}
+
+/// Whether `panel` carries the inline Go Live stream watchers instead of a top
+/// stack card.
+fn is_stream_watchers_panel(panel: &Panel) -> bool {
+   panel.title == STREAM_WATCHERS_MARKER
+}
+
+/// Whether `id` names one of Discord's inner cards inside `user-panels` whose
+/// top corners should flatten when plugin cards sit above it.
+fn is_inner_card_id(id: &[u8]) -> bool {
+   matches!(
+      id,
+      b"activity-panel-card"
+         | b"activity-panel"
+         | b"activity-panel-go-live"
+         | b"rtc-connection"
+         | b"rtc-panel"
+         | b"panel-frame"
+         | b"panel-background"
+         | b"user-panel-voice"
+   )
+}
+
+/// Whether `id` names the Go Live card inside `user-panels` where inline
+/// stream watchers sit beside the stop-screen-share `[X]` button.
+fn is_go_live_card_id(id: &[u8]) -> bool {
+   matches!(id, b"activity-panel-card" | b"activity-panel-go-live")
+}
+
+/// Notes named divs rendered inside `user-panels`: records inner cards so
+/// [`wrap_detour`] flattens their top corners beneath plugin cards, and
+/// attaches inline stream watcher avatars + count to the Go Live card.
+pub fn note_panel_div(id: &[u8], div: *mut RawDiv) {
+   if !IN_PANEL.get() || div.is_null() {
+      return;
+   }
+   let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+      static LOGGED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+      {
+         let mut guard = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+         let set = guard.get_or_insert_with(std::collections::HashSet::new);
+         if set.len() < INNER_ID_LOG_CAP {
+            let name = String::from_utf8_lossy(id).into_owned();
+            if set.insert(name.clone()) {
+               log::info!("user panel: inner id {name}");
+            }
+         }
+      }
+      if is_inner_card_id(id) {
+         // SAFETY: `div` is the live div `Div::id` just returned on this render thread.
+         if let Some(styled) = unsafe { crate::gpui::styled(div) } {
+            INNER_CARDS.with_borrow_mut(|held| held.push(styled));
+         }
+      }
+      if is_go_live_card_id(id)
+         && !WATCHERS_PLACED.get()
+         && let Some(overlay) = stream_watchers_overlay()
+      {
+         WATCHERS_PLACED.set(true);
+         // SAFETY: `div` holds the live Go Live card `Div`.
+         let built = push_div(unsafe { ptr::read(div) }, overlay);
+         // SAFETY: write back the updated `Div`.
+         unsafe { ptr::write(div, built) };
+      }
+   }));
+}
+
+/// Compact viewer avatars + count overlay positioned inside the Go Live row,
+/// to the right of Go Live and to the left of the `[X]` stop-stream button.
+fn stream_watchers_overlay() -> Option<RawDiv> {
+   let (panel_id, count_text) = {
+      let panels = PANELS.lock().unwrap_or_else(PoisonError::into_inner);
+      let panel = panels.iter().find(|p| is_stream_watchers_panel(p))?;
+      (panel.id, panel.subtitle.clone())
+   };
+   let faces = FACES
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .iter()
+      .find(|(known, _)| *known == panel_id)
+      .map(|(_, faces)| faces.clone())
+      .unwrap_or_default();
+   let count_num: u32 = count_text.trim().parse().unwrap_or(0);
+   if faces.is_empty() && count_num == 0 {
+      return None;
+   }
+   let palette = mana_theme::sunbird_palette();
+   let ring = mana_theme::color_to_hsla(palette.accent, None);
+   let text_color = mana_theme::color_to_hsla(palette.text, None);
+   let muted = mana_theme::color_to_hsla(palette.text_muted, None);
+   let mut row = h_row(4.0, false)?;
+   style_div(&mut row, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui_px(0.0));
+      s.length(s.at.inset[2], gpui_px(0.0));
+      s.length(s.at.inset[1], zoomed(GO_LIVE_STOP_CLEARANCE_PX));
+      s.set(s.at.align_items, ALIGN_CENTER);
+      s.float(s.at.flex_shrink, 0.0);
+   });
+   let inner = INLINE_FACE_PX - 2.0 * INLINE_FACE_RING_PX;
+   let shown = faces.urls.len().min(INLINE_MAX_FACES);
+   for url in &faces.urls[..shown] {
+      let Some(mut image) = image_any(url, inner, inner, inner / 2.0) else {
+         continue;
+      };
+      let mut face = raw_div()?;
+      style_div(&mut face, |s| {
+         s.length(s.at.size[0], zoomed(INLINE_FACE_PX));
+         s.length(s.at.size[1], zoomed(INLINE_FACE_PX));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+         s.lengths(&s.at.corner_radii, zoomed(INLINE_FACE_PX / 2.0));
+         s.lengths(&s.at.border_widths, gpui_px(INLINE_FACE_RING_PX));
+         s.hsla(s.at.border_color, ring);
+      });
+      push_any(&mut face, &mut image);
+      row = push_div(row, face);
+   }
+   let label_text = if !count_text.trim().is_empty() {
+      count_text.trim().to_owned()
+   } else {
+      faces.urls.len().to_string()
+   };
+   let mut label = raw_div()?;
+   style_div(&mut label, |s| {
+      s.length(s.at.font_size, zoomed(12.0));
+      s.length(s.at.line_height, zoomed(16.0));
+      s.hsla(s.at.text_color, if shown > 0 { text_color } else { muted });
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+   });
+   let mut text = str_to_any(&label_text)?;
+   push_any(&mut label, &mut text);
+   row = push_div(row, label);
+   Some(row)
 }
 
 /// How tall a line of short panels draws, with its line under it.
@@ -1078,7 +1256,7 @@ fn card_box(card: &mut RawDiv, top: f32, px: f32, first: bool) {
 
 /// Short panels on one line, each title then its subtitle in the muted
 /// color, a dot between panels, cut off at the card's edge.
-fn line_card(panels: &[Panel], top: f32, px: f32, first: bool) -> Option<RawDiv> {
+fn line_card(panels: &[&Panel], top: f32, px: f32, first: bool) -> Option<RawDiv> {
    let palette = mana_theme::sunbird_palette();
    let text = mana_theme::color_to_hsla(palette.text, None);
    let muted = mana_theme::color_to_hsla(palette.text_muted, None);
@@ -1468,5 +1646,23 @@ mod tests {
    #[test]
    fn an_unmeasured_gutter_never_fits() {
       assert!(!fits(432.0, 73.0, f32::NAN));
+   }
+
+   #[test]
+   fn inner_cards_and_stream_watchers_match_expected_ids() {
+      assert!(super::is_inner_card_id(b"activity-panel-card"));
+      assert!(super::is_inner_card_id(b"rtc-connection"));
+      assert!(!super::is_inner_card_id(b"user-panel-mute"));
+      assert!(super::is_go_live_card_id(b"activity-panel-card"));
+      assert!(!super::is_go_live_card_id(b"rtc-connection"));
+      let watchers = super::Panel {
+         id: 99,
+         image: None,
+         title: super::STREAM_WATCHERS_MARKER.to_owned(),
+         subtitle: "2".to_owned(),
+         progress: None,
+         buttons: Vec::new(),
+      };
+      assert!(super::is_stream_watchers_panel(&watchers));
    }
 }

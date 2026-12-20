@@ -355,7 +355,7 @@ pub mod buttons {
    static INLINE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
    /// Kept beside Mute and Deafen when the file has no `inline=` line.
-   const DEFAULT_INLINE: &[&str] = &["hc-fake-voice"];
+   const DEFAULT_INLINE: &[&str] = &[];
 
    /// The plugin names on the `inline=` line of the layout file `text`, else
    /// [`DEFAULT_INLINE`]. An empty `inline=` line keeps none inline.
@@ -627,6 +627,8 @@ pub mod buttons {
          crate::user_panel::join(out);
       } else if in_panel && id == ACCOUNT_ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
+      } else if in_panel {
+         crate::user_panel::note_panel_div(id, out);
       }
       out
    }
@@ -1343,8 +1345,8 @@ pub mod buttons {
       }
 
       #[test]
-      fn fake_voice_stays_beside_the_mic_by_default() {
-         assert_eq!(parse_inline("above=1\nchevrons=hide\n"), ["hc-fake-voice"]);
+      fn no_plugins_stay_inline_by_default() {
+         assert!(parse_inline("above=1\nchevrons=hide\n").is_empty());
          assert_eq!(
             parse_inline("above=1\ninline= hc-fake-voice, hc-solo-audio ,\n"),
             ["hc-fake-voice", "hc-solo-audio"]
