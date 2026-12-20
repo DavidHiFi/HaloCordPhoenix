@@ -1,224 +1,95 @@
-#requires -Version 7.4
-[CmdletBinding()]
-param(
-    [Parameter(Mandatory)]
-    [string] $Exe,
-    [Diagnostics.Process] $Primary
-)
-
-$ErrorActionPreference = 'Stop'
-if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
-    $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
-    throw 'Run this smoke test on a disposable GitHub-hosted Windows runner.'
-}
-
-$launcherFile = Get-Item -LiteralPath $Exe
-if ($launcherFile -isnot [IO.FileInfo] -or $launcherFile.Extension -ine '.exe') {
-    throw 'Specify a built Windows launcher executable.'
-}
-$launcherPath = $launcherFile.FullName
-$localAppData = [IO.Directory]::CreateTempSubdirectory('halocord-second-client-').FullName
-$profile = Join-Path $localAppData 'HaloCordProfiles\Secondary'
-$data = Join-Path $profile 'Data'
-$marker = Join-Path $profile 'browser'
-$browserNames = @{ edge = 'msedge.exe'; chrome = 'chrome.exe'; brave = 'brave.exe'; helium = 'chrome.exe' }
-$ownedProcesses = [Collections.Generic.List[Diagnostics.Process]]::new()
-$profileArg = '(?:^|\s)"?' + [regex]::Escape("--user-data-dir=$data") + '"?(?=\s|$)'
-$appArg = '(?:^|\s)"?--app=https://discord\.com/channels/@me"?(?=\s|$)'
-
-function Start-OwnedProcess([Diagnostics.ProcessStartInfo] $Info) {
-    $Info.UseShellExecute = $false
-    $Info.CreateNoWindow = $true
-    $process = [Diagnostics.Process]::Start($Info)
-    $ownedProcesses.Add($process)
-    return $process
-}
-
-function Start-Launcher([switch] $Prepare) {
-    $info = [Diagnostics.ProcessStartInfo]::new($launcherPath)
-    $info.Environment['LOCALAPPDATA'] = $localAppData
-    $info.RedirectStandardError = $true
-    if ($Prepare) {
-        $info.ArgumentList.Add('--prepare')
-    }
-    $process = Start-OwnedProcess $info
-    return @{ Process = $process; ErrorText = $process.StandardError.ReadToEndAsync() }
-}
-
-function Assert-LauncherExit($Launch, [string] $Step, [int] $Expected = 0) {
-    if (-not $Launch.Process.WaitForExit(15000)) {
-        throw "$Step timed out."
-    }
-    if ($Launch.Process.ExitCode -ne $Expected) {
-        throw "$Step returned exit code $($Launch.Process.ExitCode), expected $Expected."
-    }
-    if ($Expected -eq 1 -and
-        (-not $Launch.ErrorText.Wait(2000) -or
-         $Launch.ErrorText.Result.Trim() -cne 'The second client is already open or starting. Check the taskbar.')) {
-        throw 'The second launch failed without the expected profile-in-use diagnostic.'
+#Requires -Version 7.0
+# This test only operates on a fresh, signed-out Windows runner.
+param([Parameter(Mandatory)][string]$Exe,[Diagnostics.Process]$Primary)
+$ErrorActionPreference='Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable hosted Windows machine.' }
+$local=$env:LOCALAPPDATA
+$first="$local\DiscordPhoenix"
+$base="$local\HaloCordProfiles\Native"
+$next="$base\Local\DiscordPhoenix"
+$firstPath="$first\app\DiscordDevelopment.exe"
+$nextPath="$next\app\DiscordDevelopment.exe"
+$firstLauncher="$local\HaloCordPhoenix\HaloCordPhoenix.exe"
+$identity="$next\halocord\userplugins\second-profile.txt"
+if (Test-Path -LiteralPath $base) { throw 'Second profile already existed.' }
+function Find-Native([string]$Image) {
+    Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object {
+        $_.Path -eq $Image -and $_.MainWindowHandle -and $_.Responding
     }
 }
-
-function Wait-AppWindow([Diagnostics.Process] $Launcher, [string] $BrowserName) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $browser = $null
-    while ($clock.Elapsed.TotalSeconds -lt 30) {
-        if ($Launcher.HasExited) {
-            throw "Launcher exited before a browser window appeared (exit code $($Launcher.ExitCode))."
-        }
-        if ($null -eq $browser) {
-            $children = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -Filter (
-                "ParentProcessId = $($Launcher.Id) AND Name = '$BrowserName'"
-            ) | Where-Object { $_.CreationDate -ge $Launcher.StartTime })
-            if ($children.Count -gt 1) {
-                throw 'The launcher started multiple browser processes directly.'
-            }
-            if ($children.Count -eq 1) {
-                $child = $children[0]
-                $browser = [Diagnostics.Process]::GetProcessById($child.ProcessId)
-                # Retain the OS handle so the browser exit code stays available after it closes.
-                $null = $browser.Handle
-                $ownedProcesses.Add($browser)
-                if ($child.CommandLine -cnotmatch $profileArg -or $child.CommandLine -cnotmatch $appArg) {
-                    throw 'The browser command line did not contain the isolated profile and Discord app URL.'
-                }
-            }
-        }
-        if ($null -ne $browser) {
-            $browser.Refresh()
-            if ($browser.HasExited) {
-                throw "Browser exited before its window appeared (exit code $($browser.ExitCode))."
-            }
-            if ($browser.MainWindowHandle -ne [IntPtr]::Zero) {
-                return $browser
-            }
-        }
-        Start-Sleep -Milliseconds 250
+function Assert-Native([Diagnostics.Process]$Client,[string]$Image,[string]$Loader) {
+    $Client.Refresh()
+    if ($Client.HasExited -or !$Client.MainWindowHandle -or !$Client.Responding -or $Client.Path -ne $Image) {
+        throw 'Expected a responsive native Phoenix window at the selected path.'
     }
-    throw 'No visible window appeared for the isolated browser.'
+    if (!($Client.Modules | Where-Object FileName -eq $Loader)) {throw "Missing HaloCord runtime at $Loader"}
 }
-
-function Write-PageEvidence([Diagnostics.Process] $Browser, [IntPtr] $Window) {
-    # UI Automation providers can block. Keep read-only inspection in a worker with a deadline.
-    $probeCode = @'
-$ErrorActionPreference = 'Stop'
+function Invoke-Companion([bool]$Prepare,[int]$Expected) {
+    $params=@{FilePath=$Exe;WindowStyle='Hidden';PassThru=$true}
+    if ($Prepare) {$params.ArgumentList='--prepare'}
+    $task=Start-Process @params
+    if (!$task.WaitForExit(115000)) {$task.Kill();throw 'Companion timed out.'}
+    if ($task.ExitCode -ne $Expected) {throw "Launcher returned $($task.ExitCode), expected $Expected"}
+}
+$startedHere=$null -eq $Primary
 try {
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]([long]$env:SECOND_CLIENT_SMOKE_WINDOW))
-    if ($root.Current.ProcessId -ne [int]$env:SECOND_CLIENT_SMOKE_BROWSER) { exit 2 }
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $scope = [Windows.Automation.TreeScope]::Descendants
-        $name = [Windows.Automation.AutomationElement]::NameProperty
-        $heading = [Windows.Automation.PropertyCondition]::new($name, 'Welcome back!')
-        $login = [Windows.Automation.PropertyCondition]::new(
-            $name, 'Log In', [Windows.Automation.PropertyConditionFlags]::IgnoreCase
-        )
-        if ($root.FindFirst($scope, $heading) -and $root.FindFirst($scope, $login)) { exit 0 }
-        Start-Sleep -Milliseconds 500
-    } while ($clock.Elapsed.TotalSeconds -lt 12)
-    exit 1
-} catch {
-    exit 2
-}
-'@
-    $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-    foreach ($argument in @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand')) {
-        $info.ArgumentList.Add($argument)
+    if ($startedHere) {
+        if (Get-Process DiscordDevelopment -ErrorAction Ignore) { throw 'Requires a clean test desktop.' }
+        Start-Process $firstLauncher -WindowStyle Hidden
+        $timeout=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep 1
+            $Primary=Find-Native $firstPath|Select-Object -First 1
+        } until ($Primary -or $timeout.Elapsed.TotalSeconds -ge 100)
     }
-    $info.ArgumentList.Add([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($probeCode)))
-    $info.Environment['SECOND_CLIENT_SMOKE_WINDOW'] = $Window.ToInt64().ToString()
-    $info.Environment['SECOND_CLIENT_SMOKE_BROWSER'] = $Browser.Id.ToString()
-    $probe = Start-OwnedProcess $info
-    if (-not $probe.WaitForExit(16000)) {
-        Write-Warning 'Signed-out controls could not be confirmed before the UI Automation deadline.'
-    } elseif ($probe.ExitCode -eq 0) {
-        Write-Host 'Page evidence: Discord signed-out controls observed.'
-    } else {
-        Write-Warning 'Signed-out controls were unavailable through UI Automation.'
-    }
-    $Browser.Refresh()
-    if ($Browser.MainWindowTitle -match '^Discord(?:\s*[|–—-]|$)') {
-        Write-Host 'Page evidence: Discord window title observed.'
-    } else {
-        Write-Warning 'Discord did not appear in the window title before the page check ended.'
-    }
-}
-
-try {
-    if (Test-Path -LiteralPath $profile) {
-        throw 'The second-client profile must be fresh.'
-    }
-    $originalMarker = $null
-    $originalWriteTime = $null
+    if (!$Primary){throw 'No primary native window.'}
+    $main=$Primary.MainWindowHandle
+    $dll="$local\HaloCordPhoenix\phoenix.dll"
+    Assert-Native $Primary $firstPath $dll
+    $probe="$first\halocord\userplugins\first-profile.txt"
+    [void][IO.Directory]::CreateDirectory((Split-Path $probe))
+    [IO.File]::WriteAllText($probe,'first')
     foreach ($attempt in 1..2) {
-        $prepare = Start-Launcher -Prepare
-        Assert-LauncherExit $prepare "Prepare $attempt"
-        $browserId = [IO.File]::ReadAllText($marker)
-        $markerWriteTime = [IO.File]::GetLastWriteTimeUtc($marker)
-        if (-not $browserNames.ContainsKey($browserId) -or -not [IO.Directory]::Exists($data)) {
-            throw 'Prepare did not create a supported browser marker and a profile directory.'
+        Invoke-Companion $true 0
+        if ($attempt -eq 1 -and ((Test-Path "$next\session.json") -or (Test-Path "$next\accounts.json"))) {
+            throw 'Preparation copied account data.'
+        }
+        if (Test-Path "$next\halocord\userplugins\first-profile.txt"){throw 'Settings leaked into secondary.'}
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        Invoke-Companion $false 0
+        $clients=@(Find-Native $nextPath)
+        if ($clients.Count -ne 1) {throw "Expected one second client, found $($clients.Count)."}
+        $peer=$clients[0]
+        $other=$peer.MainWindowHandle
+        if ($Primary.Id -eq $peer.Id -or $main -eq $other) {throw 'Same client'}
+        "Launch $attempt reached a native window after $($timer.ElapsedMilliseconds) ms."
+        Invoke-Companion $false 1
+        Start-Sleep 12
+        Assert-Native $Primary $firstPath $dll
+        Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
+        if ((Get-FileHash $firstPath).Hash -ne (Get-FileHash $nextPath).Hash) {throw 'Phoenix builds differ'}
+        if ($peer.MainWindowHandle -ne $other -or $Primary.MainWindowHandle -ne $main -or @(Find-Native $nextPath).Count -ne 1) {throw 'A duplicate changed the active pair.'}
+        foreach ($root in $first,$next) {
+            foreach ($f in 'session.json','device_prefs.json','halocord\plugins') {
+                if (!(Test-Path -LiteralPath "$root\$f")){throw "Missing $f in $root"}
+            }
         }
         if ($attempt -eq 1) {
-            $originalMarker = $browserId
-            $originalWriteTime = $markerWriteTime
-        } elseif ($browserId -cne $originalMarker -or $markerWriteTime -ne $originalWriteTime) {
-            throw 'The second prepare replaced the persistent browser marker.'
+            [void][IO.Directory]::CreateDirectory((Split-Path $identity))
+            [IO.File]::WriteAllText($identity,'second')
         }
-
-        $launch = Start-Launcher
-        $browser = Wait-AppWindow $launch.Process $browserNames[$browserId]
-        $window = $browser.MainWindowHandle
-        $duplicate = Start-Launcher
-        Assert-LauncherExit $duplicate "Duplicate launch $attempt" 1
-        Write-PageEvidence $browser $window
-        if ($Primary) {
-            $Primary.Refresh()
-            if ($Primary.HasExited -or !$Primary.MainWindowHandle -or !$Primary.Responding -or
-                $Primary.Id -eq $browser.Id -or $Primary.MainWindowHandle -eq $window) {
-                throw 'Two separate responsive windows were not found.'
-            }
-            if (-not $browser.Responding) { throw 'The second client stopped responding.' }
-            Write-Host "Pass $attempt confirmed two distinct responsive windows at the same time."
-        }
-        $browser.Refresh()
-        if ($launch.Process.HasExited -or $browser.HasExited -or $browser.MainWindowHandle -ne $window) {
-            throw 'The original browser window or its waiting launcher did not survive the duplicate check.'
-        }
-        # Close only the observed test window through its normal window-close message.
-        if (-not $browser.CloseMainWindow()) {
-            throw 'The isolated browser window could not be closed.'
-        }
-        if (-not $browser.WaitForExit(15000)) {
-            throw 'The isolated browser stayed running after its window was closed.'
-        }
-        if ($browser.ExitCode -ne 0) {
-            throw "The isolated browser returned exit code $($browser.ExitCode) after window close."
-        }
-        Assert-LauncherExit $launch "Launch $attempt"
-        if ([IO.File]::ReadAllText($marker) -cne $originalMarker -or
-            [IO.File]::GetLastWriteTimeUtc($marker) -ne $originalWriteTime -or
-            -not [IO.Directory]::Exists($data)) {
-            throw 'The second-client browser marker or profile did not survive the window close.'
-        }
-        Write-Host "Launch ${attempt}: matched Discord URL and isolated profile, opened a window, refused a duplicate, and closed cleanly."
+        if ([IO.File]::ReadAllText($identity) -ne 'second' -or [IO.File]::ReadAllText($probe) -ne 'first' -or
+            (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}
+        "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
+        if (!$peer.CloseMainWindow() -or !$peer.WaitForExit(20000)) {throw 'Second window did not close normally.'}
+        if ($peer.ExitCode) {throw "Second window exited with $($peer.ExitCode)"}
+        Assert-Native $Primary $firstPath $dll
+        if ($Primary.MainWindowHandle -ne $main){throw 'Primary was replaced'}
     }
+    'Native reopen passed with the first window unchanged.'
 } finally {
-    # These handles came from launches in this test or their directly observed browser children.
-    for ($index = $ownedProcesses.Count - 1; $index -ge 0; $index--) {
-        $process = $ownedProcesses[$index]
-        try {
-            if (-not $process.HasExited) {
-                $process.Kill($true)
-                if (-not $process.WaitForExit(5000)) {
-                    Write-Warning 'A test process did not exit before its cleanup deadline.'
-                }
-            }
-        } catch {
-            Write-Warning 'A test process could not be cleaned up.'
-        } finally {
-            $process.Dispose()
-        }
+    # This process tree belongs only to this disposable test.
+    foreach ($path in @($nextPath, $(if ($startedHere){$firstPath}))) {
+        if ($path) {Get-Process DiscordDevelopment -ErrorAction Ignore|Where-Object Path -eq $path | Stop-Process -Force -ErrorAction Ignore}
     }
-    # The runner discards the isolated profile. The test never opens or removes browser data files.
 }

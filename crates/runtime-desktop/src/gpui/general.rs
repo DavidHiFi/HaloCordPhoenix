@@ -47,7 +47,9 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, b.push_div(card, row));
    #[cfg(windows)]
    {
-      root = b.push_div(root, second_client_card(b));
+      if !halocord_paths::second_client::is_secondary() {
+         root = b.push_div(root, second_client_card(b));
+      }
    }
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
@@ -67,7 +69,7 @@ pub(super) fn second_client_card(b: &Builder) -> RawDiv {
    let row = b.action_row(
       "halocord-second-client",
       "Multi Instance",
-      "Open Discord Web in its own window. Sign in once with another account.",
+      "Open another HaloCord window with its own Discord sign-in and settings.",
       "Open second client",
       BtnVariant::Secondary,
       BtnSize::Medium,

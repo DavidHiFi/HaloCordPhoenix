@@ -1,7 +1,7 @@
-name: Second client on Windows
+name: Second native client on Windows
 on:
   push:
-    branches: ["swarm/multi20*", "live/**", "main"]
+    branches: ["qa/second-native/**", "live/**", "main", "swarm/multi20*"]
     paths:
       - "crates/paths/**"
       - "scripts/smoke-multi-window.ps1"
@@ -9,6 +9,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   test:
     runs-on: windows-latest
@@ -20,6 +21,20 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: cargo +1.100.1 test --locked -p halocord-paths
       - run: cargo +1.100.1 build --release --locked -p halocord-paths --bin second-client
-      - name: Open and reopen a clean Discord Web window
+      # The full Test Windows Setup job also runs the native test with its own candidate.
+      - name: Compare the companion to a specified previous HaloCord build
+        if: startsWith(github.ref, 'refs/heads/qa/second-native/')
         shell: pwsh
-        run: ./scripts/smoke-multi-window.ps1 -Exe ./target/release/second-client.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $source=($env:GITHUB_REF_NAME -split '/')[2]
+          if ($source -notmatch '^\d+$') {throw 'Expected a successful Windows build number.'}
+          $r=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$source"|ConvertFrom-Json
+          if ($r.conclusion -ne 'success' -or $r.event -ne 'push' -or $r.path -ne '.github/workflows/temp-build.yml' -or
+              $r.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {throw 'Expected the repository build workflow.'}
+          gh run download $source --name setup --dir package
+          if ($LASTEXITCODE){exit $LASTEXITCODE}
+          $p=Start-Process "$pwd/package/HaloCordPhoenix-Setup.exe" -WindowStyle Hidden -ArgumentList '--install','--quiet' -PassThru -Wait
+          if ($p.ExitCode){throw "Installer failed with $($p.ExitCode)"}
+          ./scripts/smoke-multi-window.ps1 -Exe "$pwd/target/release/second-client.exe"

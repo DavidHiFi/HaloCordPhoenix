@@ -116,12 +116,13 @@ pub(super) fn render_tab(
    // searches without adding a phantom plugin to the installed count.
    #[cfg(windows)]
    let root = if !query.trim().is_empty()
+      && !halocord_paths::second_client::is_secondary()
       && ui.filter == PluginFilter::All
       && ui.source_filter.is_none()
       && ui.developer_filter.is_none()
       && matches_query(
          "multi-instance",
-         &[Some("multi client second client another account Discord Web")],
+         &[Some("multi client second client another account native Phoenix")],
          &query,
       )
    {

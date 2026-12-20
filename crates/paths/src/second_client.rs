@@ -1,130 +1,219 @@
-//! A separate Discord Web app window, like `TestCord`'s secondary partition.
-//! Only a user action may start it. No data from the primary client is needed.
+//! Windows Multi Instance. Only program files travel between installs.
+//! Phoenix owns both logins, each in its own data directory.
 use std::{
    env,
-   ffi::OsString,
-   fs::{
-      self,
-      File,
-      OpenOptions,
-   },
-   io::{
-      self,
-      Write,
-   },
+   fs::{self, File, OpenOptions},
+   io,
    os::windows::fs::MetadataExt,
-   path::{
-      Path,
-      PathBuf,
-   },
-   process::{
-      Command,
-      Stdio,
-   },
+   path::{Path, PathBuf},
+   process::{Command, Stdio},
+   time::{Duration, Instant},
 };
+
+use crate::{HOME, LAUNCHER, LEGACY_HOME, LEGACY_LAUNCHER};
 
 mod windows;
 
-const APP: &str = "--app=https://discord.com/channels/@me";
-const POLICY: &str =
-   "A browser policy could reuse another profile. The second client stayed closed.";
-const PROFILE_ERROR: &str = "Can't use the separate Discord profile. Check its folder permissions.";
-const NO_BROWSER: &str = "Install Microsoft Edge, Chrome, Brave or Helium to open another client.";
-const MISSING: &str = "Restore the browser you used for this profile, then try again.";
-const BUSY: &str = "The second client is already open or starting. Check the taskbar.";
-const START_FAILED: &str = "Couldn't start the second client. Check that its browser opens.";
+const PROFILE: &str = "Can't use this second profile. Check its location and permissions.";
+const INSTALL: &str =
+   "Install HaloCord and its native Phoenix build before opening a second client.";
+const COPY: &str = "Couldn't prepare the second client. Check disk space and close the second client before trying again.";
+const BUSY: &str = "The second HaloCord client is already open or starting. Check the taskbar.";
+const START: &str =
+   "The second native client didn't finish starting. Check the HaloCord installation.";
+const SECOND: &str = "HALOCORD_SECONDARY";
+const MARK: &str = "native-profile-v1";
+const EXE: &str = "DiscordDevelopment.exe";
+type Result<T> = std::result::Result<T, &'static str>;
 
-struct Browser {
-   id:         &'static str,
-   executable: PathBuf,
+#[must_use]
+pub fn is_secondary() -> bool {
+   env::var_os(SECOND).is_some()
 }
 
-fn browsers() -> Vec<Browser> {
-   let mut found = Vec::new();
-   for (id, suffix) in [
-      ("edge", r"Microsoft\Edge\Application\msedge.exe"),
-      ("chrome", r"Google\Chrome\Application\chrome.exe"),
-      (
-         "brave",
-         r"BraveSoftware\Brave-Browser\Application\brave.exe",
-      ),
-      ("helium", r"imput\Helium\Application\chrome.exe"),
-   ] {
-      for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-         if let Some(root) = env::var_os(key)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-         {
-            let executable = root.join(suffix);
-            if executable.is_file() {
-               found.push(Browser { id, executable });
-               break;
-            }
-         }
-      }
-   }
-   found
-}
-
-// Never silently switch vendors on an established profile. A marker is an
-// identifier from the fixed list above, never a path or command line.
-fn select<'a>(choices: &'a [Browser], previous: Option<&str>) -> Result<&'a Browser, &'static str> {
-   previous.map_or_else(
-      || choices.first().ok_or(NO_BROWSER),
-      |id| choices.iter().find(|b| b.id == id).ok_or(MISSING),
-   )
-}
-
-fn plain(path: &Path, directory: bool) -> Result<bool, &'static str> {
-   const REPARSE_POINT: u32 = 0x400;
+fn plain(path: &Path, directory: bool) -> Result<bool> {
    match fs::symlink_metadata(path) {
-      Ok(m) if m.file_attributes() & REPARSE_POINT == 0 && m.is_dir() == directory => Ok(true),
+      Ok(m) if m.file_attributes() & 0x400 == 0 && m.is_dir() == directory => Ok(true),
       Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-      _ => Err(PROFILE_ERROR),
+      _ => Err(PROFILE),
    }
 }
 
-fn directory(path: &Path) -> Result<(), &'static str> {
+fn directory(path: &Path) -> Result<()> {
    if !plain(path, true)? {
-      fs::create_dir(path).map_err(|_| PROFILE_ERROR)?;
+      fs::create_dir(path).map_err(|_| PROFILE)?;
    }
    Ok(())
 }
 
-fn command(browser: &Browser, data: &Path) -> Command {
-   let mut profile = OsString::from("--user-data-dir=");
-   profile.push(data);
-   let mut cmd = Command::new(&browser.executable);
-   cmd.arg(profile)
-      .args([
-         "--no-first-run",
-         "--no-default-browser-check",
-         "--disable-background-mode",
-         APP,
-      ])
+// A new file in the destination directory is renamed only after the copy
+// succeeds. Never write through a link or truncate a previously working file.
+fn mirror_file(from: &Path, to: &Path) -> Result<()> {
+   if !plain(from, false)? {
+      return Err(INSTALL);
+   }
+   let source = fs::metadata(from).map_err(|_| COPY)?;
+   if source.len() == 0 {
+      return Err(INSTALL);
+   }
+   if plain(to, false)? {
+      let current = fs::metadata(to).map_err(|_| COPY)?;
+      if source.len() == current.len() && source.last_write_time() == current.last_write_time() {
+         return Ok(());
+      }
+   }
+   let temp = to.with_added_extension("native-next");
+   if plain(&temp, false)? {
+      fs::remove_file(&temp).map_err(|_| COPY)?;
+   }
+   let mut src = File::open(from).map_err(|_| COPY)?;
+   let mut dst = File::create_new(&temp).map_err(|_| COPY)?;
+   if io::copy(&mut src, &mut dst).map_err(|_| COPY)? != source.len() {
+      return Err(COPY);
+   }
+   dst.set_modified(source.modified().map_err(|_| COPY)?)
+      .map_err(|_| COPY)?;
+   drop(dst);
+   fs::rename(temp, to).map_err(|_| COPY)
+}
+
+fn program_files(from: &Path, to: &Path, level: usize) -> Result<()> {
+   if !plain(from, true)? || level > 6 {
+      return Err(INSTALL);
+   }
+   directory(to)?;
+   for item in fs::read_dir(from).map_err(|_| INSTALL)? {
+      let item = item.map_err(|_| COPY)?;
+      let name = item.file_name();
+      let path = item.path();
+      if item.file_type().map_err(|_| COPY)?.is_dir() {
+         if level > 0 || name == "modules" {
+            program_files(&path, &to.join(name), level + 1)?;
+         }
+      } else if matches!(
+         path.extension().and_then(|s| s.to_str()),
+         Some("exe" | "dll" | "kef" | "ico")
+      ) || name == "discord-packaging.json"
+         || name == "ThirdPartyNotices.html"
+      {
+         mirror_file(&path, &to.join(name))?;
+      }
+   }
+   Ok(())
+}
+
+struct Prepared {
+   command: Command,
+   image: PathBuf,
+   data: PathBuf,
+   _guard: File,
+}
+
+fn prepare(local: &Path) -> Result<Prepared> {
+   if !local.is_absolute() || !plain(local, true)? {
+      return Err(PROFILE);
+   }
+   let original = local.join("DiscordPhoenix");
+   let source = original.join("app");
+   if !plain(&original, true)?
+      || !plain(&source, true)?
+      || !plain(&source.join(EXE), false)?
+      || !plain(&source.join("discord_media.exe"), false)?
+   {
+      return Err(INSTALL);
+   }
+   let (home, launcher) =
+      if plain(&local.join(HOME), true)? && plain(&local.join(HOME).join(LAUNCHER), false)? {
+         (HOME, LAUNCHER)
+      } else {
+         (LEGACY_HOME, LEGACY_LAUNCHER)
+      };
+   let install = local.join(home);
+   if !plain(&install, true)?
+      || !plain(&install.join(launcher), false)?
+      || !plain(&install.join("phoenix.dll"), false)?
+   {
+      return Err(INSTALL);
+   }
+
+   let (root, guard) = claim_profile(local)?;
+   let private = root.join("Local");
+   let roaming = root.join("Roaming");
+   let temp = root.join("Temp");
+   let data = private.join("DiscordPhoenix");
+   let runtime = private.join(home);
+   let settings = data.join("halocord");
+   let app = data.join("app");
+   let image = app.join(EXE);
+   for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
+      directory(dir)?;
+   }
+   if windows::running(&image)? {
+      return Err(BUSY);
+   }
+   check_data(&data)?;
+   program_files(&source, &app, 0)?;
+   for name in [launcher, "phoenix.dll", "version.txt"] {
+      if name != "version.txt" || plain(&install.join(name), false)? {
+         mirror_file(&install.join(name), &runtime.join(name))?;
+      }
+   }
+   let mut command = Command::new(runtime.join(launcher));
+   for (key, _) in env::vars_os() {
+      if key.to_str().is_some_and(|k| {
+         let k = k.to_ascii_uppercase();
+         [
+            "SUNBIRD_",
+            "HALOCORD_",
+            "PHOENIX_",
+            "LIBDISCORD_",
+            "DISCORD_",
+         ]
+         .iter()
+         .any(|prefix| k.starts_with(prefix))
+      }) {
+         command.env_remove(key);
+      }
+   }
+   command
+      .current_dir(&runtime)
+      .env(SECOND, "1")
+      .env("LOCALAPPDATA", &private)
+      .env("APPDATA", &roaming)
+      .env("TEMP", &temp)
+      .env("TMP", &temp)
+      .env("LIBDISCORD_DATA_DIR", &data)
+      .env("DISCORD_USER_DATA_DIR", &data)
+      .env("PHOENIX_HOME", &settings)
+      .env("DISCORD_DESKTOP_MULTI_INSTANCE", "1")
+      .arg("--discord")
+      .arg(&app)
+      .arg(runtime.join("phoenix.dll"))
+      .args(["--", "--multi-instance", "--start-inactive", "--no-tray"])
       .stdin(Stdio::null())
       .stdout(Stdio::null())
       .stderr(Stdio::null());
-   cmd
+   Ok(Prepared {
+      command,
+      image,
+      data,
+      _guard: guard,
+   })
 }
 
-struct Launch {
-   command:  Command,
-   pid_file: Option<PathBuf>,
-   // The shortcut and the in-client button share this lock. No polling,
-   // background service or dependence on a PID when the lock is free.
-   _guard:   File,
-}
-
-fn prepare(local: &Path, choices: &[Browser]) -> Result<Launch, &'static str> {
-   if !local.is_absolute() || !local.is_dir() {
-      return Err(PROFILE_ERROR);
-   }
+fn claim_profile(local: &Path) -> Result<(PathBuf, File)> {
    let parent = local.join("HaloCordProfiles");
    directory(&parent)?;
-   let root = parent.join("Secondary");
+   let root = parent.join("Native");
    directory(&root)?;
-   let lock = root.join("window.lock");
+   let marker = root.join(MARK);
+   if !plain(&marker, false)? {
+      if fs::read_dir(&root).map_err(|_| PROFILE)?.next().is_some() {
+         return Err(PROFILE);
+      }
+      File::create_new(&marker).map_err(|_| PROFILE)?;
+   }
+   let lock = root.join("launch.lock");
    plain(&lock, false)?;
    let guard = OpenOptions::new()
       .read(true)
@@ -132,183 +221,194 @@ fn prepare(local: &Path, choices: &[Browser]) -> Result<Launch, &'static str> {
       .create(true)
       .truncate(false)
       .open(lock)
-      .map_err(|_| PROFILE_ERROR)?;
-   let state = root.join("window.pid");
-   let pid_file = match guard.try_lock() {
-      Ok(()) => {
-         if plain(&state, false)? {
-            fs::remove_file(&state).map_err(|_| PROFILE_ERROR)?;
-         }
-         Some(state)
-      },
-      Err(std::fs::TryLockError::WouldBlock) => {
-         if !plain(&state, false)? || !can_reopen(&state) {
-            return Err(BUSY);
-         }
-         None
-      },
-      Err(_) => return Err(PROFILE_ERROR),
-   };
-
-   let marker = root.join("browser");
-   let data = root.join("Data");
-   let has_data = plain(&data, true)?;
-   let previous = if plain(&marker, false)? {
-      if fs::metadata(&marker).map_err(|_| PROFILE_ERROR)?.len() > 16 {
-         return Err(PROFILE_ERROR);
-      }
-      let value = fs::read_to_string(&marker).map_err(|_| PROFILE_ERROR)?;
-      if !has_data && value.is_empty() {
-         None
-      } else {
-         Some(value)
-      }
-   } else {
-      if has_data {
-         // Never adopt an unidentified existing profile.
-         return Err(PROFILE_ERROR);
-      }
-      None
-   };
-   let browser = select(choices, previous.as_deref())?;
-   if !windows::separate_profile_allowed(browser.id) {
-      return Err(POLICY);
-   }
-   if previous.is_none() {
-      let pending = root.join("browser.new");
-      if plain(&pending, false)? {
-         fs::remove_file(&pending).map_err(|_| PROFILE_ERROR)?;
-      }
-      File::create_new(&pending)
-         .and_then(|mut file| file.write_all(browser.id.as_bytes()))
-         .and_then(|()| fs::rename(&pending, &marker))
-         .map_err(|_| PROFILE_ERROR)?;
-   }
-   directory(&data)?;
-   plain(&data.join("Default"), true)?;
-   Ok(Launch {
-      command: command(browser, &data),
-      pid_file,
-      _guard: guard,
-   })
+      .map_err(|_| PROFILE)?;
+   guard.try_lock().map_err(|_| BUSY)?;
+   Ok((root, guard))
 }
 
-fn can_reopen(path: &Path) -> bool {
-   let Ok(meta) = fs::metadata(path) else {
-      return false;
-   };
-   if meta.len() > 10
-      || meta
-         .modified()
-         .ok()
-         .and_then(|t| t.elapsed().ok())
-         .is_none_or(|age| age.as_secs() < 10)
-   {
-      return false;
+fn check_data(data: &Path) -> Result<()> {
+   for name in [
+      "accounts",
+      "store",
+      "cache",
+      "modules",
+      "webview",
+      "voice-data",
+      "logs",
+      "sunbird",
+      "halocord/plugins",
+      "halocord/storage",
+      "halocord/themes",
+      "halocord/native",
+   ] {
+      plain(&data.join(name), true)?;
    }
-   fs::read_to_string(path)
-      .ok()
-      .and_then(|s| s.parse().ok())
-      .is_some_and(windows::only_other_windows)
-}
-
-/// Check or start the dedicated profile. Call on a worker, never on the
-/// renderer: the lock stays held for the lifetime of the browser process.
-pub fn open(prepare_only: bool) -> Result<(), &'static str> {
-   let local = env::var_os("LOCALAPPDATA").ok_or(PROFILE_ERROR)?;
-   let mut launch = prepare(Path::new(&local), &browsers())?;
-   if !prepare_only {
-      let mut browser = launch.command.spawn().map_err(|_| START_FAILED)?;
-      if let Some(path) = launch.pid_file.as_ref() {
-         // Losing this optional hint only disables reopening while another
-         // window keeps the profile alive. It never selects the profile.
-         let _ = File::create_new(path).and_then(|mut f| write!(f, "{}", browser.id()));
-      }
-      let status = browser.wait().map_err(|_| START_FAILED)?;
-      if !status.success() {
-         return Err(START_FAILED);
-      }
+   for name in [
+      "accounts.json",
+      "session.json",
+      "app.lock",
+      "app.port",
+      "device_prefs.json",
+   ] {
+      plain(&data.join(name), false)?;
    }
    Ok(())
+}
+
+/// Keep the creation lock until the native client owns a window. The launcher
+/// itself normally returns before Phoenix has finished initialising.
+pub fn open(prepare_only: bool) -> Result<()> {
+   if is_secondary() {
+      return Err(BUSY);
+   }
+   let base = env::var_os("LOCALAPPDATA").ok_or(PROFILE)?;
+   let mut target = prepare(Path::new(&base))?;
+   if prepare_only {
+      return Ok(());
+   }
+   let mut child = target.command.spawn().map_err(|_| START)?;
+   let start = Instant::now();
+   let mut exited = false;
+   while start.elapsed() < Duration::from_secs(100) {
+      if !exited && let Some(status) = child.try_wait().map_err(|_| START)? {
+         if !status.success() {
+            return Err(START);
+         }
+         exited = true;
+      }
+      if exited
+         && target.data.join("device_prefs.json").is_file()
+         && target.data.join("halocord").join("plugins").is_dir()
+         && windows::running(&target.image)?
+      {
+         return Ok(());
+      }
+      std::thread::sleep(Duration::from_millis(500));
+   }
+   Err(START)
 }
 
 #[cfg(test)]
 mod tests {
    use super::*;
+   use std::sync::atomic::{AtomicUsize, Ordering};
 
-   fn browser(id: &'static str) -> Browser {
-      Browser {
-         id,
-         executable: PathBuf::from(r"C:\Program Files\Example\browser.exe"),
+   struct Fixture(PathBuf);
+   impl Fixture {
+      fn new() -> Self {
+         static COUNT: AtomicUsize = AtomicUsize::new(0);
+         let n = COUNT.fetch_add(1, Ordering::Relaxed);
+         let dir = env::temp_dir().join(format!("hc pair {} {n}", std::process::id()));
+         fs::create_dir(&dir).unwrap();
+         let app = dir.join("DiscordPhoenix/app");
+         fs::create_dir_all(&app).unwrap();
+         for name in [EXE, "discord_media.exe", "discord-packaging.json"] {
+            fs::write(app.join(name), b"program").unwrap();
+         }
+         fs::create_dir(dir.join(HOME)).unwrap();
+         for name in [LAUNCHER, "phoenix.dll"] {
+            fs::write(dir.join(HOME).join(name), b"halocord").unwrap();
+         }
+         Self(dir)
+      }
+   }
+   impl Drop for Fixture {
+      fn drop(&mut self) {
+         fs::remove_dir_all(&self.0).unwrap();
       }
    }
 
    #[test]
-   fn remembered_browser_cannot_be_swapped_or_injected() {
-      let choices = [browser("edge"), browser("chrome")];
-      assert_eq!(select(&choices, None).unwrap().id, "edge");
-      assert_eq!(select(&choices, Some("chrome")).unwrap().id, "chrome");
-      assert_eq!(select(&[], None).err(), Some(NO_BROWSER));
-      for bad in ["brave", "", "edge --extra", r"C:\other.exe"] {
-         assert_eq!(select(&choices, Some(bad)).err(), Some(MISSING));
+   fn never_copies_login_or_settings() {
+      let f = Fixture::new();
+      for name in [
+         "accounts.json",
+         "app/session.json",
+         "app/plugin.conf",
+         "device_prefs.json",
+      ] {
+         fs::write(f.0.join("DiscordPhoenix").join(name), b"private fixture").unwrap();
+      }
+      fs::write(f.0.join(HOME).join("discord.txt"), b"private").unwrap();
+      let prep = prepare(&f.0).unwrap();
+      assert!(prep.image.is_file());
+      for name in [
+         "accounts.json",
+         "app/session.json",
+         "app/plugin.conf",
+         "device_prefs.json",
+         "../HaloCordPhoenix/discord.txt",
+      ] {
+         assert!(!prep.data.join(name).exists());
+      }
+      let args = prep.command.get_args().collect::<Vec<_>>();
+      assert_eq!(args[0], "--discord");
+      assert_eq!(Path::new(args[1]), prep.data.join("app"));
+      assert_eq!(args[4], "--multi-instance");
+      assert_eq!(args[5], "--start-inactive");
+      for key in ["LIBDISCORD_DATA_DIR", "DISCORD_USER_DATA_DIR"] {
+         let dir = prep
+            .command
+            .get_envs()
+            .find(|(k, _)| *k == key)
+            .unwrap()
+            .1
+            .unwrap();
+         assert_eq!(Path::new(dir), prep.data);
       }
    }
 
    #[test]
-   fn separate_arguments_for_paths_with_spaces_and_unicode() {
-      let dir = Path::new(r"C:\Users\José & Pat\AppData\Local\HaloCordProfiles\Secondary\Data");
-      let cmd = command(&browser("edge"), dir);
-      let args: Vec<_> = cmd.get_args().collect();
-      assert_eq!(args.len(), 5);
-      assert_eq!(
-         args[0],
-         OsString::from(format!("--user-data-dir={}", dir.display()))
-      );
-      assert_eq!(args[4], "--app=https://discord.com/channels/@me");
-   }
-
-   #[test]
-   fn refuses_relative_roots() {
-      assert_eq!(
-         prepare(Path::new("."), &[browser("edge")]).err(),
-         Some(PROFILE_ERROR)
-      );
-   }
-
-   #[test]
-   fn interrupted_setup_recovers_only_before_browser_data_exists() {
-      let base = env::temp_dir().join(format!("hc-incomplete-{}", std::process::id()));
-      let root = base.join("HaloCordProfiles").join("Secondary");
-      fs::create_dir_all(&root).unwrap();
-      fs::write(root.join("browser"), "").unwrap();
-      fs::write(root.join("browser.new"), "hel").unwrap();
-      let choices = [browser("helium")];
-      drop(prepare(&base, &choices).unwrap());
-      assert_eq!(fs::read(root.join("browser")).unwrap(), b"helium");
-      assert!(!root.join("browser.new").exists());
-      fs::write(root.join("browser"), "").unwrap();
-      assert_eq!(prepare(&base, &choices).err(), Some(MISSING));
-      fs::remove_dir_all(base).unwrap();
-   }
-
-   #[test]
-   fn only_one_window_and_same_data_after_close() {
-      let base = env::temp_dir().join(format!("hc-secondary-{}", std::process::id()));
-      fs::create_dir(&base).unwrap();
-      let choices = [browser("helium")];
-      let root = base.join("HaloCordProfiles").join("Secondary");
-      let first = prepare(&base, &choices).unwrap();
-      let sentinel = root.join("Data").join("test-marker");
-      fs::write(&sentinel, b"untouched").unwrap();
-      assert_eq!(prepare(&base, &choices).err(), Some(BUSY));
+   fn refuses_overlap_and_keeps_the_second_profile_on_upgrade() {
+      let f = Fixture::new();
+      let first = prepare(&f.0).unwrap();
+      assert_eq!(prepare(&f.0).err(), Some(BUSY));
+      fs::write(first.data.join("session.json"), b"second fixture").unwrap();
       drop(first);
-      let second = prepare(&base, &[browser("edge"), browser("helium")]).unwrap();
-      assert_eq!(fs::read(root.join("browser")).unwrap(), b"helium");
-      assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
-      drop(second);
-      assert_eq!(prepare(&base, &[]).err(), Some(MISSING));
-      fs::remove_file(root.join("browser")).unwrap();
-      assert_eq!(prepare(&base, &choices).err(), Some(PROFILE_ERROR));
-      fs::remove_dir_all(base).unwrap();
+      fs::write(f.0.join("DiscordPhoenix/app").join(EXE), b"updated program").unwrap();
+      let second = prepare(&f.0).unwrap();
+      assert_eq!(fs::read(second.image).unwrap(), b"updated program");
+      assert_eq!(
+         fs::read(second.data.join("session.json")).unwrap(),
+         b"second fixture"
+      );
+   }
+
+   #[test]
+   fn cannot_adopt_unknown_profile_or_nested_launch() {
+      let f = Fixture::new();
+      fs::create_dir_all(f.0.join("HaloCordProfiles/Native/Local")).unwrap();
+      assert_eq!(prepare(&f.0).err(), Some(PROFILE));
+      assert_eq!(prepare(Path::new(".")).err(), Some(PROFILE));
+   }
+
+   #[test]
+   fn missing_loader_stays_closed() {
+      let f = Fixture::new();
+      fs::remove_file(f.0.join(HOME).join("phoenix.dll")).unwrap();
+      assert_eq!(prepare(&f.0).err(), Some(INSTALL));
+      assert!(!f.0.join("HaloCordProfiles").exists());
+   }
+
+   #[test]
+   fn installed_legacy_launcher_uses_its_matching_runtime() {
+      let f = Fixture::new();
+      fs::rename(f.0.join(HOME), f.0.join(LEGACY_HOME)).unwrap();
+      let old = f.0.join(LEGACY_HOME);
+      fs::rename(old.join(LAUNCHER), old.join(LEGACY_LAUNCHER)).unwrap();
+      let launch = prepare(&f.0).unwrap();
+      assert_eq!(
+         Path::new(launch.command.get_program()).file_name().unwrap(),
+         LEGACY_LAUNCHER
+      );
+      assert!(
+         launch
+            .data
+            .parent()
+            .unwrap()
+            .join(LEGACY_HOME)
+            .join("phoenix.dll")
+            .is_file()
+      );
    }
 }
