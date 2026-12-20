@@ -26,7 +26,6 @@ use super::{
    directory,
    fs,
    io,
-   mirror_file,
    plain,
    preferences::{
       panel_key,
@@ -353,7 +352,8 @@ fn write_plugins(
          .retain(|id, _| added.contains(id.as_str()));
    }
    if !missing_only && before.is_none() {
-      let enabled: Vec<_> = main.on
+      let enabled: Vec<_> = main
+         .on
          .iter()
          .copied()
          .filter(|&id| added.contains(id) && main.incoming(id) == Some(true))
@@ -382,7 +382,10 @@ fn write_plugins(
          }
          // An unset choice follows the same catalogue file's default. Pausing a
          // plugin for one launch must never persist an Off switch on the copy.
-         match main.incoming(id).or_else(|| local_defaults.get(id).copied()) {
+         match main
+            .incoming(id)
+            .or_else(|| local_defaults.get(id).copied())
+         {
             Some(true) => enable.push(Value::from(id)),
             Some(false) => disable.push(Value::from(id)),
             None => (),
@@ -763,8 +766,25 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    let themes = pending(&home, dest, "themes", |_| true)?;
    let pending_ids = package_ids(&plugins);
    catalogues.prepare(dest, &pending_ids)?;
+   let _theme_dirs = (
+      crate::directory_guard(&home.join("themes")).map_err(|_| COPY)?,
+      crate::directory_guard(&dest.join("themes"))
+         .map_err(|_| COPY)?
+         .ok_or(COPY)?,
+   );
    for (from, to) in themes {
-      mirror_file(&from, &to)?;
+      let mut input = crate::file_guard(&from).map_err(|_| COPY)?.ok_or(COPY)?;
+      let before = input.metadata().map_err(|_| COPY)?;
+      publish_package(&to, |out| {
+         let written = io::copy(&mut input, out)?;
+         if written == 0
+            || written != before.len()
+            || before.modified()? != input.metadata()?.modified()?
+         {
+            return Err(io::Error::other("Theme changed during copy"));
+         }
+         Ok(())
+      })?;
    }
    copy_preferences(&home, dest)?;
    prepare_plugins(&home, dest, &pending_ids, false)?;
@@ -1235,7 +1255,8 @@ mod tests {
          fs::write(
             source.join("plugins.json"),
             json!({"enabled":saved_on, "disabled":saved_off}).to_string(),
-         ).unwrap();
+         )
+         .unwrap();
          let start = std::time::Instant::now();
          let verified = packages.len() - modified;
          // Model an interruption after writing the peer's source map but
@@ -1246,10 +1267,7 @@ mod tests {
             json!({(first): OFFICIAL}).to_string(),
          )
          .unwrap();
-         assert_eq!(
-            copy_missing_packages(&original, &peer),
-            Ok((verified, 0))
-         );
+         assert_eq!(copy_missing_packages(&original, &peer), Ok((verified, 0)));
          let auto = start.elapsed();
          let start = std::time::Instant::now();
          let plan = local_plugins::review(&original, &peer, 2, |_, _| None).unwrap();
@@ -1260,10 +1278,7 @@ mod tests {
          );
          let manual = start.elapsed();
          let start = std::time::Instant::now();
-         assert_eq!(
-            copy_missing_packages(&original, &peer),
-            Ok((0, 0))
-         );
+         assert_eq!(copy_missing_packages(&original, &peer), Ok((0, 0)));
          assert_eq!(
             local_plugins::review(&original, &peer, 2, |_, _| None)
                .unwrap()
@@ -1321,10 +1336,7 @@ mod tests {
          }
       }
       fs::write(source.join("plugins.json"), br#"{"enabled":["same"]}"#).unwrap();
-      assert_eq!(
-         copy_missing_packages(&original, &peer),
-         Ok((2, 0))
-      );
+      assert_eq!(copy_missing_packages(&original, &peer), Ok((2, 0)));
       assert!(!peer.join("plugins/same.js").exists());
       assert!(!peer.join("plugins/stale.js").exists());
       assert!(peer.join("plugins/same.wasm").exists());
@@ -1591,6 +1603,18 @@ mod tests {
          choices(&config, "enabled").unwrap(),
          BTreeSet::from(["trusted"])
       );
+   }
+
+   #[test]
+   fn a_local_theme_created_during_first_copy_wins() {
+      let f = Fixture::new();
+      let to = f.0.join("Mocha.theme.css");
+      let result = publish_package(&to, |out| {
+         io::Write::write_all(out, b"main")?;
+         fs::write(&to, b"my edit")
+      });
+      assert!(result.is_err());
+      assert_eq!(fs::read(&to).unwrap(), b"my edit");
    }
 
    #[test]
