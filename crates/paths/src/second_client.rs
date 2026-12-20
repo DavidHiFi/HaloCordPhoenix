@@ -111,7 +111,12 @@ struct Prepared {
    _guard: File,
 }
 
+#[cfg(test)]
 fn prepare(local: &Path) -> Result<Prepared> {
+   prepare_or_reopen(local, false)?.ok_or(BUSY)
+}
+
+fn prepare_or_reopen(local: &Path, reopen: bool) -> Result<Option<Prepared>> {
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);
    }
@@ -157,7 +162,13 @@ fn prepare(local: &Path) -> Result<Prepared> {
    for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
       directory(dir)?;
    }
-   if windows::in_use(&image)? || windows::in_use(&runtime.join(LAUNCHER))? {
+   if windows::in_use(&runtime.join(LAUNCHER))? {
+      return Err(BUSY);
+   }
+   if windows::in_use(&image)? {
+      if reopen && windows::reopen_tray(&image)? {
+         return Ok(None);
+      }
       return Err(BUSY);
    }
    check_data(&data)?;
@@ -203,12 +214,12 @@ fn prepare(local: &Path) -> Result<Prepared> {
       .stdin(Stdio::null())
       .stdout(Stdio::null())
       .stderr(Stdio::null());
-   Ok(Prepared {
+   Ok(Some(Prepared {
       command,
       image,
       data,
       _guard: guard,
-   })
+   }))
 }
 
 fn claim_profile(local: &Path) -> Result<(PathBuf, File)> {
@@ -272,7 +283,9 @@ pub fn open(prepare_only: bool) -> Result<()> {
       return Err(BUSY);
    }
    let base = env::var_os("LOCALAPPDATA").ok_or(PROFILE)?;
-   let mut target = prepare(Path::new(&base))?;
+   let Some(mut target) = prepare_or_reopen(Path::new(&base), !prepare_only)? else {
+      return Ok(());
+   };
    if prepare_only {
       return Ok(());
    }

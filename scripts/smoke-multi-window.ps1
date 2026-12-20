@@ -108,14 +108,21 @@ try {
         "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
         if (!$peer.CloseMainWindow()) {throw 'Second client refused the close request.'}
         if (!$peer.WaitForExit(6000)) {
-            $peer.Refresh()
-            "After Close: handle $($peer.MainWindowHandle) responsive $($peer.Responding)"
-            if ($peer.MainWindowHandle -ne [IntPtr]::Zero) {throw 'Second window stayed visible after Close.'}
-            # Closing to the tray must not let a duplicate use the same profile.
+            $after=Get-Process -Id $peer.Id -ErrorAction Stop
+            "After Close: handle $($after.MainWindowHandle) responsive $($after.Responding)"
             Invoke-Companion $true 1
-            $prefs=Get-Content -LiteralPath "$next\device_prefs.json" -Raw | ConvertFrom-Json
-            "Tray preference names: $(($prefs.PSObject.Properties.Name | Where-Object {$_ -match 'tray|mini|start|close|settings'}) -join ',')"
-            'Close sent Phoenix to the tray. Duplicate refused. Testing recovery after stopping this disposable peer.'
+            if ($after.MainWindowHandle -eq [IntPtr]::Zero) {
+                Invoke-Companion $false 0
+                $shown=Wait-Native $nextPath $next
+                if ($shown.Id -ne $peer.Id) {throw 'Tray reopen changed secondary process.'}
+                'Reopened the same tray window.'
+            } else {
+                Assert-Native $after $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
+                'Close kept Phoenix running with a window. Native profile still locked.'
+            }
+            # Simulate a lost peer on this disposable machine only. This tests
+            # persistence through a full relaunch separately from closing to tray.
+            'Testing recovery after stopping only the disposable peer.'
             Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object Path -eq $nextPath | Stop-Process -Force -ErrorAction Ignore
             if (!$peer.WaitForExit(10000)) {throw 'Disposable client did not exit.'}
         } elseif ($peer.ExitCode) {

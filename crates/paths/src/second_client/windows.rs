@@ -11,27 +11,39 @@ use windows_sys::Win32::{
    System::Threading::{
       OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
    },
-   UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
+   UI::WindowsAndMessaging::{
+      EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWNA,
+      ShowWindowAsync,
+   },
 };
 
 struct Search<'a> {
    image: &'a Path,
-   found: bool,
+   visible: bool,
+   hidden: HWND,
 }
 
 unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> i32 {
    // SAFETY: Enumeration is synchronous and the caller owns Search throughout.
    let search = unsafe { &mut *(context as *mut Search<'_>) };
    let mut owner = 0;
-   // SAFETY: The OS supplies this HWND. Both calls tolerate closed windows.
-   unsafe {
-      if IsWindowVisible(window) == 0 || GetWindowThreadProcessId(window, &raw mut owner) == 0 {
-         return 1;
-      }
+   let mut class = [0_u16; 64];
+   // SAFETY: The OS supplied the handle and the buffer has 64 units.
+   let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), 64) };
+   // Match the same class as runtime-desktop's native window integration.
+   if len != 11 || !class[..11].iter().copied().eq("Zed::Window".encode_utf16()) {
+      return 1;
    }
-   if matches_image(owner, search.image) {
-      search.found = true;
-      return 0;
+   // SAFETY: Both window queries tolerate a window closing during enumeration.
+   if unsafe { GetWindowThreadProcessId(window, &raw mut owner) } != 0
+      && matches_image(owner, search.image)
+   {
+      // SAFETY: Read visibility without activating the window.
+      if unsafe { IsWindowVisible(window) } != 0 {
+         search.visible = true;
+         return 0;
+      }
+      search.hidden = window;
    }
    1
 }
@@ -95,15 +107,40 @@ pub(super) fn in_use(image: &Path) -> super::Result<bool> {
    result
 }
 
-pub(super) fn running(image: &Path) -> super::Result<bool> {
+fn locate(image: &Path) -> super::Result<Search<'_>> {
    let mut search = Search {
       image,
-      found: false,
+      visible: false,
+      hidden: std::ptr::null_mut(),
    };
    // SAFETY: EnumWindows calls inspect with the unique pointer to our stack value.
    let complete = unsafe { EnumWindows(Some(inspect), (&raw mut search) as LPARAM) };
-   if complete == 0 && !search.found {
+   if complete == 0 && !search.visible {
       return Err(super::START);
    }
-   Ok(search.found)
+   Ok(search)
+}
+
+pub(super) fn running(image: &Path) -> super::Result<bool> {
+   Ok(locate(image)?.visible)
+}
+
+/// A user launching a second time after Close may have a tray-only window.
+/// Never switch to a visible client or take keyboard focus from another app.
+pub(super) fn reopen_tray(image: &Path) -> super::Result<bool> {
+   let found = locate(image)?;
+   if found.visible || found.hidden.is_null() {
+      return Ok(false);
+   }
+   // SAFETY: Only the exact private Phoenix window above, without activation.
+   if unsafe { ShowWindowAsync(found.hidden, SW_SHOWNA) } == 0 {
+      return Err(super::START);
+   }
+   for _ in 0..20 {
+      std::thread::sleep(std::time::Duration::from_millis(100));
+      if running(image)? {
+         return Ok(true);
+      }
+   }
+   Err(super::START)
 }
