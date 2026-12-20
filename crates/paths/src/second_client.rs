@@ -30,6 +30,7 @@ use crate::{
 };
 
 mod appearance;
+mod installation;
 mod legacy_catalogue;
 mod origin;
 mod preferences;
@@ -42,6 +43,9 @@ pub use appearance::local_plugins::LocalPlan;
 pub use profiles::{
    Client,
    ClientState,
+   ProfileGuard,
+   ProfileIdentity,
+   ProfileKey,
    list,
    rename,
 };
@@ -174,80 +178,6 @@ fn source_client_name(app: &Path) -> Result<&'static str> {
    found.ok_or(INSTALL)
 }
 
-// A new file in the destination directory is renamed only after the copy
-// succeeds. Never write through a link or truncate a previously working file.
-fn mirror_file(from: &Path, to: &Path) -> Result<()> {
-   if !plain(from, false)? {
-      return Err(INSTALL);
-   }
-   let source = fs::metadata(from).map_err(|_| COPY)?;
-   if source.len() == 0 {
-      return Err(INSTALL);
-   }
-   if plain(to, false)? {
-      let current = fs::metadata(to).map_err(|_| COPY)?;
-      if source.len() == current.len() && source.last_write_time() == current.last_write_time() {
-         return Ok(());
-      }
-   }
-   let temp = to.with_added_extension("native-next");
-   if plain(&temp, false)? {
-      fs::remove_file(&temp).map_err(|_| COPY)?;
-   }
-   let mut src = File::open(from).map_err(|_| COPY)?;
-   let mut dst = File::create_new(&temp).map_err(|_| COPY)?;
-   if io::copy(&mut src, &mut dst).map_err(|_| COPY)? != source.len() {
-      return Err(COPY);
-   }
-   dst.set_modified(source.modified().map_err(|_| COPY)?)
-      .map_err(|_| COPY)?;
-   drop(dst);
-   fs::rename(temp, to).map_err(|_| COPY)
-}
-
-fn program_files(from: &Path, to: &Path, client: &str, level: usize) -> Result<()> {
-   if !plain(from, true)? || level > 6 {
-      return Err(INSTALL);
-   }
-   directory(to)?;
-   for item in fs::read_dir(from).map_err(|_| INSTALL)? {
-      let item = item.map_err(|_| COPY)?;
-      let name = item.file_name();
-      if level == 0 && is_client_name(&name) && !name.eq_ignore_ascii_case(client) {
-         continue;
-      }
-      let path = item.path();
-      if item.file_type().map_err(|_| COPY)?.is_dir() {
-         if level > 0 || name == "modules" {
-            program_files(&path, &to.join(name), client, level + 1)?;
-         }
-      } else if matches!(
-         path.extension().and_then(|s| s.to_str()),
-         Some("exe" | "dll" | "kef" | "ico")
-      ) || name.eq_ignore_ascii_case(client)
-         || name.eq_ignore_ascii_case(PACKAGING)
-         || name == "ThirdPartyNotices.html"
-      {
-         mirror_file(&path, &to.join(name))?;
-      }
-   }
-   if level == 0 {
-      // Don't let the private launcher's fallback pick a stale program after
-      // a build changes names or its packaging file disappears.
-      for name in CLIENT_NAMES.into_iter().filter(|&name| name != client) {
-         let stale = to.join(name);
-         if plain(&stale, false)? {
-            fs::remove_file(stale).map_err(|_| COPY)?;
-         }
-      }
-      let manifest = to.join(PACKAGING);
-      if !plain(&from.join(PACKAGING), false)? && plain(&manifest, false)? {
-         fs::remove_file(manifest).map_err(|_| COPY)?;
-      }
-   }
-   Ok(())
-}
-
 struct Prepared {
    number:           u32,
    command:          Command,
@@ -256,6 +186,7 @@ struct Prepared {
    data:             PathBuf,
    write_guard:      File,
    _guard:           File,
+   _profile:         ProfileGuard,
 }
 
 #[cfg(test)]
@@ -325,20 +256,39 @@ fn main_origin(local: &Path, current: u32) -> Result<origin::Origin> {
    origin::resolve(local, current)
 }
 
+fn observed_main(
+   local: &Path,
+   current: u32,
+   snapshot: &windows::Snapshot,
+) -> Result<origin::Origin> {
+   let main = main_origin(local, current)?;
+   Ok(origin::observed(local, main, |path| {
+      let (image, state) = snapshot.client(path)?;
+      if state == ClientState::Starting {
+         return None;
+      }
+      allowed_client_name(image.file_name()?)
+   }))
+}
+
 fn prepare_or_reopen(
    local: &Path,
    current: u32,
    number: Option<u32>,
    reopen: bool,
-   reserved: &mut Option<u32>,
+   reserved: &mut Option<ProfileKey>,
 ) -> Result<Option<Prepared>> {
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);
    }
    let _install = stable_install(local)?;
+   // Reject bad origins without creating the profile container. Re-resolve
+   // under the launcher's lock in case the active build just changed.
+   main_origin(local, current)?;
+   let install = runtime_source(local)?;
+   let _release = profiles::main_read_lock(local)?;
    let main = main_origin(local, current)?;
    let client = main.client;
-   let install = runtime_source(local)?;
 
    let (root, guard) = profiles::claim(local, number)?;
    let number = root
@@ -346,7 +296,8 @@ fn prepare_or_reopen(
       .and_then(std::ffi::OsStr::to_str)
       .and_then(profiles::parse)
       .ok_or(PROFILE)?;
-   *reserved = Some(number);
+   let (key, profile) = ProfileKey::reserved(&root, number)?;
+   *reserved = Some(key);
    let write_guard = profiles::write_lock(&root, Duration::ZERO)?;
    let private = root.join("Local");
    let roaming = root.join("Roaming");
@@ -364,13 +315,17 @@ fn prepare_or_reopen(
       return Err(BUSY);
    }
    if let Some((image, state)) = snapshot.client(&app) {
-      if reopen && state == ClientState::Hidden && windows::reopen_tray(image)? {
+      if reopen
+         && matches!(state, ClientState::Hidden | ClientState::Minimized)
+         && windows::show_inactive(image)?
+      {
          return Ok(None);
       }
       return Err(BUSY);
    }
    snapshot.require_readable_images()?;
    check_data(&data)?;
+   installation::recover(&root)?;
    appearance::recover(&settings)?;
    for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
       directory(dir)?;
@@ -378,13 +333,8 @@ fn prepare_or_reopen(
    // Resolve the profile before setting PHOENIX_HOME, even for an older
    // installed launcher. A partial migration must never look like a new login.
    migrate_private(&data)?;
-   program_files(&main.app, &app, client, 0)?;
    appearance::seed(&main.data, &settings)?;
-   for name in [LAUNCHER, "phoenix.dll", "version.txt"] {
-      if name != "version.txt" || plain(&install.join(name), false)? {
-         mirror_file(&install.join(name), &runtime.join(name))?;
-      }
-   }
+   installation::refresh(&root, &main.app, &install, client)?;
    let mut command = Command::new(runtime.join(LAUNCHER));
    for (key, _) in env::vars_os() {
       if key.to_str().is_some_and(|k| {
@@ -430,6 +380,7 @@ fn prepare_or_reopen(
       data,
       write_guard,
       _guard: guard,
+      _profile: profile,
    }))
 }
 
@@ -480,12 +431,53 @@ fn check_data(data: &Path) -> Result<()> {
    Ok(())
 }
 
-/// Show an existing tray window. A stale tray row must never install or
+/// Separate from the launcher's file lock, which the child itself needs.
+pub fn begin_setup_open(local: &Path) -> Result<File> {
+   profiles::setup_open_lock(local)
+}
+
+/// Check the entire selected channel, including an older active build.
+/// Only the explicit Show action may reveal a tray or minimised window.
+pub fn main_window_state(local: &Path, show: bool) -> Result<ClientState> {
+   let snapshot = windows::Snapshot::capture()?;
+   let main = observed_main(local, 1, &snapshot)?;
+   let home = local.join(HOME);
+   if let Some((image, state)) = snapshot.client(&main.app) {
+      if state == ClientState::Starting {
+         return Ok(state);
+      }
+      if !windows::ready(image, &home.join("phoenix.dll"))? {
+         return Ok(ClientState::Unavailable);
+      }
+      if show && matches!(state, ClientState::Hidden | ClientState::Minimized) {
+         windows::show_inactive(image)?;
+         return Ok(ClientState::Starting);
+      }
+      return Ok(state);
+   }
+   if snapshot.uses_main(&main) || snapshot.launcher(&home.join(LAUNCHER)) {
+      return Ok(ClientState::Starting);
+   }
+   snapshot.require_readable_images()?;
+   Ok(ClientState::Closed)
+}
+
+/// Show an existing inactive window. A stale row must never install or
 /// launch a profile that has since closed.
 pub fn show_profile(number: u32) -> Result<()> {
    let (base, current) = profiles::context()?;
-   if number == current || number < 2 {
+   if number == current || number == 0 {
       return Err(PROFILE);
+   }
+   if number == 1 {
+      let _install = stable_install(&base)?;
+      let snapshot = windows::Snapshot::capture()?;
+      let main = observed_main(&base, current, &snapshot)?;
+      return reveal(
+         &snapshot,
+         &main.app,
+         "The main window closed. Start it from your HaloCord shortcut.",
+      );
    }
    show_existing(&base, number)
 }
@@ -500,12 +492,23 @@ fn show_existing(base: &Path, number: u32) -> Result<()> {
          return Err(PROFILE);
       }
    }
-   let snapshot = windows::Snapshot::capture()?;
-   match snapshot.client(&app) {
-      Some((image, ClientState::Hidden)) if windows::reopen_tray(image)? => Ok(()),
+   reveal(
+      &windows::Snapshot::capture()?,
+      &app,
+      "That window has closed. Choose Open to start it again.",
+   )
+}
+
+fn reveal(snapshot: &windows::Snapshot, app: &Path, closed: &'static str) -> Result<()> {
+   match snapshot.client(app) {
+      Some((image, ClientState::Hidden | ClientState::Minimized))
+         if windows::show_inactive(image)? =>
+      {
+         Ok(())
+      },
       Some((_, ClientState::Open)) => Ok(()),
       Some(_) => Err(BUSY),
-      None => Err("That window has closed. Choose Open to start it again."),
+      None => Err(closed),
    }
 }
 
@@ -567,6 +570,7 @@ pub fn lock_for_launch() -> Result<File> {
    }
    let root = profiles::launch_root()?;
    let guard = profiles::write_lock(&root, Duration::from_secs(10))?;
+   installation::require_complete(&root)?;
    let local = root.join("Local");
    let data = local.join("DiscordPhoenix");
    let settings = data.join(crate::DATA);
@@ -676,7 +680,7 @@ fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usi
       }
       let snapshot = windows::Snapshot::capture()?;
       snapshot.require_readable_images()?;
-      if snapshot.client(&main.app).is_some()
+      if snapshot.uses_main(&main)
          || snapshot.launcher(&base.join(HOME).join(LAUNCHER))
          || snapshot.launcher(&base.join(crate::LEGACY_HOME).join(crate::LEGACY_LAUNCHER))
       {
@@ -714,7 +718,7 @@ pub fn open_numbered(number: Option<u32>, prepare_only: bool) -> Result<u32> {
 pub fn open_tracked(
    number: Option<u32>,
    prepare_only: bool,
-   reserved: &mut Option<u32>,
+   reserved: &mut Option<ProfileKey>,
 ) -> Result<u32> {
    *reserved = None;
    let (base, current) = profiles::context()?;
@@ -836,18 +840,20 @@ mod tests {
       fs::write(home.join("plugins.json"), b"{").unwrap();
       let mut reserved = None;
       assert!(prepare_or_reopen(&f.0, 1, None, false, &mut reserved).is_err());
-      assert_eq!(reserved, Some(2));
+      let original = reserved.unwrap();
+      assert_eq!(original.number(), 2);
       fs::write(home.join("plugins.json"), b"{}").unwrap();
-      let retry = prepare_or_reopen(&f.0, 1, reserved, false, &mut reserved)
+      let retry = prepare_or_reopen(&f.0, 1, Some(original.number()), false, &mut reserved)
          .unwrap()
          .unwrap();
       assert_eq!(retry.number, 2);
-      assert_eq!(reserved, Some(2));
+      assert_eq!(reserved, Some(original));
       drop(retry);
       let next = prepare_or_reopen(&f.0, 1, None, false, &mut reserved)
          .unwrap()
          .unwrap();
       assert_eq!(next.number, 3);
+      assert_ne!(reserved, Some(original));
    }
 
    #[test]
@@ -911,11 +917,11 @@ mod tests {
          prepare_or_reopen(&f.0, 1, None, false, &mut reserved).err(),
          Some(PENDING)
       );
-      assert_eq!(reserved, Some(3));
+      assert_eq!(reserved.map(ProfileKey::number), Some(3));
       assert_eq!(copy_panel_from(&f.0, 2), Err(PENDING));
       fs::write(home.join("window.conf"), b"strength=47\n").unwrap();
       signal.unlock().unwrap();
-      let profile = prepare_or_reopen(&f.0, 1, reserved, false, &mut None)
+      let profile = prepare_or_reopen(&f.0, 1, reserved.map(ProfileKey::number), false, &mut None)
          .unwrap()
          .unwrap();
       let saved = fs::read_to_string(profile.data.join(crate::DATA).join("window.conf")).unwrap();
@@ -1162,6 +1168,38 @@ mod tests {
       let prepared = prepare(&f.0).unwrap();
       assert_eq!(prepared.image.file_name().unwrap(), "Discord.exe");
       assert!(!prepared.image.with_file_name(EXE).exists());
+   }
+
+   #[test]
+   fn two_setup_windows_cannot_launch_concurrently_or_block_the_child() {
+      let f = Fixture::new();
+      let first = begin_setup_open(&f.0).unwrap();
+      assert_eq!(begin_setup_open(&f.0).err(), Some(BUSY));
+      assert!(profiles::main_write_lock(&f.0, Duration::ZERO).is_ok());
+      drop(first);
+      assert!(begin_setup_open(&f.0).is_ok());
+   }
+
+   #[test]
+   fn no_mixed_release_while_main_launcher_replaces_the_runtime() {
+      let f = Fixture::new();
+      drop(prepare(&f.0).unwrap());
+      let write = profiles::main_write_lock(&f.0, Duration::ZERO).unwrap();
+      fs::write(f.0.join(HOME).join("phoenix.dll"), b"upgrade").unwrap();
+      assert_eq!(prepare(&f.0).err(), Some(BUSY));
+      fs::write(f.0.join(HOME).join("version.txt"), b"new").unwrap();
+      drop(write);
+      let read = profiles::main_read_lock(&f.0).unwrap();
+      let prepared = prepare(&f.0).unwrap();
+      let runtime = prepared.data.parent().unwrap().join(HOME);
+      assert_eq!(fs::read(runtime.join("phoenix.dll")).unwrap(), b"upgrade");
+      assert_eq!(fs::read(runtime.join("version.txt")).unwrap(), b"new");
+      assert_eq!(
+         profiles::main_write_lock(&f.0, Duration::ZERO).err(),
+         Some(BUSY)
+      );
+      drop(read);
+      assert!(profiles::main_write_lock(&f.0, Duration::ZERO).is_ok());
    }
 
    #[test]

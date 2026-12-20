@@ -48,8 +48,10 @@ use windows_sys::Win32::{
       EnumWindows,
       GetClassNameW,
       GetWindowThreadProcessId,
+      IsIconic,
       IsWindowVisible,
       SW_SHOWNA,
+      SW_SHOWNOACTIVATE,
       ShowWindowAsync,
    },
 };
@@ -67,11 +69,16 @@ struct Search<'a> {
    expected_runtime: Option<&'a Path>,
    visible:          bool,
    hidden:           HWND,
+   minimized:        HWND,
 }
 
 impl Search<'_> {
    fn matches_image(&self, image: &Path) -> bool {
       same_path(image, self.image)
+   }
+
+   fn found_window(&self) -> bool {
+      self.visible || !self.minimized.is_null() || !self.hidden.is_null()
    }
 }
 
@@ -81,13 +88,15 @@ unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> i32 {
    let Some(owner) = native_window_owner(window) else {
       return 1;
    };
-   // SAFETY: The OS supplied the handle. This query does not activate it.
-   if search.expected_runtime.is_some() && unsafe { IsWindowVisible(window) } == 0 {
-      return 1;
-   }
    if matches_process(owner, search) {
       // SAFETY: Recheck visibility after checking the process and modules.
       if unsafe { IsWindowVisible(window) } != 0 {
+         // SAFETY: Read the OS state of the same enumerated window. A
+         // minimised client is still running, but is eligible for Show.
+         if unsafe { IsIconic(window) } != 0 {
+            search.minimized = window;
+            return 1;
+         }
          search.visible = true;
          return 0;
       }
@@ -278,12 +287,26 @@ impl Snapshot {
          })
          .max_by_key(|process| {
             match process.state {
-               ClientState::Open => 2,
+               ClientState::Open => 3,
+               ClientState::Minimized => 2,
                ClientState::Hidden => 1,
                _ => 0,
             }
          })
          .map(|process| (process.image.as_path(), process.state))
+   }
+
+   /// Include processes that have not created a window yet, even on
+   /// previous builds whose files have already been removed by Update.
+   pub(super) fn uses_main(&self, main: &super::origin::Origin) -> bool {
+      self.client(&main.app).is_some()
+         || self.processes.values().any(|process| {
+            process.image.file_name().is_some_and(is_client_name)
+               && process
+                  .image
+                  .parent()
+                  .is_some_and(|build| super::origin::shares_channel(main, build))
+         })
    }
 
    pub(super) fn launcher(&self, path: &Path) -> bool {
@@ -309,14 +332,21 @@ unsafe extern "system" fn collect_window(window: HWND, context: LPARAM) -> i32 {
    if let Some(owner) = native_window_owner(window)
       && let Some(process) = found.processes.get_mut(&owner)
    {
-      // SAFETY: The OS supplied the handle. Visibility is a read-only query.
-      if unsafe { IsWindowVisible(window) } != 0 {
-         process.state = ClientState::Open;
-      } else if process.state == ClientState::Starting {
-         process.state = ClientState::Hidden;
-      }
+      // SAFETY: Both are read-only queries on the enumerated window.
+      let (visible, minimized) = unsafe { (IsWindowVisible(window) != 0, IsIconic(window) != 0) };
+      process.state = window_state(process.state, visible, minimized);
    }
    1
+}
+
+fn window_state(previous: ClientState, visible: bool, minimized: bool) -> ClientState {
+   if previous == ClientState::Open || (visible && !minimized) {
+      ClientState::Open
+   } else if previous == ClientState::Minimized || visible {
+      ClientState::Minimized
+   } else {
+      ClientState::Hidden
+   }
 }
 
 fn processes(include: impl Fn(&OsStr) -> bool) -> Result<Snapshot> {
@@ -387,6 +417,7 @@ fn locate<'a>(image: &'a Path, expected_runtime: Option<&'a Path>) -> super::Res
       expected_runtime,
       visible: false,
       hidden: std::ptr::null_mut(),
+      minimized: std::ptr::null_mut(),
    };
    // SAFETY: EnumWindows calls inspect with the unique pointer to our stack
    // value.
@@ -397,34 +428,49 @@ fn locate<'a>(image: &'a Path, expected_runtime: Option<&'a Path>) -> super::Res
    Ok(search)
 }
 
-pub(super) fn running(image: &Path) -> super::Result<bool> {
-   Ok(locate(image, None)?.visible)
-}
-
-/// A visible window runs the exact prepared image with the requested runtime.
-/// Nested images still count as busy during inventory and duplicate checks.
+/// A tray window also releases the launch lock so Show can bring it back.
+/// All three states require the exact prepared image and loaded runtime.
 pub(super) fn ready(image: &Path, expected_runtime: &Path) -> super::Result<bool> {
-   Ok(locate(image, Some(expected_runtime))?.visible)
+   let found = locate(image, Some(expected_runtime))?;
+   Ok(found.found_window())
 }
 
 /// A user launching a second time after Close may have a tray-only window.
 /// Never switch to a visible client or take keyboard focus from another app.
-pub(super) fn reopen_tray(image: &Path) -> super::Result<bool> {
+pub(super) fn show_inactive(image: &Path) -> super::Result<bool> {
    let found = locate(image, None)?;
-   if found.visible || found.hidden.is_null() {
+   if found.visible {
       return Ok(false);
    }
-   // SAFETY: Only the exact private Phoenix window above, without activation.
-   if unsafe { ShowWindowAsync(found.hidden, SW_SHOWNA) } == 0 {
+   let (window, mode) = if !found.minimized.is_null() {
+      (found.minimized, SW_SHOWNOACTIVATE)
+   } else if !found.hidden.is_null() {
+      (found.hidden, SW_SHOWNA)
+   } else {
+      return Ok(false);
+   };
+   // SAFETY: Only the exact Phoenix window above, in response to the
+   // user's Show command. Neither mode activates the window.
+   if unsafe { ShowWindowAsync(window, mode) } == 0 {
       return Err(super::START);
    }
    for _ in 0..20 {
       std::thread::sleep(std::time::Duration::from_millis(100));
-      if running(image)? {
+      if locate(image, None)?.visible {
          return Ok(true);
       }
    }
    Err(super::START)
+}
+
+#[cfg(test)]
+impl Snapshot {
+   pub(super) fn with_client(image: PathBuf, state: ClientState) -> Self {
+      Self {
+         processes: HashMap::from([(1, Process { image, state })]),
+         ..Self::default()
+      }
+   }
 }
 
 #[cfg(test)]
@@ -490,6 +536,40 @@ mod tests {
    }
 
    #[test]
+   fn readiness_includes_tray_but_never_an_absent_window() {
+      let mut search = Search {
+         image:            Path::new("Discord.exe"),
+         expected_runtime: Some(Path::new("phoenix.dll")),
+         visible:          false,
+         hidden:           std::ptr::null_mut(),
+         minimized:        std::ptr::null_mut(),
+      };
+      assert!(!search.found_window());
+      search.hidden = std::ptr::dangling_mut();
+      assert!(search.found_window());
+      search.minimized = std::mem::replace(&mut search.hidden, std::ptr::null_mut());
+      assert!(search.found_window());
+      search.minimized = std::ptr::null_mut();
+      search.visible = true;
+      assert!(search.found_window());
+   }
+
+   #[test]
+   fn open_beats_minimized_which_beats_tray_in_any_window_order() {
+      for start in [ClientState::Starting, ClientState::Hidden] {
+         let tray = window_state(start, false, true);
+         assert_eq!(tray, ClientState::Hidden);
+         let mini = window_state(tray, true, true);
+         assert_eq!(mini, ClientState::Minimized);
+         assert_eq!(window_state(mini, false, false), mini);
+         let open = window_state(mini, true, false);
+         assert_eq!(open, ClientState::Open);
+         assert_eq!(window_state(open, false, true), open);
+         assert_eq!(window_state(open, true, true), open);
+      }
+   }
+
+   #[test]
    fn snapshot_sees_nested_client_in_each_window_state() {
       let app = Path::new(r"c:\profiles\Native\Local\DiscordPhoenix\client");
       let nested = Path::new(r"\\?\C:\Profiles\Native\Local\DiscordPhoenix\CLIENT\APP\Discord.exe");
@@ -497,6 +577,7 @@ mod tests {
       for state in [
          ClientState::Starting,
          ClientState::Hidden,
+         ClientState::Minimized,
          ClientState::Open,
       ] {
          let snapshot = Snapshot {
@@ -541,6 +622,7 @@ mod tests {
          expected_runtime: Some(runtime),
          visible:          false,
          hidden:           std::ptr::null_mut(),
+         minimized:        std::ptr::null_mut(),
       };
       assert!(search.matches_image(&prepared));
       assert!(!search.matches_image(&nested));

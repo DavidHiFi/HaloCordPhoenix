@@ -218,6 +218,53 @@ fn newest_build(local: &Path, root: &Path, discovery: bool) -> Result<Origin> {
    newest.map(|(_, origin)| origin).ok_or(INSTALL)
 }
 
+/// A process can keep using the channel data even after its build was
+/// superseded. Check the image path, not the remaining files on disk.
+pub(super) fn shares_channel(main: &Origin, build: &Path) -> bool {
+   let Some(root) = main.app.parent() else {
+      return false;
+   };
+   same(&main.data, &root.join("phoenix"))
+      && build.parent().is_some_and(|parent| same(root, parent))
+      && build
+         .file_name()
+         .and_then(|name| name.to_str())
+         .and_then(channel::build_version)
+         .is_some()
+}
+
+/// The updater can install a newer build before the running one closes.
+/// Inventory and Show follow that window. Never change the source chosen
+/// for a fresh launch or search a different channel or a peer's directory.
+pub(super) fn observed(
+   local: &Path,
+   main: Origin,
+   window: impl Fn(&Path) -> Option<&'static str>,
+) -> Origin {
+   if window(&main.app) == Some(main.client) {
+      return main;
+   }
+   let Some(root) = channel::root(&main.app) else {
+      return main;
+   };
+   if !same(&main.data, &root.join("phoenix")) {
+      return main;
+   }
+   let Ok(entries) = fs::read_dir(root) else {
+      return main;
+   };
+   entries
+      .flatten()
+      .filter_map(|entry| {
+         let version = channel::build_version(entry.file_name().to_str()?)?;
+         let path = entry.path();
+         let live = installed(local, &path, Some(window(&path)?)).ok()?;
+         (same(&main.data, &live.data) && same(&path, &live.app)).then_some((version, live))
+      })
+      .max_by(|(left, _), (right, _)| left.cmp(right))
+      .map_or(main, |(_, origin)| origin)
+}
+
 // A peer can outlive the build its parent opened. Re-resolve only within
 // that channel, even when its updater has already removed the old folder.
 fn updated_channel(local: &Path, old: &Path, discovery: bool) -> Result<Option<Origin>> {
@@ -430,6 +477,65 @@ mod tests {
          assert!(same(&selected.app, &chosen));
          assert!(same(&selected.data, &channel_data));
       }
+   }
+
+   #[test]
+   fn inventory_follows_a_running_build_only_in_the_selected_channel() {
+      let fixture = Fixture::new();
+      let channel = fixture.0.join("Programs/DiscordCanary");
+      let current = channel.join("phoenix-2.0.10");
+      let earlier = channel.join("phoenix-2.0.9");
+      let wrong = channel.join("phoenix-2.0.8");
+      let foreign = fixture.0.join("Programs/Discord/phoenix-2.0.7");
+      native(&current, "DiscordCanary.exe");
+      native(&earlier, "DiscordDevelopment.exe");
+      native(&wrong, "Discord.exe");
+      native(&foreign, "Discord.exe");
+      fs::write(channel.join("Update.exe"), b"fixture").unwrap();
+      let now = current.canonicalize().unwrap();
+      let old = earlier.canonicalize().unwrap();
+      let lost = wrong.canonicalize().unwrap();
+      let foreign = foreign.canonicalize().unwrap();
+      let choose = |active: &[&Path]| {
+         let selected = resolve_from(&fixture.0, 2, None, Some(&earlier), None).unwrap();
+         assert!(same(&selected.app, &now));
+         assert!(shares_channel(&selected, &old));
+         let starting = crate::second_client::windows::Snapshot::with_client(
+            old.join("DiscordDevelopment.exe"),
+            crate::second_client::ClientState::Starting,
+         );
+         assert!(starting.uses_main(&selected));
+         let other = crate::second_client::windows::Snapshot::with_client(
+            foreign.join("Discord.exe"),
+            crate::second_client::ClientState::Open,
+         );
+         assert!(!other.uses_main(&selected));
+         assert!(shares_channel(
+            &selected,
+            &channel.canonicalize().unwrap().join("phoenix-2.0.5")
+         ));
+         assert!(!shares_channel(&selected, &foreign));
+         assert!(!shares_channel(
+            &selected,
+            &channel.canonicalize().unwrap().join("app-1.1.1")
+         ));
+         observed(&fixture.0, selected, |app| {
+            let expected = if same(&old, app) {
+               "DiscordDevelopment.exe"
+            } else {
+               "DiscordCanary.exe"
+            };
+            active
+               .iter()
+               .any(|path| same(path, app))
+               .then_some(expected)
+         })
+         .app
+      };
+      assert_eq!(choose(&[&old]), old);
+      assert_eq!(choose(&[&old, &now]), now);
+      assert_eq!(choose(&[&lost, &foreign]), now);
+      assert_eq!(choose(&[]), now);
    }
 
    #[test]

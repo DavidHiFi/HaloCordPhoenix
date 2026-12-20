@@ -16,6 +16,7 @@ use halocord_paths::second_client::{
    Client,
    ClientState,
    LocalPlan,
+   ProfileKey,
 };
 
 use crate::{
@@ -38,19 +39,23 @@ const PER_PAGE: usize = 6;
 const PAGE_PICKER_CHOICES: usize = 8;
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-struct Pending;
+static ADDING: AtomicBool = AtomicBool::new(false);
+struct Pending(&'static AtomicBool);
 
 impl Pending {
    fn take() -> Option<Self> {
-      BUSY
+      Self::claim(&BUSY)
+   }
+   fn claim(flag: &'static AtomicBool) -> Option<Self> {
+      flag
          .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
          .ok()
-         .map(|_| Self)
+         .map(|_| Self(flag))
    }
 }
 impl Drop for Pending {
    fn drop(&mut self) {
-      BUSY.store(false, Ordering::Release);
+      self.0.store(false, Ordering::Release);
    }
 }
 
@@ -119,14 +124,14 @@ pub(super) fn show() {
 
 enum Task {
    Refresh,
-   RefreshAfterOpen(u32),
-   Open(Option<u32>),
-   Show(u32),
-   Rename(u32, String),
-   CopyPanel(u32),
-   CopyMissing(u32),
-   ReviewLocal(u32),
-   CopyLocal(Arc<LocalPlan>),
+   RefreshAfter(Resume),
+   Open(Option<ProfileKey>),
+   Show(ProfileKey),
+   Rename(ProfileKey, String),
+   CopyPanel(ProfileKey),
+   CopyMissing(ProfileKey),
+   ReviewLocal(ProfileKey),
+   CopyLocal(ProfileKey, Arc<LocalPlan>),
 }
 
 enum Outcome {
@@ -134,7 +139,7 @@ enum Outcome {
    Select(u32),
    Layout(u32),
    Packages(u32, usize, usize),
-   Reviewed(Arc<LocalPlan>),
+   Reviewed(ProfileKey, Arc<LocalPlan>),
    Local(u32, usize),
 }
 
@@ -143,13 +148,13 @@ impl Outcome {
       match self {
          Self::Refresh => None,
          Self::Select(n) | Self::Layout(n) | Self::Packages(n, ..) | Self::Local(n, _) => Some(*n),
-         Self::Reviewed(plan) => Some(plan.number()),
+         Self::Reviewed(key, _) => Some(key.number()),
       }
    }
 
    fn receipt(self) -> Option<String> {
       match self {
-         Self::Refresh | Self::Select(_) | Self::Reviewed(_) => None,
+         Self::Refresh | Self::Select(_) | Self::Reviewed(..) => None,
          Self::Local(n, count) => {
             Some(format!(
                "Copied {count} local {} to client {n}. Open it to check the controls.",
@@ -179,9 +184,22 @@ impl Outcome {
 }
 
 impl Task {
+   const fn target(&self) -> Option<ProfileKey> {
+      match self {
+         Self::Refresh | Self::RefreshAfter(_) | Self::Open(None) => None,
+         Self::Open(Some(key))
+         | Self::Show(key)
+         | Self::Rename(key, _)
+         | Self::CopyPanel(key)
+         | Self::CopyMissing(key)
+         | Self::ReviewLocal(key)
+         | Self::CopyLocal(key, _) => Some(*key),
+      }
+   }
+
    const fn progress(&self) -> &'static str {
       match self {
-         Self::Refresh | Self::RefreshAfterOpen(_) => "Checking windows…",
+         Self::Refresh | Self::RefreshAfter(_) => "Checking windows…",
          Self::Open(None) => "Preparing a new profile with your plugins and theme…",
          Self::Open(Some(_)) => "Opening this client…",
          Self::Show(_) => "Showing the open window…",
@@ -189,41 +207,58 @@ impl Task {
          Self::CopyPanel(_) => "Copying the main window’s panel layout…",
          Self::CopyMissing(_) => "Adding missing plugins and themes…",
          Self::ReviewLocal(_) => "Checking local plugins…",
-         Self::CopyLocal(_) => "Checking your selection and copying local plugins…",
+         Self::CopyLocal(..) => "Checking your selection and copying local plugins…",
       }
    }
 
-   fn execute(&self, reserved: &mut Option<u32>) -> Result<Outcome, &'static str> {
+   fn execute(&self, reserved: &mut Option<ProfileKey>) -> Result<Outcome, &'static str> {
+      // An old page must not create a new folder or change a different login.
+      let _profile = self
+         .target()
+         .filter(|key| key.number() > 1)
+         .map(ProfileKey::hold)
+         .transpose()?;
       if matches!(
          self,
          Self::Open(_)
             | Self::CopyPanel(_)
             | Self::CopyMissing(_)
             | Self::ReviewLocal(_)
-            | Self::CopyLocal(_)
+            | Self::CopyLocal(..)
       ) && !phoenix_runtime::flush_settings()
       {
          return Err("HaloCord is still saving your settings. Try again in a moment.");
       }
       match self {
          Self::Refresh => Ok(Outcome::Refresh),
-         Self::RefreshAfterOpen(number) => Ok(Outcome::Select(*number)),
-         Self::Open(n) => second_client::open_tracked(*n, false, reserved).map(Outcome::Select),
-         Self::Show(n) => second_client::show_profile(*n).map(|()| Outcome::Select(*n)),
-         Self::Rename(n, label) => second_client::rename(*n, label).map(|()| Outcome::Select(*n)),
-         Self::CopyPanel(n) | Self::CopyMissing(n) => {
-            if matches!(self, Self::CopyPanel(_)) {
-               second_client::copy_panel(*n).map(|()| Outcome::Layout(*n))
-            } else {
-               second_client::copy_missing(*n)
-                  .map(|(plugins, themes)| Outcome::Packages(*n, plugins, themes))
-            }
+         Self::RefreshAfter(previous) => {
+            Ok(previous.focus.map_or(Outcome::Refresh, Outcome::Select))
+         },
+         Self::Open(n) => {
+            second_client::open_tracked(n.map(ProfileKey::number), false, reserved)
+               .map(Outcome::Select)
+         },
+         Self::Show(n) => {
+            second_client::show_profile(n.number()).map(|()| Outcome::Select(n.number()))
+         },
+         Self::Rename(n, label) => {
+            second_client::rename(n.number(), label).map(|()| Outcome::Select(n.number()))
+         },
+         Self::CopyPanel(key) => {
+            second_client::copy_panel(key.number()).map(|()| Outcome::Layout(key.number()))
+         },
+         Self::CopyMissing(key) => {
+            second_client::copy_missing(key.number())
+               .map(|(plugins, themes)| Outcome::Packages(key.number(), plugins, themes))
          },
          Self::ReviewLocal(n) => {
-            second_client::review_local(*n, phoenix_runtime::wasm::local_plugin_default)
-               .map(|plan| Outcome::Reviewed(Arc::new(plan)))
+            second_client::review_local(n.number(), phoenix_runtime::wasm::local_plugin_default)
+               .map(|plan| Outcome::Reviewed(*n, Arc::new(plan)))
          },
-         Self::CopyLocal(plan) => {
+         Self::CopyLocal(key, plan) => {
+            if key.number() != plan.number() {
+               return Err("Choose the client again to review these plugins.");
+            }
             second_client::copy_local(plan, phoenix_runtime::wasm::local_plugin_default)
                .map(|count| Outcome::Local(plan.number(), count))
          },
@@ -231,17 +266,122 @@ impl Task {
    }
 }
 
-fn retry(id: u64, index: usize, opened: Option<u32>, reason: &str) -> PageModalSpec {
-   page(vec![
-      text(reason),
-      actions(None, vec![button("Refresh", false, move || {
-         run(
-            id,
-            index,
-            opened.map_or(Task::Refresh, Task::RefreshAfterOpen),
-         )
-      })]),
-   ])
+// Preserve the user's outcome if a profile scan fails afterwards. Refresh
+// repeats only the scan. A failed operation is never replayed implicitly.
+#[derive(Clone, Default)]
+struct Resume {
+   focus:   Option<u32>,
+   error:   Option<&'static str>,
+   retry:   Option<ProfileKey>,
+   draft:   Option<(ProfileKey, String)>,
+   receipt: Option<String>,
+}
+
+impl Resume {
+   fn from_task(
+      task: &Task,
+      outcome: Result<Outcome, &'static str>,
+      reserved: Option<ProfileKey>,
+   ) -> Self {
+      if let Task::RefreshAfter(previous) = task {
+         return previous.clone();
+      }
+      let target = task.target();
+      let error = outcome.as_ref().err().copied();
+      let focus = outcome
+         .as_ref()
+         .ok()
+         .and_then(Outcome::selected)
+         .or_else(|| reserved.or(target).map(ProfileKey::number));
+      Self {
+         focus,
+         error,
+         retry: reserved.filter(|key| {
+            error.is_some()
+               && matches!(task, Task::Open(_))
+               && target.is_none_or(|original| original == *key)
+         }),
+         draft: match task {
+            Task::Rename(key, label) if error.is_some() => Some((*key, label.clone())),
+            _ => None,
+         },
+         receipt: outcome.ok().and_then(Outcome::receipt),
+      }
+   }
+
+   fn retry_key(&self, rows: &[Client]) -> Option<ProfileKey> {
+      self.retry.filter(|key| {
+         rows
+            .iter()
+            .any(|row| row.key() == *key && !row.current && row.state == ClientState::Closed)
+      })
+   }
+
+   fn waiting(&self, rows: &[Client]) -> Option<&'static str> {
+      let key = self.draft.as_ref().map(|(key, _)| *key).or(self.retry)?;
+      match rows
+         .iter()
+         .find(|row| row.key() == key)
+         .map(|row| row.state)
+      {
+         None | Some(ClientState::Unavailable) => {
+            Some("Can't confirm this profile yet. Refresh to check again.")
+         },
+         Some(ClientState::Starting) => {
+            Some("This profile is still starting. Refresh to check again.")
+         },
+         _ => None,
+      }
+   }
+
+   fn render(self, id: u64, requested: usize, rows: Vec<Client>) -> PageModalSpec {
+      let index = page_for(&rows, self.focus, requested);
+      if let Some(reason) = self.waiting(&rows) {
+         return retry(id, index, self, reason);
+      }
+      if let (Some((key, label)), Some(why)) = (&self.draft, self.error)
+         && rows.iter().any(|row| row.key() == *key)
+      {
+         return editor(id, index, *key, label, Some(why));
+      }
+      let retry_key = self.retry_key(&rows);
+      let mut result = snapshot(id, index, rows.into(), self.error);
+      if let Some(key) = retry_key {
+         let n = key.number();
+         result.sections.insert(
+            0,
+            actions(Some(format!("Client {n}")), vec![button(
+               "Retry",
+               true,
+               move || run(id, index, Task::Open(Some(key))),
+            )]),
+         );
+      }
+      if let Some(message) = self.receipt {
+         result.sections.insert(0, text(&message));
+      }
+      result
+   }
+}
+
+fn retry(id: u64, index: usize, resume: Resume, reason: &str) -> PageModalSpec {
+   let mut sections = vec![text(reason)];
+   if let Some(error) = resume.error
+      && error != reason
+   {
+      sections.insert(0, text(error));
+   }
+   let mut buttons = Vec::new();
+   if resume.draft.is_some() || resume.retry.is_some() {
+      buttons.push(button("Dismiss", false, move || {
+         run(id, index, Task::Refresh)
+      }));
+   }
+   buttons.push(button("Refresh", true, move || {
+      run(id, index, Task::RefreshAfter(resume.clone()))
+   }));
+   sections.push(actions(None, buttons));
+   page(sections)
 }
 
 fn run(id: u64, index: usize, task: Task) {
@@ -257,9 +397,25 @@ fn page_for(rows: &[Client], opened: Option<u32>, requested: usize) -> usize {
 }
 
 fn start(id: u64, index: usize, task: Task, guard: Pending) {
-   let retry_opened = match task {
-      Task::RefreshAfterOpen(number) => Some(number),
-      _ => None,
+   // Serialise only New window until launch completes. Showing, paging
+   // and refreshing the manager must remain responsive during startup.
+   let adding = if matches!(task, Task::Open(None)) {
+      let Some(token) = Pending::claim(&ADDING) else {
+         phoenix_ui_desktop::toast("A new client is still starting. Check the list with Refresh.");
+         return;
+      };
+      Some(token)
+   } else {
+      None
+   };
+   let retry_context = match &task {
+      Task::RefreshAfter(previous) => previous.clone(),
+      _ => {
+         Resume {
+            focus: task.target().map(ProfileKey::number),
+            ..Resume::default()
+         }
+      },
    };
    let Some(progress) = modal::advance_page(id, |_| page(vec![text(task.progress())])) else {
       return;
@@ -267,20 +423,17 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
    // The old page no longer accepts another click. Per-profile locks
    // protect the operation, so a slow launch needn't block other windows.
    drop(guard);
+   let failed_spawn = retry_context.clone();
    if std::thread::Builder::new()
       .name("halocord-clients".into())
       .spawn(move || {
+         let _adding = adding;
          if !modal::page_present(progress) {
             return;
          }
          let result = std::panic::catch_unwind(|| {
             let mut reserved = None;
             let outcome = task.execute(&mut reserved);
-            let target = outcome
-               .as_ref()
-               .ok()
-               .and_then(Outcome::selected)
-               .or(reserved);
             if !modal::page_present(progress) {
                if let Err(message) = outcome {
                   phoenix_ui_desktop::toast(message);
@@ -288,45 +441,19 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
                return;
             }
             let _ = modal::finish_page(progress, |id| {
-               if let Ok(Outcome::Reviewed(plan)) = &outcome {
-                  return local_page(id, index, plan, 0);
+               if let Ok(Outcome::Reviewed(key, plan)) = &outcome {
+                  return local_page(id, index, *key, plan, 0);
                }
-               let error = outcome.as_ref().err().copied();
-               if let (Task::Rename(n, label), Some(why)) = (&task, error) {
-                  return editor(id, index, *n, label, Some(why));
-               }
+               let resume = Resume::from_task(&task, outcome, reserved);
                match second_client::list() {
-                  Ok(rows) => {
-                     let index = page_for(&rows, target, index);
-                     let retry_number = reserved.filter(|n| {
-                        error.is_some()
-                           && rows.iter().any(|r| {
-                              r.number == *n && !r.current && r.state == ClientState::Closed
-                           })
-                     });
-                     let mut result = snapshot(id, index, rows.into(), error);
-                     if let Some(n) = retry_number {
-                        result.sections.insert(
-                           0,
-                           actions(Some(format!("Client {n}")), vec![button(
-                              "Retry",
-                              true,
-                              move || run(id, index, Task::Open(Some(n))),
-                           )]),
-                        );
-                     }
-                     if let Some(message) = outcome.ok().and_then(Outcome::receipt) {
-                        result.sections.insert(0, text(&message));
-                     }
-                     result
-                  },
-                  Err(reason) => retry(id, index, target, error.unwrap_or(reason)),
+                  Ok(rows) => resume.render(id, index, rows),
+                  Err(reason) => retry(id, index, resume, reason),
                }
             });
          });
          if result.is_err() {
             let _ = modal::finish_page(progress, |id| {
-               retry(id, index, retry_opened, "Couldn't check the open windows.")
+               retry(id, index, retry_context, "Couldn't check the open windows.")
             });
          }
       })
@@ -336,7 +463,7 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
          retry(
             id,
             index,
-            retry_opened,
+            failed_spawn,
             "Couldn't start the client manager.",
          )
       });
@@ -356,6 +483,7 @@ fn title(row: &Client) -> String {
          ClientState::Closed => "Closed",
          ClientState::Starting => "Starting",
          ClientState::Hidden => "In tray",
+         ClientState::Minimized => "Minimised",
          ClientState::Open => "Open",
          ClientState::Unavailable => "Profile unavailable",
       }
@@ -477,32 +605,30 @@ fn inventory(
       ));
    }
    for row in rows.iter().skip(index * PER_PAGE).take(PER_PAGE) {
+      let key = row.key();
       let n = row.number;
       let mut buttons = Vec::new();
+      if !row.current && matches!(row.state, ClientState::Hidden | ClientState::Minimized) {
+         buttons.push(button("Show", false, move || {
+            run(id, index, Task::Show(key))
+         }));
+      }
       if n > 1 && row.state != ClientState::Unavailable {
-         if !row.current && matches!(row.state, ClientState::Closed | ClientState::Hidden) {
-            let tray = row.state == ClientState::Hidden;
-            let action = if tray { "Show" } else { "Open" };
-            buttons.push(button(action, false, move || {
-               run(
-                  id,
-                  index,
-                  if tray {
-                     Task::Show(n)
-                  } else {
-                     Task::Open(Some(n))
-                  },
-               )
+         if !row.current && row.state == ClientState::Closed {
+            buttons.push(button("Open", false, move || {
+               run(id, index, Task::Open(Some(key)))
             }));
          }
          if can_rename {
             let label = row.label.clone();
-            buttons.push(button("Rename", false, move || edit(id, index, n, &label)));
+            buttons.push(button("Rename", false, move || {
+               edit(id, index, key, &label)
+            }));
          }
          if main && row.state == ClientState::Closed && !row.current {
             buttons.push(button("Copy from main", false, move || {
                if let Some(_guard) = Pending::take() {
-                  let _ = modal::advance_page(id, |next| confirm_copy(next, index, n));
+                  let _ = modal::advance_page(id, |next| confirm_copy(next, index, key));
                }
             }));
          }
@@ -516,7 +642,8 @@ fn inventory(
    page(sections)
 }
 
-fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
+fn confirm_copy(id: u64, index: usize, key: ProfileKey) -> PageModalSpec {
+   let number = key.number();
    page(vec![
       text(&format!("What do you want to copy to client {number}?")),
       text(
@@ -524,7 +651,7 @@ fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
           switches and active theme.",
       ),
       actions(None, vec![button("Copy layout", false, move || {
-         run(id, index, Task::CopyPanel(number))
+         run(id, index, Task::CopyPanel(key))
       })]),
       text(
          "Add missing copies catalog plugins and bundled themes. It can restore files you \
@@ -532,19 +659,28 @@ fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
           choice. Existing files stay untouched.",
       ),
       actions(None, vec![button("Add missing", false, move || {
-         run(id, index, Task::CopyMissing(number))
+         run(id, index, Task::CopyMissing(key))
       })]),
-      text("Review local checks plugin files in the main plugins folder. It skips the userplugins folder."),
+      text(
+         "Review local checks plugin files in the main plugins folder. It skips the userplugins \
+          folder.",
+      ),
       actions(None, vec![
          button("Review local", false, move || {
-            run(id, index, Task::ReviewLocal(number))
+            run(id, index, Task::ReviewLocal(key))
          }),
          button("Cancel", false, move || run(id, index, Task::Refresh)),
       ]),
    ])
 }
 
-fn local_page(id: u64, index: usize, plan: &Arc<LocalPlan>, requested: usize) -> PageModalSpec {
+fn local_page(
+   id: u64,
+   index: usize,
+   key: ProfileKey,
+   plan: &Arc<LocalPlan>,
+   requested: usize,
+) -> PageModalSpec {
    let client = plan.number();
    let count = plan.files().len();
    let pages = count.div_ceil(PER_PAGE).max(1);
@@ -576,7 +712,8 @@ fn local_page(id: u64, index: usize, plan: &Arc<LocalPlan>, requested: usize) ->
             let plan = Arc::clone(plan);
             controls.push(button(label, false, move || {
                if let Some(_guard) = Pending::take() {
-                  let _ = modal::advance_page(id, |next| local_page(next, index, &plan, target));
+                  let _ =
+                     modal::advance_page(id, |next| local_page(next, index, key, &plan, target));
                }
             }));
          }
@@ -584,7 +721,7 @@ fn local_page(id: u64, index: usize, plan: &Arc<LocalPlan>, requested: usize) ->
       if current + 1 == pages {
          let plan = Arc::clone(plan);
          controls.push(button(&format!("Copy all {count}"), false, move || {
-            run(id, index, Task::CopyLocal(Arc::clone(&plan)))
+            run(id, index, Task::CopyLocal(key, Arc::clone(&plan)))
          }));
       } else {
          sections.push(text("Review the remaining files before copying."));
@@ -594,22 +731,29 @@ fn local_page(id: u64, index: usize, plan: &Arc<LocalPlan>, requested: usize) ->
    }
    controls.push(button("Back", false, move || {
       if let Some(_guard) = Pending::take() {
-         let _ = modal::advance_page(id, |next| confirm_copy(next, index, client));
+         let _ = modal::advance_page(id, |next| confirm_copy(next, index, key));
       }
    }));
    sections.push(actions(None, controls));
    page(sections)
 }
 
-fn edit(id: u64, index: usize, number: u32, initial: &str) {
+fn edit(id: u64, index: usize, key: ProfileKey, initial: &str) {
    let Some(_guard) = Pending::take() else {
       return;
    };
-   let _ = modal::advance_page(id, |next| editor(next, index, number, initial, None));
+   let _ = modal::advance_page(id, |next| editor(next, index, key, initial, None));
 }
 
-fn editor(id: u64, index: usize, number: u32, initial: &str, error: Option<&str>) -> PageModalSpec {
+fn editor(
+   id: u64,
+   index: usize,
+   key: ProfileKey,
+   initial: &str,
+   error: Option<&str>,
+) -> PageModalSpec {
    const FIELD: &str = "halocord-profile-name";
+   let number = key.number();
    let mut sections = vec![
       ModalSection::Field {
          id:          FIELD.into(),
@@ -624,7 +768,7 @@ fn editor(id: u64, index: usize, number: u32, initial: &str, error: Option<&str>
       ModalSection::FieldActions {
          field:    FIELD.into(),
          revision: id,
-         submit:   Arc::new(move |label| run(id, index, Task::Rename(number, label))),
+         submit:   Arc::new(move |label| run(id, index, Task::Rename(key, label))),
          cancel:   Arc::new(move || run(id, index, Task::Refresh)),
       },
    ];
@@ -652,7 +796,13 @@ mod tests {
 
    #[test]
    fn invalid_names_keep_the_draft_and_show_the_reason() {
-      let page = editor(1, 0, 2, "draft", Some("too long"));
+      let page = editor(
+         1,
+         0,
+         client(2, ClientState::Closed).key(),
+         "draft",
+         Some("too long"),
+      );
       assert!(matches!(&page.sections[0],ModalSection::Field{initial,..} if initial=="draft"));
       assert!(
          matches!(&page.sections[1],ModalSection::Notice{text,danger:true,..} if text=="too long")
@@ -681,6 +831,7 @@ mod tests {
    fn client(n: u32, state: ClientState) -> Client {
       Client {
          number: n,
+         identity: None,
          label: String::new(),
          state,
          current: n == 2,
@@ -688,7 +839,7 @@ mod tests {
    }
 
    #[test]
-   fn only_closed_and_hidden_profiles_have_launch_controls() {
+   fn only_a_closed_profile_can_open_an_additional_process() {
       let rows = [
          client(1, ClientState::Open),
          client(2, ClientState::Open),
@@ -711,6 +862,32 @@ mod tests {
    }
 
    #[test]
+   fn minimized_and_tray_peers_include_the_main_window_without_creating_profiles() {
+      let rows = [
+         client(1, ClientState::Minimized),
+         client(2, ClientState::Open),
+         client(3, ClientState::Minimized),
+         client(4, ClientState::Hidden),
+      ];
+      assert_eq!(title(&rows[0]), "Main · Minimised");
+      let page = overview(1, 0, &rows, None);
+      let actions = labels(&page);
+      assert_eq!(actions.iter().filter(|&&label| label == "Show").count(), 3);
+      assert!(!actions.contains(&"Open"));
+      assert!(!actions.contains(&"Copy from main"));
+   }
+
+   #[test]
+   fn new_window_guard_blocks_duplicate_launches_but_never_read_only_refresh() {
+      static READ: AtomicBool = AtomicBool::new(false);
+      let adding = Pending::claim(&ADDING).unwrap();
+      assert!(Pending::claim(&ADDING).is_none());
+      assert!(Pending::claim(&READ).is_some());
+      drop(adding);
+      assert!(Pending::claim(&ADDING).is_some());
+   }
+
+   #[test]
    fn only_main_can_copy_to_a_closed_client_and_must_confirm() {
       let mut rows = [
          client(1, ClientState::Open),
@@ -729,7 +906,7 @@ mod tests {
          "Show",
          "Rename"
       ]);
-      assert_eq!(labels(&confirm_copy(1, 0, 2)), [
+      assert_eq!(labels(&confirm_copy(1, 0, rows[1].key())), [
          "Copy layout",
          "Add missing",
          "Review local",
@@ -807,22 +984,94 @@ mod tests {
    }
 
    #[test]
+   fn refresh_never_repeats_a_failed_action_or_loses_its_context() {
+      let target = client(7, ClientState::Closed);
+      let key = target.key();
+      let reason = "Client failed to start.";
+      let mut state = Resume::from_task(&Task::Open(None), Err(reason), Some(key));
+      for _ in 0..3 {
+         let task = Task::RefreshAfter(state);
+         let mut reservation = None;
+         let result = task.execute(&mut reservation);
+         assert_eq!(reservation, None);
+         state = Resume::from_task(&task, result, reservation);
+         assert_eq!(state.focus, Some(7));
+         assert_eq!(state.error, Some(reason));
+         assert_eq!(state.retry_key(std::slice::from_ref(&target)), Some(key));
+         assert!(
+            state
+               .retry_key(&[client(7, ClientState::Starting)])
+               .is_none()
+         );
+         assert!(state.retry_key(&[client(8, ClientState::Closed)]).is_none());
+      }
+      let draft = Resume::from_task(
+         &Task::Rename(key, "Other name".into()),
+         Err("Name refused."),
+         None,
+      );
+      let refresh = Task::RefreshAfter(draft);
+      let restored = Resume::from_task(&refresh, refresh.execute(&mut None), None);
+      assert_eq!(restored.draft, Some((key, "Other name".into())));
+      assert_eq!(restored.retry, None);
+      let copy = Resume::from_task(&Task::CopyPanel(key), Ok(Outcome::Layout(7)), None);
+      let refresh = Task::RefreshAfter(copy);
+      let saved = Resume::from_task(&refresh, refresh.execute(&mut None), None);
+      assert!(saved.receipt.as_deref().unwrap().contains("Client 7"));
+      assert_eq!(saved.error, None);
+   }
+
+   #[test]
+   fn partial_inventory_preserves_a_retry_or_a_name_until_the_original_row_returns() {
+      let key = client(7, ClientState::Closed).key();
+      for initial in [
+         Resume::from_task(&Task::Open(None), Err("Opening failed."), Some(key)),
+         Resume::from_task(&Task::Rename(key, "New name".into()), Err("Busy."), None),
+      ] {
+         let mut saved = initial.clone();
+         for partial in [
+            vec![],
+            vec![client(7, ClientState::Unavailable)],
+            vec![client(7, ClientState::Starting)],
+            vec![client(8, ClientState::Closed)],
+         ] {
+            assert!(saved.waiting(&partial).is_some());
+            let task = Task::RefreshAfter(saved);
+            saved = Resume::from_task(&task, task.execute(&mut None), None);
+         }
+         assert_eq!(saved.waiting(&[client(7, ClientState::Closed)]), None);
+         assert_eq!(saved.retry, initial.retry);
+         assert_eq!(saved.draft, initial.draft);
+         assert_eq!(saved.error, initial.error);
+      }
+   }
+
+   #[test]
    fn refresh_after_open_follows_the_profile_by_number() {
       let rows = [1, 2, 3, 40, 70, 90, 100, 120, 220].map(|n| client(n, ClientState::Open));
-      let opened = Task::RefreshAfterOpen(3)
-         .execute(&mut None)
-         .unwrap()
-         .selected();
+      let opened = Task::RefreshAfter(Resume {
+         focus: Some(3),
+         ..Resume::default()
+      })
+      .execute(&mut None)
+      .unwrap()
+      .selected();
       assert_eq!(page_for(&rows, opened, 1), 0);
-      let opened = Task::RefreshAfterOpen(120)
-         .execute(&mut None)
-         .unwrap()
-         .selected();
+      let opened = Task::RefreshAfter(Resume {
+         focus: Some(120),
+         ..Resume::default()
+      })
+      .execute(&mut None)
+      .unwrap()
+      .selected();
       assert_eq!(page_for(&rows, opened, 0), 1);
-      let opened = Task::RefreshAfterOpen(999)
-         .execute(&mut None)
-         .unwrap()
-         .selected();
+      let opened = Task::RefreshAfter(Resume {
+         focus: Some(999),
+         ..Resume::default()
+      })
+      .execute(&mut None)
+      .unwrap()
+      .selected();
       assert_eq!(page_for(&rows, opened, 1), 1);
    }
 
