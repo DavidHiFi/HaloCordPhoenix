@@ -7,6 +7,12 @@ permissions:
   contents: read
 jobs:
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [alone, stock, pair]
+    env:
+      MODE: ${{ matrix.mode }}
     runs-on: windows-latest
     timeout-minutes: 7
     steps:
@@ -32,20 +38,30 @@ jobs:
           [void][IO.Directory]::CreateDirectory($second)
           Copy-Item -LiteralPath "$data\app" -Destination "$next\app" -Recurse
           foreach ($name in 'HaloCordPhoenix.exe','phoenix.dll') {Copy-Item -LiteralPath "$home1\$name" -Destination $second}
-          Start-Process "$home1\HaloCordPhoenix.exe" -WindowStyle Hidden
+          if ($env:MODE -ne 'alone') {
+            Start-Process "$home1\HaloCordPhoenix.exe" -WindowStyle Hidden
           Start-Sleep 22
           $first=Get-Process -Name DiscordDevelopment|Where-Object {$_.MainWindowHandle -and $_.Path -eq "$data\app\DiscordDevelopment.exe"}|Select-Object -First 1
           if (!$first) {throw 'First client failed'}
+          }
+          $env:DISCORD_DESKTOP_MULTI_INSTANCE='1'
           $env:PHOENIX_HOME="$next\halocord"
           $env:LOCALAPPDATA=$other
           $env:APPDATA="$other\Roaming"
           $env:LIBDISCORD_DATA_DIR=$next
           $env:DISCORD_USER_DATA_DIR=$next
+          $env:TEMP="$other\Temp"
+          $env:TMP=$env:TEMP
+          [void][IO.Directory]::CreateDirectory($env:TEMP)
           [void][IO.Directory]::CreateDirectory($env:APPDATA)
           [void][IO.Directory]::CreateDirectory($env:PHOENIX_HOME)
-          $launch=Start-Process "$second\HaloCordPhoenix.exe" -ArgumentList ('--discord "'+$next+'\app" "'+$second+'\phoenix.dll" -- --multi-instance') -PassThru -WindowStyle Hidden
-          Start-Sleep 25
-          $first.Refresh()
+          if ($env:MODE -eq 'stock') {
+            $launch=Start-Process "$next\app\DiscordDevelopment.exe" -WindowStyle Hidden -ArgumentList '--multi-instance','--start-inactive' -PassThru
+          } else {
+            $launch=Start-Process "$second\HaloCordPhoenix.exe" -ArgumentList ('--discord "'+$next+'\app" "'+$second+'\phoenix.dll" -- --multi-instance') -PassThru -WindowStyle Hidden
+          }
+          Start-Sleep 45
+          if ($first) { $first.Refresh() }
           "Primary alive: $(!$first.HasExited) responding: $($first.Responding)"
           "Second launcher exited: $($launch.HasExited) code: $($launch.ExitCode)"
           Get-Process -Name DiscordDevelopment|ForEach-Object {
@@ -58,5 +74,12 @@ jobs:
             Get-ChildItem "$dir\halocord" -ErrorAction SilentlyContinue|ForEach-Object Name|Select-Object -First 25
           }
           $otherWindow=Get-Process -Name DiscordDevelopment |Where-Object {$_.Path -eq "$next\app\DiscordDevelopment.exe" -and $_.MainWindowHandle -and $_.Responding}
-          if (!$otherWindow -or !$first.Responding -or !(Test-Path "$next\session.json") -or !(Test-Path "$next\device_prefs.json")){throw 'Failed isolation test'}
+          foreach($proc in (Get-CimInstance Win32_Process -Filter "Name='DiscordDevelopment.exe'")){
+            "pid $($proc.ProcessId) multi flag $($proc.CommandLine.Contains('--multi-instance'))"
+            $obj=Get-Process -Id $proc.ProcessId
+            "CPU $($obj.CPU) Working $($obj.WorkingSet64) Main $($obj.MainWindowHandle)"
+            $obj.Threads|Group-Object WaitReason|Select-Object Count,Name|Format-Table
+          }
+          Get-ChildItem $other -Depth 1|ForEach-Object FullName
+          if (!$otherWindow -or ($first -and !$first.Responding) -or !(Test-Path "$next\session.json") -or !(Test-Path "$next\device_prefs.json")){throw 'Failed isolation test'}
           'Two native clients passed.'
