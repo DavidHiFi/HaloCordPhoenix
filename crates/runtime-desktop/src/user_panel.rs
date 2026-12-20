@@ -1079,23 +1079,26 @@ fn is_stream_watchers_panel(panel: &Panel) -> bool {
 /// Whether `id` names one of Discord's inner cards inside `user-panels` whose
 /// top corners should flatten when plugin cards sit above it.
 fn is_inner_card_id(id: &[u8]) -> bool {
+   // Names taken from this Discord build's own strings. Guessed names never
+   // matched, so the top corners under the plugin cards stayed round.
    matches!(
       id,
-      b"activity-panel-card"
-         | b"activity-panel"
+      b"panel-frame"
          | b"activity-panel-go-live"
-         | b"rtc-connection"
+         | b"activity-panel-channel"
+         | b"activity-panel-not-sharing"
+         | b"activity-panel-card-anchor"
          | b"rtc-panel"
-         | b"panel-frame"
-         | b"panel-background"
-         | b"user-panel-voice"
+         | b"rtc-panel-elsewhere"
+         | b"voice-panel"
+         | b"voice-panel-slide"
    )
 }
 
-/// Whether `id` names the Go Live card inside `user-panels` where inline
+/// Whether `id` names the Go Live row inside `user-panels` where inline
 /// stream watchers sit beside the stop-screen-share `[X]` button.
 fn is_go_live_card_id(id: &[u8]) -> bool {
-   matches!(id, b"activity-panel-card" | b"activity-panel-go-live")
+   matches!(id, b"activity-panel-go-live")
 }
 
 /// Notes named divs rendered inside `user-panels`: records inner cards so
@@ -1650,11 +1653,14 @@ mod tests {
 
    #[test]
    fn inner_cards_and_stream_watchers_match_expected_ids() {
-      assert!(super::is_inner_card_id(b"activity-panel-card"));
-      assert!(super::is_inner_card_id(b"rtc-connection"));
+      assert!(super::is_inner_card_id(b"activity-panel-go-live"));
+      assert!(super::is_inner_card_id(b"panel-frame"));
+      assert!(super::is_inner_card_id(b"rtc-panel"));
       assert!(!super::is_inner_card_id(b"user-panel-mute"));
-      assert!(super::is_go_live_card_id(b"activity-panel-card"));
-      assert!(!super::is_go_live_card_id(b"rtc-connection"));
+      assert!(!super::is_inner_card_id(b"activity-panel-resize-handle"));
+      assert!(super::is_go_live_card_id(b"activity-panel-go-live"));
+      assert!(!super::is_go_live_card_id(b"activity-panel-card"));
+      assert!(!super::is_go_live_card_id(b"rtc-panel"));
       let watchers = super::Panel {
          id: 99,
          image: None,
