@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: cargo +1.100.1 test --locked -p halocord-paths
+      - run: rustup component add clippy --toolchain 1.100.1
+      - run: cargo +1.100.1 clippy --locked -p halocord-paths --all-targets -- -D warnings
       - run: cargo +1.100.1 build --release --locked -p halocord-paths --bin second-client
       # The full Test Windows Setup job also runs the native test with its own candidate.
       - name: Compare the companion to a specified previous HaloCord build
@@ -38,3 +40,10 @@ jobs:
           $p=Start-Process "$pwd/package/HaloCordPhoenix-Setup.exe" -WindowStyle Hidden -ArgumentList '--install','--quiet' -PassThru -Wait
           if ($p.ExitCode){throw "Installer failed with $($p.ExitCode)"}
           ./scripts/smoke-multi-window.ps1 -Exe "$pwd/target/release/second-client.exe"
+      - name: Keep the tested native companion
+        if: startsWith(github.ref, 'refs/heads/qa/second-native/')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: second-client
+          path: target/release/second-client.exe
+          if-no-files-found: error
