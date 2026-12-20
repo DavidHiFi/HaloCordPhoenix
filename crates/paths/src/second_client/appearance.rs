@@ -1622,6 +1622,7 @@ mod tests {
       let src = f.0.join("DiscordPhoenix/halocord/plugins");
       fs::create_dir_all(&src).unwrap();
       fs::write(src.join("a.js"), b"// only after choices").unwrap();
+      add_receipt(&src.join("a.js"), None);
       fs::write(local.join("plugins.json"), br#"{"disabled":"bad"}"#).unwrap();
       assert_eq!(prepare(&f.0).err(), Some(BAD_SETTINGS));
       assert!(!local.join("plugins/a.js").exists());
@@ -1643,6 +1644,7 @@ mod tests {
       let src = f.0.join("DiscordPhoenix/halocord/plugins");
       fs::create_dir_all(&src).unwrap();
       fs::write(src.join("new.js"), b"// test").unwrap();
+      add_receipt(&src.join("new.js"), None);
       fs::write(
          src.with_file_name("plugins.json"),
          br#"{"settings":{"hc-panel-layout":{"iconSize":24}}}"#,
@@ -1651,6 +1653,10 @@ mod tests {
       drop(prepare(&f.0).unwrap());
       assert!(data.join("halocord/plugins.json").exists());
       assert!(data.join("halocord/appearance-v1").exists());
+      assert_eq!(
+         fs::read(data.join("halocord/plugins/new.js")).unwrap(),
+         b"// test"
+      );
       assert_eq!(crate::data_dir(&data), data.join("halocord"));
       drop(prepare(&f.0).unwrap());
       let local = object(&fs::read(data.join("halocord/plugins.json")).unwrap()).unwrap();
