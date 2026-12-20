@@ -47,6 +47,16 @@ Assert-Equal 'Dialog' (Resolve-HcWindowNotice (10 + ($login -bor 65536))) 'modal
 Assert-Equal 'Dialog' (Resolve-HcWindowNotice (10 + 65536)) 'dialog alone'
 Assert-Equal 'BrowserPending' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags 'Check your browser'))) 'browser handoff'
 Assert-Equal 'ErrorScreen' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags 'HaloCord - Patch Error'))) 'patch error dialog'
+foreach ($case in @(
+    @('HaloCord Phoenix - Patch Error','PatchError'), @('Unsupported graphics driver','GraphicsError'),
+    @('No internet connection','NetworkError'), @('Verify your account','Verification'),
+    @('This version is no longer supported.','UnsupportedBuild')
+)) {
+    $blocked = $login -bor $details -bor (Get-HcNoticeFlags $case[0])
+    Assert-Equal $case[1] (Resolve-HcWindowNotice (10 + $blocked)) "blocker over login $($case[1])"
+    Assert-Equal 'Expired' (Resolve-HcWindowNotice (11 + $blocked)) "expiry above $($case[1])"
+}
+Assert-Equal 'Unavailable' (Resolve-HcWindowNotice 536870922) 'unrecognised status bit'
 Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + 131072)) 'no recognised controls'
 foreach ($partial in @($action, $identity, $password, ($action -bor $password), ($action -bor $identity), ($password -bor $identity), (Get-HcNoticeFlags 'Welcome back!'))) {
     Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + $partial)) 'a partial form is not a login'

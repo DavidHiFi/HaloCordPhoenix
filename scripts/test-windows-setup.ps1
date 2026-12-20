@@ -104,7 +104,7 @@ function Confirm-Launch([string]$Name,[string]$Program,[string]$ClientFolder) {
                         $message=[ClientProbe]::LauncherMessage($app.MainWindowHandle)
                         if ($message) {
                             [void]$app.CloseMainWindow()
-                            throw "Portable launcher reported $message"
+                            throw 'The portable launcher showed a diagnostic dialog.'
                         }
                     }
                 }

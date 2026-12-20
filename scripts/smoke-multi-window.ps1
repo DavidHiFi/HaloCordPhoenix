@@ -108,6 +108,42 @@ function Invoke-Companion([bool]$Prepare,[int]$Expected,[string[]]$Selection=@()
     if (!$task.WaitForExit(115000)) {$task.Kill();throw 'Companion timed out.'}
     if ($task.ExitCode -ne $Expected) {throw "Launcher returned $($task.ExitCode), expected $Expected"}
 }
+function Test-SimultaneousOpen {
+    # Same target, two different starting profiles. Keep both environments
+    # private to their own subprocess, including when the test is interrupted.
+    $requests = @()
+    try {
+        foreach ($fromPeer in $true,$false) {
+            $info = [Diagnostics.ProcessStartInfo]::new($Exe)
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.WindowStyle = 'Hidden'
+            $info.ArgumentList.Add('--profile')
+            $info.ArgumentList.Add('3')
+            if ($fromPeer) {
+                $info.Environment['HALOCORD_MAIN_APP'] = "$first\app"
+                $info.Environment['HALOCORD_SECONDARY'] = '1'
+                $info.Environment['LOCALAPPDATA'] = "$base\Local"
+                $info.Environment['APPDATA'] = "$base\Roaming"
+            }
+            $requests += [Diagnostics.Process]::Start($info)
+        }
+        foreach ($request in $requests) {
+            if (!$request.WaitForExit(115000)) { throw 'Concurrent open timed out.' }
+        }
+        if (($requests.ExitCode | Sort-Object) -join ',' -ne '0,1') {
+            throw 'Concurrent opens did not produce exactly one success and one refusal.'
+        }
+    } finally {
+        foreach ($request in $requests) {
+            if (!$request.HasExited) {
+                $request.Kill()
+                [void]$request.WaitForExit(5000)
+            }
+            $request.Dispose()
+        }
+    }
+}
 function Get-LoginEntry {
     $values=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction Ignore
     if ($values) {
@@ -312,7 +348,7 @@ try {
                 (Test-Path "$third\halocord\userplugins\first-profile.txt") -or
                 (Test-Path "$third\halocord\userplugins\second-profile.txt")) {throw 'Third client copied personal state.'}
             Assert-Appearance $third
-            Invoke-Companion $false 0 @('--profile','3')
+            Test-SimultaneousOpen
             $thirdClient=Wait-Native $thirdPath $third
             $thirdHandle=$thirdClient.MainWindowHandle
             Assert-Native $thirdClient $thirdPath "$thirdBase\Local\HaloCordPhoenix\phoenix.dll"
@@ -324,7 +360,7 @@ try {
             Invoke-Companion $true 1 @('--profile','2')
             Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
             Assert-Native $Primary $firstPath $dll
-            "Three native windows passed. Compared $($packages.Count) installed packages and an independent theme."
+            "Three native windows detected. Compared $($packages.Count) packages and an independent theme. Sign-in and paint checks follow."
         }
         Assert-Native $thirdClient $thirdPath "$thirdBase\Local\HaloCordPhoenix\phoenix.dll"
         if ($thirdHandle -ne $thirdClient.MainWindowHandle) {throw 'Reopening the second profile replaced the third.'}

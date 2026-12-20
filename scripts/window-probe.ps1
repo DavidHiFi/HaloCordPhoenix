@@ -93,7 +93,12 @@ function Get-HcNoticeFlags([string]$Name) {
     if ($Name -match '^(?:Log in (?:with|using) (?:a |your )?passkey|Use (?:a |your )?passkey)$') { return 512 }
     if ($Name -match '^(?:Connecting|Starting|Loading|Downloading update|Checking for updates|Updating)(?:\.{1,3}|…)?$') { return 1024 }
     if ($Name -match '^(?:Retry|Try again|Connection failed|Something went wrong|Update required|Check your connection)[.!]?$') { return 2048 }
-    if ($Name -match '^(?:Discord|HaloCord|Sunbird)? ?-? ?(?:Patch Error|Fatal Error|Application Error|Crash Report|An error occurred|Unexpected error|Discord has crashed)[.!]?$') { return 2048 }
+    if ($Name -match '^HaloCord Phoenix - Patch Error$') { return 16777216 }
+    if ($Name -match '^(?:Discord|HaloCord(?: Phoenix)?|Sunbird)? ?-? ?(?:Patch Error|Fatal Error|Application Error|Crash Report|An error occurred|Unexpected error|Discord has crashed)[.!]?$') { return 2048 }
+    if ($Name -match '^(?:Failed to (?:initialise|initialize) (?:GPU|graphics|DirectX)|Hardware acceleration (?:is )?(?:unavailable|required)|Unsupported graphics (?:driver|device))[.!]?$') { return 33554432 }
+    if ($Name -match '^(?:Unable to connect(?: to Discord)?|No internet connection|Network error|Connection timed out|You are offline)[.!]?$') { return 67108864 }
+    if ($Name -match '^(?:Verify (?:your )?(?:account|email|phone number)|Verification required|Confirm your identity)[.!]?$') { return 134217728 }
+    if ($Name -match '^(?:Unsupported version|This version is no longer supported|Your version of Discord is out of date)[.!]?$') { return 268435456 }
     if ($Name -match '^(?:OK|Close|Quit|Exit|Cancel|Dismiss)$') { return 4194304 }
     if ($Name -match '^(?:Check your browser|Continue in browser|Open browser|Launch browser|Waiting for login)[.!…]*$') { return 8388608 }
     if ($Name -match '^(?:Check for updates|Download update|Install update|Update now|Update Discord|Restart to update)[.!…]*$') { return 2 }
@@ -110,9 +115,14 @@ function Get-HcFormControlFlags([int]$Label, [string]$Role, [bool]$Enabled, [boo
 }
 
 function Resolve-HcWindowNotice([int]$Code) {
-    if ($Code -lt 10 -or $Code -gt 16777225) { return 'Unavailable' }
+    if ($Code -lt 10 -or $Code -gt 536870921) { return 'Unavailable' }
     $bits = $Code - 10
     if ($bits -band 1) { return 'Expired' }
+    if ($bits -band 16777216) { return 'PatchError' }
+    if ($bits -band 33554432) { return 'GraphicsError' }
+    if ($bits -band 67108864) { return 'NetworkError' }
+    if ($bits -band 134217728) { return 'Verification' }
+    if ($bits -band 268435456) { return 'UnsupportedBuild' }
     if ($bits -band 65536) { return 'Dialog' }
     if ($bits -band 4) { return 'Inconclusive' }
     if ($bits -band 2048) { return 'ErrorScreen' }
@@ -140,7 +150,7 @@ try {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$targetWindow)
     if ($null -eq $root -or $root.Current.ProcessId -ne $targetProcess) { exit 14 }
-    $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
+    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
     $pending = New-Object 'System.Collections.Generic.Queue[object]'
     $pending.Enqueue(@($root, 0))
     $forms = @{}
@@ -152,6 +162,7 @@ try {
         $document = $entry[1]
         $visited++
         $properties = $element.Current
+        if ($properties.ProcessId -ne $targetProcess) { continue }
         $role = $properties.ControlType.ProgrammaticName
         if ($role -in 'ControlType.Document','ControlType.Window') { $document = $visited }
         # Classify only visible labels, never a field's Value or text range.
@@ -216,9 +227,8 @@ exit (10 + $flags)
         $worker = [Diagnostics.Process]::Start($start)
         if (!$worker.WaitForExit(5000)) { return 'TimedOut' }
         $notice = Resolve-HcWindowNotice $worker.ExitCode
-        if ($Window -ne [IntPtr]::Zero -and $notice -ne 'Expired' -and
-            [HaloCord.Smoke.WindowProbe]::HasDialog($Window, $ClientId)) { return 'Dialog' }
-        if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $notice -like 'UnknownScreen*') {
+        $blocked = $Window -ne [IntPtr]::Zero -and [HaloCord.Smoke.WindowProbe]::HasDialog($Window, $ClientId)
+        if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $notice -notin 'Unavailable','SignedOut') {
             $bits = $worker.ExitCode - 10
             $hints = @('action','identity','password','heading','register','passkey')
             $present = for ($i = 0; $i -lt $hints.Count; $i++) {
@@ -228,8 +238,9 @@ exit (10 + $flags)
             $roles = for ($i = 0; $i -lt $types.Count; $i++) {
                 if ($bits -band (4096 -shl $i)) { $types[$i] }
             }
-            Write-Host "Test window markers [$($present -join ',')] roles [$($roles -join ',')]."
+            Write-Host "Test window $notice markers [$($present -join ',')] roles [$($roles -join ',')] dialog=$blocked expiring=$(!!($bits -band 8)) update=$(!!($bits -band 2))."
         }
+        if ($blocked -and $notice -notin 'Expired','PatchError','GraphicsError','NetworkError','Verification','UnsupportedBuild') { return 'Dialog' }
         return $notice
     } catch {
         return 'Unavailable'
@@ -313,6 +324,8 @@ namespace HaloCord.Smoke
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int capacity);
         private delegate bool Visitor(IntPtr window, IntPtr data);
         [DllImport("user32.dll")] private static extern bool EnumWindows(Visitor callback, IntPtr data);
         [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
@@ -337,10 +350,12 @@ namespace HaloCord.Smoke
         {
             if (!OwnedBy(window, processId) || !IsWindowEnabled(window)) return true;
             const uint Owner = 4;
-            // A form behind an owned popup is not usable.
+            // Native message boxes may be unowned, or be the "main" window.
+            var name = new System.Text.StringBuilder(64);
             return !EnumWindows(delegate(IntPtr candidate, IntPtr unused) {
-                return !IsWindowVisible(candidate) || !OwnedBy(candidate, processId) ||
-                       GetWindow(candidate, Owner) != window;
+                if (!IsWindowVisible(candidate) || !OwnedBy(candidate, processId)) return true;
+                if (GetWindow(candidate, Owner) == window) return false;
+                return GetClassName(candidate, name, name.Capacity) == 0 || name.ToString() != "#32770";
             }, IntPtr.Zero);
         }
 
