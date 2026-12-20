@@ -42,6 +42,9 @@ function Get-NativeImageName([string]$App) {
 $exeName=Get-NativeImageName "$first\app"
 $clientName=[IO.Path]::GetFileNameWithoutExtension($exeName)
 $firstPath="$first\app\$exeName"
+$pin = Get-Content -LiteralPath "$PSScriptRoot/../package/candidate-pin.json" -Raw -Encoding utf8 | ConvertFrom-Json
+$expectedVersion = Get-HcStablePin $pin
+Assert-HcStableImage $firstPath $expectedVersion
 $nextPath="$next\client\$exeName"
 $thirdBase="$local\HaloCordProfiles\Native-3"
 $third="$thirdBase\Local\DiscordPhoenix"
@@ -346,6 +349,21 @@ try {
         }
         if ($paint.Count -ne 3 -or $paint.PaintCheck -ne 'PaintObserved') {
             throw 'Could not confirm a painted window for each client.'
+        }
+        # The splash may advance to an expiry screen while paint is sampled.
+        # Recheck the same processes, modules and handles at the end.
+        $expectedWindows = @($main, $other, $thirdHandle)
+        foreach ($i in 0..2) {
+            $client = $windowProbe.Clients[$i]
+            $handle = $expectedWindows[$i]
+            $notice = Get-HcWindowNotice -Window $handle -ClientId $client.Id
+            $sample = Get-HcWindowSample $client $windowProbe.Images[$i] $windowProbe.Loaders[$i]
+            Write-Host "After paint, profile $i reported $notice."
+            if ($notice -notmatch '^SignedOut' -or $sample.Identity -ne 'Matched' -or
+                $sample.Health -ne 'NotHung' -or $sample.Geometry -ne 'Visible' -or
+                $sample.Window -ne $handle) {
+                throw 'A profile changed or lost its usable sign-in form during paint sampling.'
+            }
         }
         if ([IO.File]::ReadAllText($identity) -ne 'second' -or [IO.File]::ReadAllText($probe) -ne 'first' -or
             (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}

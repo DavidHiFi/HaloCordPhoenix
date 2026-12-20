@@ -15,8 +15,28 @@ foreach ($caption in @('Build expired', 'This build has expired. Please update t
                   'Your version of Discord has expired.', "This build has expired.`r`nPlease update Discord.")) {
     Assert-Equal 'Expired' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags $caption))) 'expired heading'
 }
+$version = '2.0.101652'
+$package = @{version=$version;sha256='a' * 64;url="https://stable.dl2.discordapp.net/distro/phoenix/stable/win/x64/$version/full.distro"}
+$pin = @{desktop=@{windows=$version};distros=@{'windows-x86_64'=$package}}
+Assert-Equal $version (Get-HcStablePin $pin) 'expected Stable build'
+foreach ($field in 'version','sha256','url') {
+    $before = $package[$field]
+    $package[$field] = 'wrong'
+    $rejected = $false
+    try { $null = Get-HcStablePin $pin } catch { $rejected = $true }
+    Assert-Equal $true $rejected "invalid candidate $field"
+    $package[$field] = $before
+}
 $details = Get-HcNoticeFlags 'This build expires in 6 days. Please update to the latest version.'
-$login = Get-HcNoticeFlags 'Log In'
+$action = Get-HcNoticeFlags 'Log In'
+$identity = Get-HcNoticeFlags 'Email or phone number'
+$password = Get-HcNoticeFlags 'Password *'
+$login = $action -bor $identity -bor $password
+foreach ($partial in @($action, $identity, $password, ($action -bor $password), ($action -bor $identity), ($password -bor $identity), (Get-HcNoticeFlags 'Welcome back!'))) {
+    Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + $partial)) 'a partial form is not a login'
+}
+Assert-Equal 'SignedOut' (Resolve-HcWindowNotice (10 + $login)) 'complete sign-in form'
+Assert-Equal 'SignedOut' (Resolve-HcWindowNotice (10 + ($identity -bor $password -bor (Get-HcNoticeFlags 'Forgot your password?')))) 'recovery action'
 Assert-Equal 'SignedOutExpiring' (Resolve-HcWindowNotice (10 + ($details -bor $login))) 'advance warning is observable'
 Assert-Equal 'UnknownScreenExpiring' (Resolve-HcWindowNotice (10 + $details)) 'notice alone is not readiness'
 Assert-Equal 'Expired' (Resolve-HcWindowNotice (10 + ($details -bor $login -bor 1 -bor 4))) 'blocked beats ready or partial'
@@ -26,7 +46,7 @@ Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice 10) 'splash screen'
 Assert-Equal 'Unavailable' (Resolve-HcWindowNotice 0) 'worker exited early'
 Assert-Equal 0 (Get-HcNoticeFlags 'Check the log in your documents') 'loose match'
 Assert-Equal 0 (Get-HcNoticeFlags ('x' * 600)) 'unbounded label'
-Assert-Equal 16 (Get-HcNoticeFlags 'Welcome back!') 'login page'
+Assert-Equal 128 (Get-HcNoticeFlags 'Welcome back!') 'login heading'
 Assert-Equal 'Inconclusive' (Get-HcWindowNotice -Window ([IntPtr]::Zero) -ClientId 0) 'bounded worker with no client'
 
 function Get-SyntheticStats(

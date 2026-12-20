@@ -1,6 +1,33 @@
 #Requires -Version 5.1
 # Dot-source only from the disposable smoke test. Importing does not sample anything.
 
+function Get-HcStablePin($Pin) {
+    $package = $Pin.distros.'windows-x86_64'
+    $version = $Pin.desktop.windows
+    if ($version -isnot [string] -or $version -cnotmatch '^2\.0\.[0-9]+$' -or
+        $package.version -cne $version -or $package.sha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        $package.url -cne "https://stable.dl2.discordapp.net/distro/phoenix/stable/win/x64/$version/full.distro") {
+        throw 'The selected installer was not built for a pinned Stable Phoenix package.'
+    }
+    return $version
+}
+
+function Assert-HcStableImage([string]$Path, [string]$Version) {
+    $entry = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $packaging = Join-Path $entry.DirectoryName 'discord-packaging.json'
+    $manifest = Get-Content -LiteralPath $packaging -Encoding utf8 -Raw | ConvertFrom-Json
+    if ($entry.Name -cne 'Discord.exe' -or $entry.VersionInfo.ProductVersion -cne $Version -or
+        $manifest.channel -cne 'stable' -or $manifest.runtime_executable -cne $entry.Name) {
+        throw 'The running package differs from the Stable build selected for this test.'
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $entry.FullName
+    if ($signature.Status -ne 'Valid' -or
+        $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false) -cne 'Discord Inc.') {
+        throw 'The executable did not pass the Discord publisher check.'
+    }
+    Write-Host "Verified Discord Stable $Version and its publisher."
+}
+
 function Get-HcWindowSample {
     param([Diagnostics.Process]$Client, [string]$Image, [string]$Loader)
 
@@ -58,16 +85,21 @@ function Get-HcNoticeFlags([string]$Name) {
     if ($Name -match '^(?:(?:This |Your )?(?:build|version)(?: of Discord)? (?:has )?expired)[.!]?(?: Please update(?: Discord)?(?: to the latest version)?[.!]?)?(?: ?\(Built \d{4}-\d{2}-\d{2}\.?\))?$') { return 1 }
     if ($Name -match '^Discord update for HaloCord Phoenix(?:\s+\S+)?$|^Discord \d[\d.]* is ready to download \(|^Restart Discord to install it(?: with the HaloCord Phoenix update)?[.!]') { return 2 }
     if ($Name -match '^(?:This |Your )?(?:build|version)(?: of Discord)? expires (?:in \d+ (?:minutes?|hours?|days?|weeks?)|soon)[.!]?(?: Please update(?: Discord)?(?: to the latest version)?[.!]?)?(?: ?\(Built \d{4}-\d{2}-\d{2}\.?\))?$') { return 8 }
-    if ($Name -match '^(?:Welcome back!?|Log in to Discord|Log in|Sign in|Email or phone number|Log in with QR code|Forgot your password\?)$') { return 16 }
+    if ($Name -match '^(?:Log in to Discord|Log in|Sign in|Login)$') { return 16 }
+    if ($Name -match '^(?:Email(?: address)? or phone(?: number)?|Phone number or email|Email address)(?: ?\*)?$') { return 32 }
+    if ($Name -match '^Password(?: ?\*)?$') { return 64 }
+    if ($Name -match '^(?:Log in with (?:a )?QR code|Forgot your password\?|Welcome back!?)$') { return 128 }
     return 0
 }
 
 function Resolve-HcWindowNotice([int]$Code) {
-    if ($Code -lt 10 -or $Code -gt 41) { return 'Unavailable' }
+    if ($Code -lt 10 -or $Code -gt 265) { return 'Unavailable' }
     $bits = $Code - 10
     if ($bits -band 1) { return 'Expired' }
     if ($bits -band 4) { return 'Inconclusive' }
-    $result = if ($bits -band 16) { 'SignedOut' } else { 'UnknownScreen' }
+    # A lone sign-in button can belong to a splash or failure page.
+    $form = ($bits -band 96) -eq 96 -and ($bits -band 144) -ne 0
+    $result = if ($form) { 'SignedOut' } else { 'UnknownScreen' }
     if ($bits -band 8) { $result += 'Expiring' }
     if ($bits -band 2) { $result += 'Update' }
     return $result
@@ -96,10 +128,9 @@ try {
         $element = $pending.Dequeue()
         $visited++
         $properties = $element.Current
-        if ($properties.ProcessId -ne $targetProcess) { continue }
-        $kind = $properties.ControlType
-        if (!$properties.IsOffscreen -and
-            ($kind -eq [Windows.Automation.ControlType]::Text -or $kind -eq [Windows.Automation.ControlType]::Button -or $kind -eq [Windows.Automation.ControlType]::Window -or $kind -eq [Windows.Automation.ControlType]::Group)) {
+        # Walk the entire bounded subtree, including embedded documents.
+        # Classify only visible labels, never a field's Value or text range.
+        if (!$properties.IsOffscreen) {
             $name = $properties.Name
             $flags = $flags -bor (Get-HcNoticeFlags $name)
             if ($flags -band 1) { exit 11 }

@@ -44,6 +44,13 @@ jobs:
               $r.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {throw 'Expected the repository build workflow.'}
           gh run download $source --name setup --dir package
           if ($LASTEXITCODE){exit $LASTEXITCODE}
+          if ($r.head_sha -cnotmatch '^[a-f0-9]{40}$') {throw 'Missing candidate commit.'}
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$env:GITHUB_REPOSITORY/contents/web/discord.json?ref=$($r.head_sha)" > package/candidate-pin.json
+          if ($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Open three profiles with the candidate Stable build
+        if: startsWith(github.ref, 'refs/heads/qa/second-native/')
+        shell: pwsh
+        run: |
           foreach ($directory in 'DiscordPhoenix','HaloCordPhoenix','HaloCordProfiles') {
             if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA $directory)) { throw 'Existing profile on test machine.' }
           }

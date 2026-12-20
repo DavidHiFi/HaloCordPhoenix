@@ -22,9 +22,11 @@ jobs:
         run: |
           $sha = ($env:GITHUB_REF_NAME -split '/')[-1]
           if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'Use the full candidate SHA' }
-          $run = gh run list --workflow temp-build.yml --commit $sha --event push --limit 1 --json databaseId --jq '.[0].databaseId'
+          $run = gh run list --workflow temp-build.yml --commit $sha --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId'
           if (!$run) { throw 'No candidate build' }
           gh run download $run --name setup --dir package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$env:GITHUB_REPOSITORY/contents/web/discord.json?ref=$sha" > package/candidate-pin.json
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-FileHash package/HaloCordPhoenix-Setup.exe | Format-List
           # Optional upgrade test. Pin both the source run and the previous EXE
