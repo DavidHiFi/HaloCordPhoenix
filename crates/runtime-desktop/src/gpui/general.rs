@@ -45,6 +45,10 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
       Action::Health,
    );
    root = b.push_div(root, b.push_div(card, row));
+   #[cfg(windows)]
+   {
+      root = b.push_div(root, second_client_card(b));
+   }
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
@@ -55,6 +59,21 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
       root = b.push_div(root, super::window_card::card(b));
    }
    root
+}
+
+#[cfg(windows)]
+pub(super) fn second_client_card(b: &Builder) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let row = b.action_row(
+      "halocord-second-client",
+      "Multi Instance",
+      "Open Discord Web in its own window. Sign in once with another account.",
+      "Open second client",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::SecondClient,
+   );
+   b.push_div(card, row)
 }
 
 /// A muted heading above a card, so a long tab reads as groups.

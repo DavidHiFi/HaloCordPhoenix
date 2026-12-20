@@ -1,4 +1,4 @@
-//! Where HaloCord Phoenix keeps its files, and the one-time move from the
+//! Where `HaloCord` Phoenix keeps its files, and the one-time move from the
 //! folders it used while it was called Sunbird.
 //!
 //! - `%LOCALAPPDATA%\HaloCordPhoenix` ([`HOME`]) holds the launcher,
@@ -27,6 +27,9 @@ use std::{
       UNIX_EPOCH,
    },
 };
+
+#[cfg(windows)]
+pub mod second_client;
 
 /// The install folder under `%LOCALAPPDATA%`.
 pub const HOME: &str = "HaloCordPhoenix";
@@ -57,7 +60,9 @@ pub enum Moved {
 }
 
 /// Whether this install may take its loader and launcher from upstream
-/// Sunbird's site. Off by default: `HaloCordPhoenix-Setup.exe` brings new
+/// Sunbird's site.
+///
+/// Off by default. `HaloCordPhoenix-Setup.exe` brings new
 /// ones, and Sunbird's would replace this build with theirs.
 /// `HALOCORD_UPSTREAM_UPDATES=1` turns it on, and so does `SUNBIRD_SITE`,
 /// which points the launcher at a local test site.
@@ -133,7 +138,10 @@ fn skip_in_home(name: &str) -> bool {
 /// They stay in the old folder.
 fn skip_backup(name: &str) -> bool {
    let lower = name.to_ascii_lowercase();
-   lower == "_old" || lower.contains(".bak") || lower.ends_with(".old") || lower.ends_with(PARTIAL)
+   lower == "_old"
+      || lower.contains(".bak")
+      || lower.strip_suffix(".old").is_some()
+      || lower.ends_with(PARTIAL)
 }
 
 fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
@@ -141,7 +149,9 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
 }
 
 /// Copies everything in `old` that `new` lacks and `skip` keeps, then marks
-/// `new` finished. Files already in `new` win. An error leaves `new` without
+/// `new` finished. Files already in `new` win.
+///
+/// An error leaves `new` without
 /// the marker, so [`data_dir`] keeps naming `old` and the next call carries on.
 pub fn move_dir(
    old: &Path,

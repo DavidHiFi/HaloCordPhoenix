@@ -1,0 +1,103 @@
+//! Windowless companion for a Start menu shortcut, independent of Phoenix.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+   let mut args = std::env::args_os().skip(1);
+   let prepare_only = match (args.next(), args.next()) {
+      (None, None) => false,
+      (Some(arg), None) if arg == "--prepare" => true,
+      _ => return 2.into(),
+   };
+   match halocord_paths::second_client::open(prepare_only) {
+      Ok(()) => std::process::ExitCode::SUCCESS,
+      Err(why) => {
+         eprintln!("{why}");
+         if !prepare_only {
+            notify(why);
+         }
+         std::process::ExitCode::FAILURE
+      },
+   }
+}
+
+/// Explorer gives a Start menu app no console. Report a launch error
+/// without opening a dialog or taking focus from either client.
+#[cfg(windows)]
+fn notify(reason: &str) {
+   use std::{
+      ptr::null_mut,
+      time::Duration,
+   };
+
+   use windows_sys::{
+      Win32::UI::{
+         Shell::{
+            NIF_INFO,
+            NIIF_INFO,
+            NIM_ADD,
+            NIM_DELETE,
+            NOTIFYICONDATAW,
+            Shell_NotifyIconW,
+         },
+         WindowsAndMessaging::{
+            CreateWindowExW,
+            DestroyWindow,
+            HWND_MESSAGE,
+         },
+      },
+      core::w,
+   };
+   // SAFETY: STATIC is a system class. HWND_MESSAGE creates a nonvisual
+   // owner for this notification only, on the calling thread.
+   let owner = unsafe {
+      CreateWindowExW(
+         0,
+         w!("STATIC"),
+         w!(""),
+         0,
+         0,
+         0,
+         0,
+         0,
+         HWND_MESSAGE,
+         null_mut(),
+         null_mut(),
+         null_mut(),
+      )
+   };
+   if owner.is_null() {
+      return;
+   }
+   let mut data = NOTIFYICONDATAW {
+      cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
+      hWnd: owner,
+      uID: 1,
+      uFlags: NIF_INFO,
+      dwInfoFlags: NIIF_INFO,
+      ..Default::default()
+   };
+   for (dest, src) in data
+      .szInfoTitle
+      .iter_mut()
+      .zip("HaloCord Second Client".encode_utf16())
+   {
+      *dest = src;
+   }
+   for (dest, src) in data.szInfo.iter_mut().take(255).zip(reason.encode_utf16()) {
+      *dest = src;
+   }
+   // SAFETY: data has its ABI size, valid owner and terminated strings.
+   if unsafe { Shell_NotifyIconW(NIM_ADD, &raw const data) } != 0 {
+      std::thread::sleep(Duration::from_secs(4));
+      // SAFETY: remove only the icon added above before releasing its owner.
+      unsafe { Shell_NotifyIconW(NIM_DELETE, &raw const data) };
+   }
+   // SAFETY: this thread created owner and is finished with it.
+   unsafe { DestroyWindow(owner) };
+}
+
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+   std::process::ExitCode::FAILURE
+}
