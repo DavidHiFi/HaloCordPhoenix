@@ -22,6 +22,8 @@ const BUSY: &str = "The second HaloCord client is already open or starting. Chec
 const START: &str =
    "The second native client didn't finish starting. Check the HaloCord installation.";
 const SECOND: &str = "HALOCORD_SECONDARY";
+/// Applied on both first launch and native relaunch.
+pub const FLAGS: [&str; 3] = ["--multi-instance", "--start-inactive", "--no-tray"];
 const MARK: &str = "native-profile-v1";
 const EXE: &str = "DiscordDevelopment.exe";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -143,7 +145,8 @@ fn prepare(local: &Path) -> Result<Prepared> {
    let data = private.join("DiscordPhoenix");
    let runtime = private.join(home);
    let settings = data.join("halocord");
-   let app = data.join("app");
+   // Avoid matching primary-only watchdogs that look for DiscordPhoenix\\app.
+   let app = data.join("client");
    let image = app.join(EXE);
    for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
       directory(dir)?;
@@ -189,7 +192,8 @@ fn prepare(local: &Path) -> Result<Prepared> {
       .arg("--discord")
       .arg(&app)
       .arg(runtime.join("phoenix.dll"))
-      .args(["--", "--multi-instance", "--start-inactive", "--no-tray"])
+      .arg("--")
+      .args(FLAGS)
       .stdin(Stdio::null())
       .stdout(Stdio::null())
       .stderr(Stdio::null());
@@ -343,7 +347,7 @@ mod tests {
       }
       let args = prep.command.get_args().collect::<Vec<_>>();
       assert_eq!(args[0], "--discord");
-      assert_eq!(Path::new(args[1]), prep.data.join("app"));
+      assert_eq!(Path::new(args[1]), prep.data.join("client"));
       assert_eq!(args[4], "--multi-instance");
       assert_eq!(args[5], "--start-inactive");
       for key in ["LIBDISCORD_DATA_DIR", "DISCORD_USER_DATA_DIR"] {

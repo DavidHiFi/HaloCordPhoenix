@@ -881,6 +881,12 @@ mod windows {
          && !same_file(&env::current_exe()?, &home.join(halocord_paths::LAUNCHER));
       let save_selection = !dev && (asked_app.is_some() || env::var_os(DISCORD_VAR).is_none());
       let mut args = args.into_iter().peekable();
+      let secondary = halocord_paths::second_client::is_secondary();
+      let asked_app = if secondary {
+         Some(local.join("DiscordPhoenix").join("client"))
+      } else {
+         asked_app
+      };
       let Some(app) = discord_app(&local, &home, asked_app) else {
          return Ok(());
       };
@@ -899,6 +905,12 @@ mod windows {
       // SAFETY: the launcher is single-threaded. Restarts resolve the channel's current build.
       unsafe { env::set_var(DISCORD_VAR, crate::discord::saved_path(&app)) };
       let explicit = args.next_if(|arg| is_dll(arg));
+      // A restart (including safe mode) must keep this private installation.
+      let explicit = if secondary {
+         Some(home.join("phoenix.dll").into_os_string())
+      } else {
+         explicit
+      };
       while args
          .next_if(|arg| arg == "--no-runtime" || arg == "--gate-only")
          .is_some()
@@ -921,11 +933,22 @@ mod windows {
          .canonicalize()
          .context("HaloCord Phoenix couldn't find its phoenix.dll. Run HaloCordPhoenix-Setup.exe again.")?;
       args.next_if(|arg| arg == "--");
-      let args: Vec<OsString> = args.collect();
+      let args: Vec<OsString> = if secondary {
+         halocord_paths::second_client::FLAGS.map(OsString::from).into()
+      } else {
+         args.collect()
+      };
 
       // A second Discord hands off to the running one and exits, so Sunbird
       // would never run in the Discord the user sees.
       let open = running(&exe);
+      if secondary && !open.is_empty() {
+         for (process, _) in open {
+            // SAFETY: running returned owned handles. Never close a running client.
+            unsafe { CloseHandle(process) };
+         }
+         return Ok(());
+      }
       if !open.is_empty() {
          let dll_name = dll.file_name().unwrap_or_default();
          let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
@@ -966,7 +989,7 @@ mod windows {
 
       // No Discord runs now, so the plugin data moves across before one starts.
       let _ = halocord_paths::move_data(&crate::discord::data_dir(&local, &app));
-      if let Err(err) = crate::discord::apply(&home, &app, PLATFORM) {
+      if !secondary && let Err(err) = crate::discord::apply(&home, &app, PLATFORM) {
          alert(&format!("{err:#}"));
       }
       // An update may have renamed the executable.

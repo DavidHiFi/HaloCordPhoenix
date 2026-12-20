@@ -150,6 +150,14 @@ static SAVE: Mutex<()> = Mutex::new(());
 /// overwrite a file whose contents were never seen.
 static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Only the primary owns the Windows login entry and updates both runtimes.
+pub(crate) fn owns_startup() -> bool {
+   #[cfg(windows)]
+   return !halocord_paths::second_client::is_secondary();
+   #[cfg(not(windows))]
+   true
+}
+
 /// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
    *CURRENT
@@ -192,7 +200,10 @@ fn save() -> Result<(), String> {
    std::fs::write(&tmp, config.render())
       .and_then(|()| std::fs::rename(&tmp, &path))
       .map_err(|err| format!("{}: {err}", path.display()))?;
-   phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
+   if owns_startup() {
+      phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())?;
+   }
+   Ok(())
 }
 
 /// Saves `channel` as the one the launcher starts from next, keeping the

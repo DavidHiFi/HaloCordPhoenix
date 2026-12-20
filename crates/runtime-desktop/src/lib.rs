@@ -1616,6 +1616,14 @@ impl Platform for Desktop {
             phoenix_ui_desktop::notify("HaloCord ready", Some(&ready_body));
          }
       }
+      if !config::owns_startup() {
+         // The private runtime is refreshed from the primary at launch.
+         // Its first run must never configure Windows login or URL handlers.
+         if !health::snapshot().critical_failures().is_empty() {
+            recovery::start();
+         }
+         return;
+      }
       std::thread::spawn(discord_version::check);
       // Opening HaloCord must not change Windows startup or discord:// links.
       #[cfg(not(windows))]

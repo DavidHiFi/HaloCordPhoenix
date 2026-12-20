@@ -53,8 +53,10 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    }
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
-   root = heading(b, root, "Startup");
-   root = b.push_div(root, startup_card(b));
+   if crate::config::owns_startup() {
+      root = heading(b, root, "Startup");
+      root = b.push_div(root, startup_card(b));
+   }
    #[cfg(windows)]
    {
       root = heading(b, root, "Window");
