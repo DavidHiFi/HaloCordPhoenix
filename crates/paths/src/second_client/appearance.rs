@@ -41,12 +41,17 @@ const BAD_SETTINGS: &str =
 
 fn is_backup_or_temp(name: &str) -> bool {
    let lower = name.to_ascii_lowercase();
+   let ext_is = |ext: &str| {
+      Path::new(&lower)
+         .extension()
+         .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+   };
    lower == "_old"
       || lower.contains(".bak")
-      || lower.ends_with(".old")
-      || lower.ends_with(".hcp-partial")
-      || lower.ends_with(".seed-next")
-      || lower.ends_with(".package-copy-next")
+      || ext_is("old")
+      || ext_is("hcp-partial")
+      || ext_is("seed-next")
+      || ext_is("package-copy-next")
 }
 
 pub(super) fn valid_theme_name(file: &str) -> bool {
@@ -1049,7 +1054,10 @@ fn seed_conf_file(
    let before = current(&path)?;
    let local = before.as_deref().unwrap_or_default();
    let after = merge_key_value_lines(incoming, local, allow)?;
-   if after == local || (before.is_none() && after.is_empty()) {
+   if after == local {
+      return Ok(());
+   }
+   if before.is_none() && after.is_empty() {
       return Ok(());
    }
    if before.is_some() {
@@ -1329,6 +1337,7 @@ mod tests {
    }
 
    #[test]
+   #[allow(clippy::too_many_lines)]
    fn missing_packages_sync_all_plugins_themes_and_configs_keeping_peer_choices() {
       let f = Fixture::new();
       let (original, source, peer) = late_packages(&f);
@@ -1983,6 +1992,7 @@ mod tests {
    }
 
    #[test]
+   #[allow(clippy::too_many_lines)]
    fn seeds_full_parity_and_keeps_local_changes() {
       let f = Fixture::new();
       let source = f.0.join("DiscordPhoenix/sunbird");
@@ -2571,6 +2581,7 @@ mod tests {
    }
 
    #[test]
+   #[allow(clippy::too_many_lines)]
    fn v2_backfill_upgrades_v1_profile_without_touching_account_state() {
       let f = Fixture::new();
       let data = prior_profile(&f, crate::DATA);
