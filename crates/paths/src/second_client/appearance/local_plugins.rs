@@ -2,7 +2,7 @@
 //! reachable from an explicit confirmation. No account files or permissions
 //! are part of a plan and a plan never carries open handles between clicks.
 use std::{
-   collections::BTreeSet,
+   collections::BTreeMap,
    path::Path,
 };
 
@@ -13,16 +13,14 @@ use super::{
    },
    COPY,
    Copies,
-   DECK,
+   PluginSettings,
    Result,
-   choices,
-   current,
-   object,
+   Switches,
    package_ids,
    pending,
    plain,
-   prepare_plugins,
    publish_package,
+   write_plugins,
 };
 
 const CHANGED: &str = "The plugin list or its switches changed. Review the list again.";
@@ -58,18 +56,19 @@ pub(in crate::second_client) fn review(
    original: &Path,
    dest: &Path,
    number: u32,
-   running: &BTreeSet<String>,
+   inspect_default: fn(&str, &[u8]) -> Option<bool>,
 ) -> Result<LocalPlan> {
-   inspect(original, dest, number, running, None)
+   inspect(original, dest, number, inspect_default, None)
 }
 
 pub(in crate::second_client) fn apply(
    original: &Path,
    dest: &Path,
    plan: &LocalPlan,
-   running: &BTreeSet<String>,
+   inspect_default: fn(&str, &[u8]) -> Option<bool>,
 ) -> Result<usize> {
-   inspect(original, dest, plan.number, running, Some(plan)).map(|copied| copied.entries.len())
+   inspect(original, dest, plan.number, inspect_default, Some(plan))
+      .map(|copied| copied.entries.len())
 }
 
 // Keep the validated directories and files open from the final comparison
@@ -78,7 +77,7 @@ fn inspect(
    original: &Path,
    dest: &Path,
    number: u32,
-   running: &BTreeSet<String>,
+   inspect_default: fn(&str, &[u8]) -> Option<bool>,
    approved: Option<&LocalPlan>,
 ) -> Result<LocalPlan> {
    let guard = |path: &Path| crate::directory_guard(path).map_err(|_| COPY)?.ok_or(COPY);
@@ -89,6 +88,7 @@ fn inspect(
    }
    let home = crate::data_dir(original);
    let _home = guard(&home)?;
+   crate::second_client::require_saved(&home)?;
    let mut source = Catalogues::read(&home)?;
    let peer = Catalogues::read(dest)?;
    let candidates = pending(&home, dest, "plugins", |id| {
@@ -107,28 +107,25 @@ fn inspect(
    }
    let _source_plugins = guard(&home.join("plugins"))?;
    let _peer_plugins = guard(&dest.join("plugins"))?;
-   let local = object(
-      current(&dest.join("plugins.json"))?
-         .as_deref()
-         .unwrap_or(b"{}"),
-   )?;
-   let main = object(
-      current(&home.join("plugins.json"))?
-         .as_deref()
-         .unwrap_or(b"{}"),
-   )?;
-   let enabled = choices(&local, "enabled")?;
-   let disabled = choices(&local, "disabled")?;
-   let off = choices(&main, "disabled")?;
+   let settings = PluginSettings::read(&home, dest)?;
+   let peer_choices = Switches::read(&settings.local)?;
+   let main_choices = Switches::read(&settings.source)?;
+   let mut defaults = BTreeMap::new();
    let mut copies = Copies::new();
    for (from, to) in candidates {
       let file = from.file_name().and_then(|s| s.to_str()).ok_or(COPY)?;
       let id = from.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
-      let Some(package) = receipts::local(&from, source.binding(id))? else {
+      let Some(mut package) = receipts::local(&from, source.binding(id))? else {
          continue;
       };
-      let on = !disabled.contains(id)
-         && (enabled.contains(id) || (id != DECK && running.contains(id) && !off.contains(id)));
+      let on = match peer_choices.saved(id).or_else(|| main_choices.incoming(id)) {
+         Some(choice) => choice,
+         None => {
+            let default = package.local_default(file, inspect_default)?;
+            defaults.insert(id.to_owned(), default);
+            default
+         }
+      };
       plan.entries.push(Entry {
          file: file.to_owned(),
          fingerprint: package.fingerprint().to_owned(),
@@ -143,7 +140,7 @@ fn inspect(
       }
       let ids = package_ids(&copies);
       source.prepare(dest, &ids)?;
-      prepare_plugins(&home, dest, &ids, true, Some(running))?;
+      write_plugins(dest, &ids, true, settings, &defaults)?;
       for (mut package, to) in copies {
          // Deliberately do not mint a catalogue receipt for a local build.
          publish_package(&to, |output| package.write_to(output))?;

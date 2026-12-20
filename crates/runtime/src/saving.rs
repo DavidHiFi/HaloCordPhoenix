@@ -1,8 +1,9 @@
-//! One writer per running client. Neither the UI nor a plugin holds a disk
-//! lock. The writer never holds its own lock while asking the engines for data.
+//! One writer per running client. Both window and plugin edits participate in
+//! the same restart barrier. No engine callbacks run under the queue lock.
 use std::{
    io,
    sync::{
+      Arc,
       Condvar,
       Mutex,
       MutexGuard,
@@ -19,9 +20,34 @@ struct Queue {
    batches: usize,
    refresh: bool,
    warned:  bool,
+   plugins: bool,
+   window:  Option<Arc<str>>,
+   #[cfg(windows)]
+   signal:  Option<(std::fs::File, bool)>,
 }
 
 impl Queue {
+   fn signal_pending(&mut self) {
+      #[cfg(windows)]
+      {
+         let pending = self.dirty() || self.batches != 0;
+         if let Some((file, held)) = &mut self.signal
+            && pending != *held
+         {
+            // Readers only probe the file. Never stall a slider or button.
+            let result = if pending {
+               file.try_lock_shared().map_err(io::Error::from)
+            } else {
+               file.unlock()
+            };
+            match result {
+               Ok(()) => *held = pending,
+               Err(error) => log::warn!("Cannot signal profile settings activity: {error}"),
+            }
+         }
+      }
+   }
+
    fn dirty(&self) -> bool {
       self.wanted != self.saved
    }
@@ -31,11 +57,20 @@ impl Queue {
    }
 
    fn request(&mut self, refresh: bool) {
-      self.wanted = self.wanted.wrapping_add(1);
+      self.plugins = true;
       self.refresh |= refresh;
+      self.wanted = self.wanted.wrapping_add(1);
+      self.signal_pending();
+   }
+
+   fn window(&mut self, text: String) {
+      self.window = Some(text.into());
+      self.wanted = self.wanted.wrapping_add(1);
+      self.signal_pending();
    }
 
    fn start(&mut self) -> bool {
+      self.signal_pending();
       if self.running || self.batches != 0 || !self.dirty() {
          return false;
       }
@@ -53,10 +88,15 @@ impl Queue {
       if success {
          self.saved = generation;
          self.warned = false;
+         if self.wanted == generation {
+            self.window = None;
+            self.plugins = false;
+         }
       }
       if self.wanted == generation || self.batches != 0 {
          self.running = false;
       }
+      self.signal_pending();
       !success && !std::mem::replace(&mut self.warned, true)
    }
 }
@@ -70,8 +110,25 @@ fn queue() -> MutexGuard<'static, Queue> {
 
 pub(super) struct Batch;
 
+#[cfg(windows)]
+pub(super) fn watch_main(home: &std::path::Path) {
+   if halocord_paths::second_client::is_secondary() {
+      return;
+   }
+   match halocord_paths::second_client::save_signal(home) {
+      Ok(file) => {
+         let mut q = queue();
+         q.signal = Some((file, false));
+         q.signal_pending();
+      },
+      Err(reason) => log::warn!("Cannot share pending settings state: {reason}"),
+   }
+}
+
 pub(super) fn batch() -> Batch {
-   queue().batches += 1;
+   let mut q = queue();
+   q.batches += 1;
+   q.signal_pending();
    Batch
 }
 
@@ -90,6 +147,12 @@ pub(super) fn request(refresh: bool) {
    }
    queue().request(refresh);
    start();
+}
+
+pub(super) fn window(text: String) -> Batch {
+   let batch = batch();
+   queue().window(text);
+   batch
 }
 
 fn report() {
@@ -117,7 +180,7 @@ fn start() {
    }
 }
 
-fn save(generation: u64) -> io::Result<bool> {
+fn save_plugins(generation: u64) -> io::Result<bool> {
    // Drop the JS guard before serialisation, file I/O or callbacks.
    let snapshot = crate::engine()
       .ok_or_else(|| io::Error::other("no settings engine"))?
@@ -136,23 +199,40 @@ fn save(generation: u64) -> io::Result<bool> {
    Ok(true)
 }
 
+fn save(generation: u64, plugins: bool, window: Option<&str>) -> io::Result<bool> {
+   let window_result = if let Some(text) = window {
+      if !queue().current(generation) {
+         return Ok(false);
+      }
+      let state = crate::state().ok_or_else(|| io::Error::other("no settings home"))?;
+      crate::atomic_file::write_if_changed(&state.home.join("window.conf"), text.as_bytes())
+   } else {
+      Ok(())
+   };
+   // A read-only window file must not prevent saving unrelated plugin edits.
+   if plugins && !save_plugins(generation)? {
+      return Ok(false);
+   }
+   window_result.map(|()| true)
+}
+
 fn run() {
    loop {
-      let generation = {
+      let (generation, plugins, window) = {
          let mut q = queue();
-         if q.batches != 0 || crate::safe_mode() {
+         if q.batches != 0 || (q.plugins && crate::safe_mode()) {
             q.running = false;
             CHANGED.notify_all();
             return;
          }
-         q.wanted
+         (q.wanted, q.plugins, q.window.clone())
       };
-      let result = save(generation);
+      let result = save(generation, plugins, window.as_deref());
       if matches!(result, Ok(false)) {
          continue;
       }
       if let Err(error) = &result {
-         log::error!("Cannot save plugin settings: {error}");
+         log::error!("Cannot save HaloCord settings: {error}");
       }
       let (warn, refresh, again) = {
          let mut q = queue();
@@ -237,6 +317,81 @@ mod tests {
       q.batches -= 1;
       assert!(q.start());
       assert!(q.current(q.wanted));
+   }
+
+   #[test]
+   fn window_edits_use_the_same_restart_barrier_without_requiring_plugins() {
+      let mut q = Queue::default();
+      assert!(!q.start());
+      q.window("shade=10".into());
+      assert!(!q.plugins && q.start() && q.draining());
+      let early = q.wanted;
+      for i in 11..=100 {
+         q.window(format!("shade={i}"));
+         assert!(!q.start());
+      }
+      assert!(!q.finish(early, true));
+      assert!(q.running && q.draining());
+      assert_eq!(q.window.as_deref(), Some("shade=100"));
+      q.request(false);
+      let current = q.wanted;
+      assert!(q.plugins && q.finish(current, false));
+      assert_eq!(q.window.as_deref(), Some("shade=100"));
+      assert!(q.dirty() && q.start());
+      assert!(!q.finish(current, true));
+      assert!(!q.draining() && !q.dirty() && !q.plugins && q.window.is_none());
+   }
+
+   #[test]
+   fn a_plugin_edit_during_a_window_write_and_the_reverse_cannot_clear_the_newer_edit() {
+      for window_first in [true, false] {
+         let mut q = Queue::default();
+         for is_window in [window_first, !window_first] {
+            if is_window {
+               q.window("strength=45".into());
+            } else {
+               q.request(true);
+            }
+            if is_window == window_first {
+               assert!(q.start());
+            }
+         }
+         assert!(!q.finish(1, true));
+         assert!(q.draining() && q.plugins && q.refresh);
+         assert_eq!(q.window.as_deref(), Some("strength=45"));
+         assert!(!q.finish(q.wanted, true));
+         assert!(!q.dirty() && q.window.is_none());
+      }
+   }
+
+   #[test]
+   #[cfg(windows)]
+   fn a_failed_or_incomplete_write_keeps_signalling_busy_to_the_other_clients() {
+      let file = std::env::temp_dir().join(format!("hc-pending-{}.lock", std::process::id()));
+      let open = || {
+         std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&file)
+            .unwrap()
+      };
+      let mut q = Queue {
+         signal: Some((open(), false)),
+         ..Queue::default()
+      };
+      let probe = open();
+      q.window("shade=67".to_owned());
+      assert!(probe.try_lock().is_err());
+      assert!(q.start());
+      assert!(q.finish(q.wanted, false));
+      assert!(probe.try_lock().is_err());
+      assert!(q.start());
+      assert!(!q.finish(q.wanted, true));
+      probe.try_lock().unwrap();
+      drop((q, probe));
+      std::fs::remove_file(file).unwrap();
    }
 
    #[test]

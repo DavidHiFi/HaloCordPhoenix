@@ -178,20 +178,6 @@ impl Outcome {
    }
 }
 
-// Read the effective switches on the worker so default-on packages need
-// no saved override. Do not copy a failed startup or a user plugin override.
-fn running_plugins() -> std::collections::BTreeSet<String> {
-   phoenix_runtime::plugins()
-      .into_iter()
-      .filter(|plugin| {
-         plugin.installed
-            && matches!(plugin.state, phoenix_runtime::PluginState::On)
-            && !phoenix_runtime::is_user_plugin(&plugin.name)
-      })
-      .map(|plugin| plugin.name)
-      .collect()
-}
-
 impl Task {
    const fn progress(&self) -> &'static str {
       match self {
@@ -229,16 +215,16 @@ impl Task {
             if matches!(self, Self::CopyPanel(_)) {
                second_client::copy_panel(*n).map(|()| Outcome::Layout(*n))
             } else {
-               second_client::copy_missing_running(*n, &running_plugins())
+               second_client::copy_missing(*n)
                   .map(|(plugins, themes)| Outcome::Packages(*n, plugins, themes))
             }
          },
          Self::ReviewLocal(n) => {
-            second_client::review_local(*n, &running_plugins())
+            second_client::review_local(*n, phoenix_runtime::wasm::local_plugin_default)
                .map(|plan| Outcome::Reviewed(Arc::new(plan)))
          },
          Self::CopyLocal(plan) => {
-            second_client::copy_local(plan, &running_plugins())
+            second_client::copy_local(plan, phoenix_runtime::wasm::local_plugin_default)
                .map(|count| Outcome::Local(plan.number(), count))
          },
       }
@@ -548,7 +534,7 @@ fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
       actions(None, vec![button("Add missing", false, move || {
          run(id, index, Task::CopyMissing(number))
       })]),
-      text("Use Review local to check missing plugins you built or installed yourself."),
+      text("Review local checks plugin files in the main plugins folder. It skips the userplugins folder."),
       actions(None, vec![
          button("Review local", false, move || {
             run(id, index, Task::ReviewLocal(number))
@@ -595,13 +581,16 @@ fn local_page(id: u64, index: usize, plan: &Arc<LocalPlan>, requested: usize) ->
             }));
          }
       }
-      let plan = Arc::clone(plan);
-      if !controls.is_empty() {
-         sections.push(actions(None, controls));
+      if current + 1 == pages {
+         let plan = Arc::clone(plan);
+         controls.push(button(&format!("Copy all {count}"), false, move || {
+            run(id, index, Task::CopyLocal(Arc::clone(&plan)))
+         }));
+      } else {
+         sections.push(text("Review the remaining files before copying."));
       }
-      controls = vec![button(&format!("Copy all {count}"), false, move || {
-         run(id, index, Task::CopyLocal(Arc::clone(&plan)))
-      })];
+      sections.push(actions(None, controls));
+      controls = Vec::new();
    }
    controls.push(button("Back", false, move || {
       if let Some(_guard) = Pending::take() {

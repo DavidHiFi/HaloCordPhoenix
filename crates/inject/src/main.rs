@@ -884,13 +884,9 @@ mod windows {
       let secondary = halocord_paths::second_client::is_secondary();
       // Keep profile maintenance and restarts from rewriting the same
       // files while the previous process is handing off to its replacement.
-      let _profile_write = if secondary {
-         match halocord_paths::second_client::lock_for_launch() {
-            Ok(guard) => Some(guard),
-            Err(reason) => misstep::bail!("{reason}"),
-         }
-      } else {
-         None
+      let _profile_write = match halocord_paths::second_client::lock_for_launch() {
+         Ok(guard) => guard,
+         Err(reason) => misstep::bail!("{reason}"),
       };
       // A private launch must use the exact directory just prepared. Normal
       // channel discovery also considers nested, older rollback copies.

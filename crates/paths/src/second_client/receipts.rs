@@ -30,6 +30,32 @@ impl Verified {
       &self.record
    }
 
+   // The runtime can inspect the exact reviewed bytes without opening the
+   // path a second time or running the plugin. Bound temporary memory to the
+   // component size accepted by the local plugin loader.
+   pub(super) fn local_default(
+      &mut self,
+      file: &str,
+      inspect_default: fn(&str, &[u8]) -> Option<bool>,
+   ) -> Result<bool> {
+      const MAX_COMPONENT_BYTES: u64 = 32 << 20;
+      if self.len > MAX_COMPONENT_BYTES {
+         return Ok(false);
+      }
+      let mut bytes = Vec::new();
+      self
+         .input
+         .by_ref()
+         .take(self.len)
+         .read_to_end(&mut bytes)
+         .map_err(|_| COPY)?;
+      self.input.rewind().map_err(|_| COPY)?;
+      if bytes.len() as u64 != self.len {
+         return Err(COPY);
+      }
+      Ok(inspect_default(file, &bytes).unwrap_or(false))
+   }
+
    pub(super) fn save_record(&self, to: &Path) -> Result<()> {
       let path = plugin_receipt::path(to);
       drop(crate::file_guard(&path).map_err(|_| COPY)?);

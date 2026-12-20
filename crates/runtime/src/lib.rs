@@ -1100,6 +1100,14 @@ fn save_choices() {
    saving::request(false);
 }
 
+/// Save the current desktop window settings through the same writer as
+/// plugin settings. Drop the returned guard after releasing the UI lock so
+/// startup failures can safely notify the window.
+#[must_use]
+pub fn queue_window_settings(text: String) -> impl Drop {
+   saving::window(text)
+}
+
 /// Allow the writer to finish before an explicit client restart. Never
 /// silently restart if the last write failed or is still in progress.
 #[must_use]
@@ -1462,6 +1470,8 @@ pub fn start_hooked(
    STATE.set(state).map_err(|_| Error::AlreadyStarted)?;
    let state = STATE.get().expect("STATE was set above");
 
+   #[cfg(windows)]
+   saving::watch_main(&state.home);
    let first_run = !state.choices_path().exists();
    platform.before_plugins(&state.home);
    let (mut js, mut components) = (Vec::new(), BTreeMap::new());

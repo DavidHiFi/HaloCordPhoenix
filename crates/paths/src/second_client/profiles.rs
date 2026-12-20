@@ -133,6 +133,14 @@ pub(super) fn write_lock(root: &Path, wait: Duration) -> Result<File> {
    lock(root, WRITE_LOCK, wait)
 }
 
+// Keep the main lock outside the folder that startup may be migrating.
+// The other profiles use their own locks below this directory.
+pub(super) fn main_write_lock(local: &Path, wait: Duration) -> Result<File> {
+   let container = local.join(PROFILES);
+   directory(&container)?;
+   write_lock(&container, wait)
+}
+
 pub(super) fn launch_root() -> Result<PathBuf> {
    let (base, number) = context()?;
    Ok(base.join(PROFILES).join(folder(number)?))

@@ -66,6 +66,39 @@ const CLIENT_NAMES: [&str; 4] = [
 ];
 type Result<T> = std::result::Result<T, &'static str>;
 
+const SAVING: &str = "profile-saving.lock";
+const PENDING: &str = "The main client has unsaved changes. Wait for it to save, then try again.";
+
+/// Open once at startup. The settings queue holds a shared lock only while
+/// the on-disk choices are stale. Process exit releases it, even on a crash.
+pub fn save_signal(home: &Path) -> Result<File> {
+   directory(home)?;
+   let path = home.join(SAVING);
+   plain(&path, false)?;
+   OpenOptions::new()
+      .read(true)
+      .write(true)
+      .create(true)
+      .truncate(false)
+      .open(path)
+      .map_err(|_| PROFILE)
+}
+
+// Opening Client 3 from Client 2 cannot flush Client 1's in-memory queue.
+// Probe the writer before copying. Never keep it waiting on a package copy.
+fn require_saved(home: &Path) -> Result<()> {
+   let path = home.join(SAVING);
+   if !plain(&path, false)? {
+      return Ok(());
+   }
+   let file = OpenOptions::new()
+      .read(true)
+      .write(true)
+      .open(path)
+      .map_err(|_| PROFILE)?;
+   file.try_lock().map_err(|_| PENDING)
+}
+
 #[must_use]
 pub fn is_secondary() -> bool {
    env::var_os(SECOND).is_some()
@@ -452,31 +485,23 @@ pub fn copy_missing(number: u32) -> Result<(usize, usize)> {
    with_main_and_peer(number, appearance::copy_missing_packages)
 }
 
-/// Match effective switches for new packages, including plugins that default
-/// to on and have no saved switch in the main window.
-pub fn copy_missing_running(
-   number: u32,
-   running: &std::collections::BTreeSet<String>,
-) -> Result<(usize, usize)> {
-   with_main_and_peer(number, |main, peer| {
-      appearance::copy_missing_with_switches(main, peer, Some(running))
-   })
-}
-
 /// Review local package names and their on/off state before authorising a copy.
 pub fn review_local(
    number: u32,
-   running: &std::collections::BTreeSet<String>,
+   inspect_default: fn(&str, &[u8]) -> Option<bool>,
 ) -> Result<LocalPlan> {
    with_main_and_peer(number, |main, peer| {
-      appearance::local_plugins::review(main, peer, number, running)
+      appearance::local_plugins::review(main, peer, number, inspect_default)
    })
 }
 
 /// Recheck the exact plan under the destination's exclusive profile lock.
-pub fn copy_local(plan: &LocalPlan, running: &std::collections::BTreeSet<String>) -> Result<usize> {
+pub fn copy_local(
+   plan: &LocalPlan,
+   inspect_default: fn(&str, &[u8]) -> Option<bool>,
+) -> Result<usize> {
    with_main_and_peer(plan.number(), |main, peer| {
-      appearance::local_plugins::apply(main, peer, plan, running)
+      appearance::local_plugins::apply(main, peer, plan, inspect_default)
    })
 }
 
@@ -492,10 +517,14 @@ fn with_main_and_peer<T>(number: u32, action: impl FnOnce(&Path, &Path) -> Resul
    with_closed_peer(&base, number, |settings| action(&main.data, settings))
 }
 
-/// Serialise a private launcher, including a native restart, with profile
+/// Serialise the launcher, including a native restart, with profile
 /// edits. Keep the returned file alive until the launcher has started the
 /// native client.
 pub fn lock_for_launch() -> Result<File> {
+   if !is_secondary() {
+      let (base, _) = profiles::context()?;
+      return profiles::main_write_lock(&base, Duration::from_secs(10));
+   }
    let root = profiles::launch_root()?;
    let guard = profiles::write_lock(&root, Duration::from_secs(10))?;
    let local = root.join("Local");
@@ -593,6 +622,7 @@ fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usi
       return Ok(count);
    }
    if number == 1 {
+      let _guard = profiles::main_write_lock(base, Duration::ZERO)?;
       let main = main_origin(base, 1)?;
       if !plain(&main.data, true)? {
          return Err(PROFILE);
@@ -604,7 +634,6 @@ fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usi
       if !plain(&dest, true)? {
          return Err(PROFILE);
       }
-      let _guard = profiles::write_lock(&dest, Duration::ZERO)?;
       let snapshot = windows::Snapshot::capture()?;
       snapshot.require_readable_images()?;
       if snapshot.client(&main.app).is_some()
@@ -791,6 +820,67 @@ mod tests {
             local
          );
       }
+   }
+
+   #[test]
+   fn child_start_waits_for_saved_main_choices_including_window_appearance() {
+      let f = Fixture::new();
+      let home = f.0.join("DiscordPhoenix/halocord");
+      let second = prepare(&f.0).unwrap().data;
+      let signal = save_signal(&home).unwrap();
+      signal.try_lock_shared().unwrap();
+      // Already initialised profiles are independent. Opening them does not
+      // read the main profile or wait for its writes.
+      assert_eq!(prepare(&f.0).unwrap().data, second);
+      let mut reserved = None;
+      assert_eq!(
+         prepare_or_reopen(&f.0, 1, None, false, &mut reserved).err(),
+         Some(PENDING)
+      );
+      assert_eq!(reserved, Some(3));
+      assert_eq!(copy_panel_from(&f.0, 2), Err(PENDING));
+      fs::write(home.join("window.conf"), b"strength=47\n").unwrap();
+      signal.unlock().unwrap();
+      let profile = prepare_or_reopen(&f.0, 1, reserved, false, &mut None)
+         .unwrap()
+         .unwrap();
+      let saved = fs::read_to_string(profile.data.join(crate::DATA).join("window.conf")).unwrap();
+      assert!(saved.lines().any(|line| line == "strength=47"));
+   }
+
+   #[test]
+   fn main_import_requires_the_launch_lock_and_never_replaces_unrelated_keys() {
+      let f = Fixture::new();
+      let main = f.0.join("DiscordPhoenix/halocord");
+      fs::create_dir_all(&main).unwrap();
+      let dest = main.join("plugins.json");
+      let initial = br#"{"settings":{"hc-panel-layout":{"buttonShortcuts":"hc-random-voice=Alt+R, hc-stereo-loader=Alt+T"}}}"#;
+      fs::write(&dest, initial).unwrap();
+      let export = f.0.join("buttons.json");
+      fs::write(
+         &export,
+         br#"{"buttonConfigs":{"Random Voice":{"keybind":""}}}"#,
+      )
+      .unwrap();
+      let guard = profiles::main_write_lock(&f.0, Duration::ZERO).unwrap();
+      assert_eq!(import_from(&f.0, &export, 1, false), Ok(1));
+      assert_eq!(import_from(&f.0, &export, 1, true), Err(BUSY));
+      assert_eq!(fs::read(&dest).unwrap(), initial);
+      drop(guard);
+      assert_eq!(import_from(&f.0, &export, 1, true), Ok(1));
+      let saved = fs::read(&dest).unwrap();
+      let value: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+      assert_eq!(
+         value["settings"]["hc-panel-layout"]["buttonShortcuts"],
+         "hc-stereo-loader=Alt+T"
+      );
+      fs::write(
+         &export,
+         br#"{"buttonConfigs":{"Random Voice":{"keybind":"Alt+T"}}}"#,
+      )
+      .unwrap();
+      assert_eq!(import_from(&f.0, &export, 1, true), Ok(1));
+      assert_eq!(fs::read(&dest).unwrap(), saved);
    }
 
    #[test]

@@ -264,25 +264,87 @@ fn publish_plugins(copies: Copies) -> Result<()> {
    Ok(())
 }
 
+struct PluginSettings {
+   source: Value,
+   local:  Value,
+   before: Option<Vec<u8>>,
+}
+
+impl PluginSettings {
+   fn read(source: &Path, dest: &Path) -> Result<Self> {
+      let before = current(&dest.join("plugins.json"))?;
+      let source = current(&source.join("plugins.json"))?;
+      Ok(Self {
+         source: object(source.as_deref().unwrap_or(b"{}"))?,
+         local: object(before.as_deref().unwrap_or(b"{}"))?,
+         before,
+      })
+   }
+}
+
+struct Switches<'a> {
+   on:  BTreeSet<&'a str>,
+   off: BTreeSet<&'a str>,
+}
+
+impl<'a> Switches<'a> {
+   fn read(settings: &'a Value) -> Result<Self> {
+      Ok(Self {
+         on:  choices(settings, "enabled")?,
+         off: choices(settings, "disabled")?,
+      })
+   }
+
+   fn saved(&self, id: &str) -> Option<bool> {
+      if self.off.contains(id) {
+         Some(false)
+      } else {
+         self.on.contains(id).then_some(true)
+      }
+   }
+
+   // Only the main window owns the physical Deck unless the peer opts in.
+   fn incoming(&self, id: &str) -> Option<bool> {
+      if id == DECK {
+         Some(false)
+      } else {
+         self.saved(id)
+      }
+   }
+}
+
 fn prepare_plugins(
    source: &Path,
    dest: &Path,
    added: &BTreeSet<&str>,
    missing_only: bool,
-   running: Option<&BTreeSet<String>>,
 ) -> Result<()> {
    if missing_only && added.is_empty() {
       return Ok(());
    }
-   let source = object(
-      current(&source.join("plugins.json"))?
-         .as_deref()
-         .unwrap_or(b"{}"),
-   )?;
+   write_plugins(
+      dest,
+      added,
+      missing_only,
+      PluginSettings::read(source, dest)?,
+      &BTreeMap::new(),
+   )
+}
+
+fn write_plugins(
+   dest: &Path,
+   added: &BTreeSet<&str>,
+   missing_only: bool,
+   settings: PluginSettings,
+   local_defaults: &BTreeMap<String, bool>,
+) -> Result<()> {
+   let PluginSettings {
+      source,
+      mut local,
+      before,
+   } = settings;
    let output = dest.join("plugins.json");
-   let before = current(&output)?;
-   let on = choices(&source, "enabled")?;
-   let off = choices(&source, "disabled")?;
+   let main = Switches::read(&source)?;
    let mut display = plugin_settings(&source);
    if missing_only {
       display
@@ -290,15 +352,13 @@ fn prepare_plugins(
          .ok_or(BAD_SETTINGS)?
          .retain(|id, _| added.contains(id.as_str()));
    }
-   // The physical Deck has one command queue. Only the main window owns it
-   // unless the user deliberately switches the integration on here.
    if !missing_only && before.is_none() {
-      let enabled: Vec<_> = on
+      let enabled: Vec<_> = main.on
          .iter()
          .copied()
-         .filter(|&id| added.contains(id) && id != DECK && !off.contains(id))
+         .filter(|&id| added.contains(id) && main.incoming(id) == Some(true))
          .collect();
-      let mut disabled: BTreeSet<_> = off.iter().copied().filter(|id| name(id)).collect();
+      let mut disabled: BTreeSet<_> = main.off.iter().copied().filter(|id| name(id)).collect();
       if added.contains(DECK) {
          disabled.insert(DECK);
       }
@@ -311,24 +371,21 @@ fn prepare_plugins(
    if added.is_empty() && display.as_object().is_some_and(serde_json::Map::is_empty) {
       return Ok(());
    }
-   let mut local = object(before.as_deref().unwrap_or(b"{}"))?;
    let mut changed = fill_plugin_settings(&mut local, display)?;
    if !added.is_empty() {
-      let local_on = choices(&local, "enabled")?;
-      let local_off = choices(&local, "disabled")?;
+      let peer = Switches::read(&local)?;
       let mut enable = Vec::new();
       let mut disable = Vec::new();
       for &id in added {
-         if local_on.contains(id) || local_off.contains(id) {
+         if peer.saved(id).is_some() {
             continue;
          }
-         // Unknown defaults must not silently start new code on an established
-         // account.
-         let switched_on = running.map_or_else(|| on.contains(id), |ids| ids.contains(id));
-         if id != DECK && switched_on && !off.contains(id) {
-            enable.push(Value::from(id));
-         } else {
-            disable.push(Value::from(id));
+         // An unset choice follows the same catalogue file's default. Pausing a
+         // plugin for one launch must never persist an Off switch on the copy.
+         match main.incoming(id).or_else(|| local_defaults.get(id).copied()) {
+            Some(true) => enable.push(Value::from(id)),
+            Some(false) => disable.push(Value::from(id)),
+            None => (),
          }
       }
       for (key, extra) in [("enabled", enable), ("disabled", disable)] {
@@ -555,6 +612,7 @@ pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
       plain(&original.join(name), true)?;
    }
    let home = crate::data_dir(original);
+   super::require_saved(&home)?;
    recover(dest)?;
    let mut changes = Vec::new();
    let mut flags = [0u8; 2];
@@ -695,8 +753,11 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    }
    let home = crate::data_dir(original);
    if !plain(&home, true)? {
-      return Ok(());
+      // An empty main profile is still a completed first launch. Later
+      // additions must go through Copy from main, never a silent re-seed.
+      return save(&marker, b"1\n");
    }
+   super::require_saved(&home)?;
    let mut catalogues = super::sources::Catalogues::read(&home)?;
    let plugins = verified_plugins(&home, dest, &mut catalogues)?;
    let themes = pending(&home, dest, "themes", |_| true)?;
@@ -706,7 +767,7 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
       mirror_file(&from, &to)?;
    }
    copy_preferences(&home, dest)?;
-   prepare_plugins(&home, dest, &pending_ids, false, None)?;
+   prepare_plugins(&home, dest, &pending_ids, false)?;
    publish_plugins(plugins)?;
    save(&marker, b"1\n")
 }
@@ -742,14 +803,6 @@ fn publish_package(to: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -
 /// active theme and quick CSS. The bundled themes have no saved parameters.
 /// On error, any files already published can be kept and the action retried.
 pub(super) fn copy_missing_packages(original: &Path, dest: &Path) -> Result<(usize, usize)> {
-   copy_missing_with_switches(original, dest, None)
-}
-
-pub(super) fn copy_missing_with_switches(
-   original: &Path,
-   dest: &Path,
-   running: Option<&BTreeSet<String>>,
-) -> Result<(usize, usize)> {
    let _original = crate::directory_guard(original)
       .map_err(|_| COPY)?
       .ok_or(COPY)?;
@@ -763,6 +816,7 @@ pub(super) fn copy_missing_with_switches(
    let Some(_home) = crate::directory_guard(&home).map_err(|_| COPY)? else {
       return Ok((0, 0));
    };
+   super::require_saved(&home)?;
    let mut catalogues = super::sources::Catalogues::read(&home)?;
    let copies = verified_plugins(&home, dest, &mut catalogues)?;
    let themes = pending(&home, dest, "themes", |file| managed_theme(file).is_some())?;
@@ -796,7 +850,7 @@ pub(super) fn copy_missing_with_switches(
    // package visible. Retrying keeps any choices that already reached disk.
    let ids = package_ids(&copies);
    catalogues.prepare(dest, &ids)?;
-   prepare_plugins(&home, dest, &ids, true, running)?;
+   prepare_plugins(&home, dest, &ids, true)?;
    let count = (copies.len(), managed.len());
    for (css, to) in managed {
       publish_package(&to, |file| io::Write::write_all(file, css.as_bytes()))?;
@@ -1020,6 +1074,53 @@ mod tests {
    }
 
    #[test]
+   fn reviewed_files_use_saved_switches_then_the_reviewed_bytes() {
+      fn defaults(_: &str, bytes: &[u8]) -> Option<bool> {
+         match bytes {
+            b"default on" => Some(true),
+            b"default off" => Some(false),
+            b"unrecognised" => None,
+            _ => panic!("explicit settings do not need metadata"),
+         }
+      }
+      let f = Fixture::new();
+      let (original, source, peer) = late_packages(&f);
+      for (name, contents) in [
+         ("a.js", "default on"),
+         ("b.wasm", "default off"),
+         ("c.js", "unrecognised"),
+         ("paused.wasm", "not inspected"),
+         ("stopped.js", "not inspected"),
+         ("hc-deck.js", "not inspected"),
+      ] {
+         fs::write(source.join("plugins").join(name), contents).unwrap();
+      }
+      fs::write(
+         source.join("plugins.json"),
+         br#"{"enabled":["paused","stopped"],"disabled":["stopped"]}"#,
+      )
+      .unwrap();
+      fs::write(peer.join("plugins.json"), br#"{"enabled":["hc-deck"]}"#).unwrap();
+      let plan = local_plugins::review(&original, &peer, 7, defaults).unwrap();
+      assert_eq!(plan.files().collect::<Vec<_>>(), [
+         ("a.js", true),
+         ("b.wasm", false),
+         ("c.js", false),
+         ("hc-deck.js", true),
+         ("paused.wasm", true),
+         ("stopped.js", false),
+      ]);
+      assert_eq!(
+         local_plugins::apply(&original, &peer, &plan, defaults),
+         Ok(6)
+      );
+      let config = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
+      assert_eq!(config["enabled"], json!(["hc-deck", "a", "paused"]));
+      assert_eq!(config["disabled"], json!(["b", "c", "stopped"]));
+      assert_eq!(fs::read(peer.join("plugins/a.js")).unwrap(), b"default on");
+   }
+
+   #[test]
    fn local_review_rechecks_bytes_choices_and_target_before_copy() {
       let f = Fixture::new();
       let (original, source, peer) = late_packages(&f);
@@ -1041,17 +1142,12 @@ mod tests {
       .unwrap();
       fs::write(
          source.join("plugins.json"),
-         br#"{"settings":{"other":{"session":"ignore"}}}"#,
+         br#"{"enabled":["hc-panel-layout","paused","hc-deck"],"settings":{"other":{"session":"ignore"}}}"#,
       )
       .unwrap();
       fs::write(peer.join("plugins.json"), br#"{"disabled":["paused"]}"#).unwrap();
       fs::create_dir_all(peer.join("userplugins/same")).unwrap();
-      let running = BTreeSet::from([
-         "hc-panel-layout".to_owned(),
-         "paused".to_owned(),
-         DECK.to_owned(),
-      ]);
-      let review = || local_plugins::review(&original, &peer, 23, &running).unwrap();
+      let review = || local_plugins::review(&original, &peer, 23, |_, _| None).unwrap();
       let plan = review();
       assert_eq!(plan.number(), 23);
       assert_eq!(plan.files().collect::<Vec<_>>(), [
@@ -1059,12 +1155,15 @@ mod tests {
          ("hc-panel-layout.wasm", true),
          ("paused.js", false)
       ]);
-      let apply = || local_plugins::apply(&original, &peer, &plan, &running);
+      let apply = || local_plugins::apply(&original, &peer, &plan, |_, _| None);
       let panel = source.join("plugins/hc-panel-layout.wasm");
       fs::write(&panel, b"changed").unwrap();
       assert!(apply().is_err());
       fs::write(&panel, b"initial").unwrap();
-      assert!(local_plugins::apply(&original, &peer, &plan, &BTreeSet::new()).is_err());
+      let saved = fs::read(source.join("plugins.json")).unwrap();
+      fs::write(source.join("plugins.json"), b"{}").unwrap();
+      assert!(apply().is_err());
+      fs::write(source.join("plugins.json"), saved).unwrap();
       assert!(!peer.join("plugin-sources.json").exists());
       assert!(!peer.join("plugins/hc-deck.js").exists());
       assert_eq!(apply(), Ok(3));
@@ -1126,12 +1225,17 @@ mod tests {
          let f = Fixture::new();
          let (original, source, peer) = late_packages(&f);
          let names = mixed_packages(&source, &packages, modified);
-         let running = names
+         let saved_on = names
             .iter()
             .filter(|v| v.as_str() != DECK)
             .step_by(3)
             .cloned()
             .collect::<BTreeSet<_>>();
+         let saved_off: Vec<_> = names.difference(&saved_on).collect();
+         fs::write(
+            source.join("plugins.json"),
+            json!({"enabled":saved_on, "disabled":saved_off}).to_string(),
+         ).unwrap();
          let start = std::time::Instant::now();
          let verified = packages.len() - modified;
          // Model an interruption after writing the peer's source map but
@@ -1143,25 +1247,25 @@ mod tests {
          )
          .unwrap();
          assert_eq!(
-            copy_missing_with_switches(&original, &peer, Some(&running)),
+            copy_missing_packages(&original, &peer),
             Ok((verified, 0))
          );
          let auto = start.elapsed();
          let start = std::time::Instant::now();
-         let plan = local_plugins::review(&original, &peer, 2, &running).unwrap();
+         let plan = local_plugins::review(&original, &peer, 2, |_, _| None).unwrap();
          assert_eq!(plan.files().len(), 120 + modified);
          assert_eq!(
-            local_plugins::apply(&original, &peer, &plan, &running),
+            local_plugins::apply(&original, &peer, &plan, |_, _| None),
             Ok(120 + modified)
          );
          let manual = start.elapsed();
          let start = std::time::Instant::now();
          assert_eq!(
-            copy_missing_with_switches(&original, &peer, Some(&running)),
+            copy_missing_packages(&original, &peer),
             Ok((0, 0))
          );
          assert_eq!(
-            local_plugins::review(&original, &peer, 2, &running)
+            local_plugins::review(&original, &peer, 2, |_, _| None)
                .unwrap()
                .files()
                .len(),
@@ -1181,12 +1285,12 @@ mod tests {
          for name in &names {
             assert_eq!(
                enabled.contains(name.as_str()),
-               running.contains(name),
+               saved_on.contains(name),
                "{name}"
             );
             assert_eq!(
                disabled.contains(name.as_str()),
-               !running.contains(name),
+               !saved_on.contains(name),
                "{name}"
             );
          }
@@ -1206,7 +1310,7 @@ mod tests {
    }
 
    #[test]
-   fn mixed_plugin_formats_use_wasm_and_running_defaults_follow_the_main_client() {
+   fn mixed_plugin_formats_prefer_wasm_and_inherit_unset_switches() {
       let f = Fixture::new();
       let (original, source, peer) = late_packages(&f);
       for name in ["same.js", "same.wasm", "other.js", "stale.js", "stale.wasm"] {
@@ -1216,9 +1320,9 @@ mod tests {
             add_receipt(&file, None);
          }
       }
-      let running = BTreeSet::from(["same".to_owned()]);
+      fs::write(source.join("plugins.json"), br#"{"enabled":["same"]}"#).unwrap();
       assert_eq!(
-         copy_missing_with_switches(&original, &peer, Some(&running)),
+         copy_missing_packages(&original, &peer),
          Ok((2, 0))
       );
       assert!(!peer.join("plugins/same.js").exists());
@@ -1226,7 +1330,7 @@ mod tests {
       assert!(peer.join("plugins/same.wasm").exists());
       let choices = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
       assert_eq!(choices["enabled"], json!(["same"]));
-      assert_eq!(choices["disabled"], json!(["other"]));
+      assert!(choices["disabled"].is_null());
    }
 
    #[test]
@@ -1429,6 +1533,25 @@ mod tests {
       );
       assert!(!dest.join("plugins/b.wasm").exists());
       assert_eq!(fs::read(dest.join("plugins/b.js")).unwrap(), b"keep");
+   }
+
+   #[test]
+   fn empty_first_launch_never_imports_settings_on_a_later_open() {
+      let f = Fixture::new();
+      let home = prepare(&f.0).unwrap().data.join(crate::DATA);
+      assert!(home.join(SEEDED).is_file());
+      let settings = home.join("plugins.json");
+      let before = br#"{"settings":{"hc-panel-layout":{"buttonGap":3}}}"#;
+      fs::write(&settings, before).unwrap();
+      let main = f.0.join("DiscordPhoenix/halocord");
+      fs::create_dir_all(&main).unwrap();
+      fs::write(
+         main.join("plugins.json"),
+         br#"{"settings":{"hc-panel-layout":{"iconSize":22}}}"#,
+      )
+      .unwrap();
+      drop(prepare(&f.0).unwrap());
+      assert_eq!(fs::read(settings).unwrap(), before);
    }
 
    #[test]
@@ -1772,7 +1895,7 @@ mod tests {
       );
       assert_eq!(
          choices(&config, "disabled").unwrap(),
-         BTreeSet::from(["local-off", "master-off", "unknown", "hc-deck"])
+         BTreeSet::from(["local-off", "master-off", "hc-deck"])
       );
       assert_eq!(config["settings"]["other"]["value"], 42);
       assert_eq!(config["staff"], false);
@@ -1954,7 +2077,7 @@ mod tests {
       drop(prepare(&f.0).unwrap());
       let local = object(&fs::read(data.join("halocord/plugins.json")).unwrap()).unwrap();
       assert_eq!(local["enabled"], json!(["mine"]));
-      assert_eq!(local["disabled"], json!(["new"]));
+      assert!(!choices(&local, "disabled").unwrap().contains("new"));
       assert_eq!(local["settings"]["hc-panel-layout"]["iconSize"], 24);
    }
 

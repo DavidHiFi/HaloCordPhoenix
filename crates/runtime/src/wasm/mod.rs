@@ -1631,6 +1631,20 @@ pub(crate) fn min_sunbird(bytes: &[u8]) -> Option<String> {
    manifest(bytes)?.min_sunbird
 }
 
+/// Read a local plugin's default from the same metadata as the loader, without
+/// evaluating JavaScript or instantiating a component. Unknown files stay off.
+#[must_use]
+pub fn local_plugin_default(file: &str, bytes: &[u8]) -> Option<bool> {
+   if file.ends_with(".wasm") {
+      return manifest(bytes).map(|info| info.starts(None));
+   }
+   if file.ends_with(".js") {
+      let source = std::str::from_utf8(bytes).ok()?;
+      return (!source.trim().is_empty()).then(|| !crate::Header::from(source).default_off);
+   }
+   None
+}
+
 /// Reads the `sunbird:manifest` custom section, which the core module carries
 /// inside the component.
 fn manifest(bytes: &[u8]) -> Option<Manifest> {
@@ -1650,6 +1664,31 @@ fn manifest(bytes: &[u8]) -> Option<Manifest> {
 #[cfg(test)]
 mod platform_tests {
    use super::*;
+
+   #[test]
+   fn review_reads_the_loader_defaults_without_starting_a_plugin() {
+      assert_eq!(
+         local_plugin_default("f.js", b"// @enabled false\nbad()"),
+         Some(false)
+      );
+      assert_eq!(
+         local_plugin_default("f.js", b"// @title Example"),
+         Some(true)
+      );
+      assert_eq!(local_plugin_default("f.js", &[0xFF]), None);
+      assert_eq!(local_plugin_default("f.wasm", b"broken"), None);
+      assert_eq!(
+         local_plugin_default("f.wasm.tmp", b"// @enabled true"),
+         None
+      );
+      for (json, on) in [(r#"{"enabled":false}"#, false), ("{}", true)] {
+         let section = format!("\x10sunbird:manifest{json}");
+         let mut bytes = b"\0asm\x0d\0\x01\0\0".to_vec();
+         bytes.push(u8::try_from(section.len()).unwrap());
+         bytes.extend_from_slice(section.as_bytes());
+         assert_eq!(local_plugin_default("p.wasm", &bytes), Some(on));
+      }
+   }
 
    #[test]
    fn foreign_component_stays_listed_without_a_session() {

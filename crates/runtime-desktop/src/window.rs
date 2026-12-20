@@ -269,9 +269,6 @@ impl WindowConfig {
 /// The settings as last read or written.
 static CURRENT: Mutex<Option<WindowConfig>> = Mutex::new(None);
 
-/// Keeps saves in order across save threads.
-static SAVE: Mutex<()> = Mutex::new(());
-
 fn path() -> Option<PathBuf> {
    phoenix_runtime::state().map(|state| state.home.join("window.conf"))
 }
@@ -305,8 +302,13 @@ pub fn update(change: impl FnOnce(&mut WindowConfig)) {
       let config = current.get_or_insert_with(load_from_disk);
       let before = config.clone();
       change(config);
+      if *config == before {
+         return;
+      }
+      let queued = phoenix_runtime::queue_window_settings(config.render());
       let config = config.clone();
       drop(current);
+      drop(queued);
       let recolour = config.recolours(&before);
       (config, recolour)
    };
@@ -314,31 +316,11 @@ pub fn update(change: impl FnOnce(&mut WindowConfig)) {
    if recolour {
       crate::mana_theme::glass_changed();
    }
-   let spawned = std::thread::Builder::new()
-      .name("sunbird-window-save".to_owned())
-      .spawn(save);
-   if let Err(err) = spawned {
-      log::warn!("window.conf: {err}");
-   }
 }
 
 /// Puts every window setting back to its default.
 pub fn reset() {
    update(|config| *config = WindowConfig::default());
-}
-
-fn save() {
-   let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
-   let Some(path) = path() else {
-      return;
-   };
-   let text = load().render();
-   let tmp = path.with_extension("conf.tmp");
-   let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path));
-   if let Err(err) = written {
-      log::warn!("window.conf: {}: {err}", path.display());
-      phoenix_ui_desktop::toast(&format!("Could not save the window settings: {err}"));
-   }
 }
 
 fn apply(config: &WindowConfig) {
