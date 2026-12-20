@@ -1087,6 +1087,30 @@ mod tests {
       assert!(!peer.join("plugins/site.js").exists());
    }
 
+   fn mixed_packages(source: &Path, packages: &[PathBuf], modified: usize) -> BTreeSet<String> {
+      let mut names = BTreeSet::new();
+      for (index, package) in packages.iter().enumerate() {
+         let target = source.join("plugins").join(package.file_name().unwrap());
+         if index < modified {
+            fs::write(target, b"test-only locally edited version").unwrap();
+         } else {
+            fs::copy(package, target).unwrap();
+         }
+         let name = package.file_stem().unwrap().to_str().unwrap();
+         assert!(names.insert(name.to_owned()));
+      }
+      for i in 0..120 {
+         let name = format!("local-sample-{i}");
+         fs::write(
+            source.join("plugins").join(format!("{name}.js")),
+            b"// local fixture",
+         )
+         .unwrap();
+         assert!(names.insert(name));
+      }
+      names
+   }
+
    #[test]
    #[ignore = "scripts/generate_legacy_catalogue.py --check --exercise-copy provides the released \
                packages"]
@@ -1101,26 +1125,7 @@ mod tests {
       for modified in [0, 95] {
          let f = Fixture::new();
          let (original, source, peer) = late_packages(&f);
-         let mut names = BTreeSet::new();
-         for (index, package) in packages.iter().enumerate() {
-            let target = source.join("plugins").join(package.file_name().unwrap());
-            if index < modified {
-               fs::write(target, b"test-only locally edited version").unwrap();
-            } else {
-               fs::copy(package, target).unwrap();
-            }
-            let name = package.file_stem().unwrap().to_str().unwrap();
-            assert!(names.insert(name.to_owned()));
-         }
-         for i in 0..120 {
-            let name = format!("local-sample-{i}");
-            fs::write(
-               source.join("plugins").join(format!("{name}.js")),
-               b"// local fixture",
-            )
-            .unwrap();
-            assert!(names.insert(name));
-         }
+         let names = mixed_packages(&source, &packages, modified);
          let running = names
             .iter()
             .filter(|v| v.as_str() != DECK)
@@ -1142,13 +1147,15 @@ mod tests {
             Ok((verified, 0))
          );
          let auto = start.elapsed();
+         let start = std::time::Instant::now();
          let plan = local_plugins::review(&original, &peer, 2, &running).unwrap();
          assert_eq!(plan.files().len(), 120 + modified);
          assert_eq!(
             local_plugins::apply(&original, &peer, &plan, &running),
             Ok(120 + modified)
          );
-         let manual = start.elapsed() - auto;
+         let manual = start.elapsed();
+         let start = std::time::Instant::now();
          assert_eq!(
             copy_missing_with_switches(&original, &peer, Some(&running)),
             Ok((0, 0))
@@ -1160,7 +1167,7 @@ mod tests {
                .len(),
             0
          );
-         let retry = start.elapsed() - auto - manual;
+         let retry = start.elapsed();
          let choices_json = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
          let enabled = choices(&choices_json, "enabled").unwrap();
          let disabled = choices(&choices_json, "disabled").unwrap();

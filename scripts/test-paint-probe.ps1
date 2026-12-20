@@ -36,6 +36,9 @@ foreach ($partial in @($action, $identity, $password, ($action -bor $password), 
     Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + $partial)) 'a partial form is not a login'
 }
 Assert-Equal 'SignedOut' (Resolve-HcWindowNotice (10 + $login)) 'complete sign-in form'
+Assert-Equal 'Loading' (Resolve-HcWindowNotice (10 + ($login -bor (Get-HcNoticeFlags 'Loading...')))) 'loading can cover a login form'
+Assert-Equal 'ErrorScreen' (Resolve-HcWindowNotice (10 + ($login -bor (Get-HcNoticeFlags 'Retry')))) 'retry can cover a login form'
+Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice (10 + ($action -bor (Get-HcNoticeFlags 'Register')))) 'landing page is not a complete form'
 Assert-Equal 'SignedOut' (Resolve-HcWindowNotice (10 + ($identity -bor $password -bor (Get-HcNoticeFlags 'Forgot your password?')))) 'recovery action'
 Assert-Equal 'SignedOutExpiring' (Resolve-HcWindowNotice (10 + ($details -bor $login))) 'advance warning is observable'
 Assert-Equal 'UnknownScreenExpiring' (Resolve-HcWindowNotice (10 + $details)) 'notice alone is not readiness'

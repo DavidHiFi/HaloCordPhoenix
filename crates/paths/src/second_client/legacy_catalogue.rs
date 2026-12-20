@@ -45,7 +45,7 @@ mod tests {
 
    #[test]
    fn finds_every_entry_in_strict_filename_order() {
-      assert!(!APPROVED_PACKAGES.is_empty());
+      assert_ne!(APPROVED_PACKAGES.len(), 0);
       for pair in APPROVED_PACKAGES.windows(2) {
          assert!(pair[0].0 < pair[1].0);
       }

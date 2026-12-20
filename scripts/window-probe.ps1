@@ -86,17 +86,23 @@ function Get-HcNoticeFlags([string]$Name) {
     if ($Name -match '^Discord update for HaloCord Phoenix(?:\s+\S+)?$|^Discord \d[\d.]* is ready to download \(|^Restart Discord to install it(?: with the HaloCord Phoenix update)?[.!]') { return 2 }
     if ($Name -match '^(?:This |Your )?(?:build|version)(?: of Discord)? expires (?:in \d+ (?:minutes?|hours?|days?|weeks?)|soon)[.!]?(?: Please update(?: Discord)?(?: to the latest version)?[.!]?)?(?: ?\(Built \d{4}-\d{2}-\d{2}\.?\))?$') { return 8 }
     if ($Name -match '^(?:Log in to Discord|Log in|Sign in|Login)$') { return 16 }
-    if ($Name -match '^(?:Email(?: address)? or phone(?: number)?|Phone number or email|Email address)(?: ?\*)?$') { return 32 }
+    if ($Name -match '^(?:Email(?: address)? or phone(?: number)?|Phone number or email|Email(?: address)?)(?: ?\*)?$') { return 32 }
     if ($Name -match '^Password(?: ?\*)?$') { return 64 }
     if ($Name -match '^(?:Log in with (?:a )?QR code|Forgot your password\?|Welcome back!?)$') { return 128 }
+    if ($Name -match '^(?:Register|Create (?:an? )?account|Sign up|Need an account\?)$') { return 256 }
+    if ($Name -match '^(?:Log in (?:with|using) (?:a |your )?passkey|Use (?:a |your )?passkey)$') { return 512 }
+    if ($Name -match '^(?:Connecting|Starting|Loading|Downloading update|Checking for updates|Updating)(?:\.{1,3}|…)?$') { return 1024 }
+    if ($Name -match '^(?:Retry|Try again|Connection failed|Something went wrong|Update required|Check your connection)[.!]?$') { return 2048 }
     return 0
 }
 
 function Resolve-HcWindowNotice([int]$Code) {
-    if ($Code -lt 10 -or $Code -gt 265) { return 'Unavailable' }
+    if ($Code -lt 10 -or $Code -gt 4105) { return 'Unavailable' }
     $bits = $Code - 10
     if ($bits -band 1) { return 'Expired' }
     if ($bits -band 4) { return 'Inconclusive' }
+    if ($bits -band 2048) { return 'ErrorScreen' }
+    if ($bits -band 1024) { return 'Loading' }
     # A lone sign-in button can belong to a splash or failure page.
     $form = ($bits -band 96) -eq 96 -and ($bits -band 144) -ne 0
     $result = if ($form) { 'SignedOut' } else { 'UnknownScreen' }
@@ -167,7 +173,16 @@ exit (10 + $flags)
         $start.RedirectStandardError = $true
         $worker = [Diagnostics.Process]::Start($start)
         if (!$worker.WaitForExit(5000)) { return 'TimedOut' }
-        return (Resolve-HcWindowNotice $worker.ExitCode)
+        $notice = Resolve-HcWindowNotice $worker.ExitCode
+        if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $notice -like 'UnknownScreen*') {
+            $bits = $worker.ExitCode - 10
+            $hints = @('action','identity','password','heading','register','passkey')
+            $present = for ($i = 0; $i -lt $hints.Count; $i++) {
+                if ($bits -band (16 -shl $i)) { $hints[$i] }
+            }
+            Write-Host "Test window markers [$($present -join ',')]."
+        }
+        return $notice
     } catch {
         return 'Unavailable'
     } finally {

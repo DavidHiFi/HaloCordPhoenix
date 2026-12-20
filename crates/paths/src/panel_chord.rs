@@ -1,4 +1,4 @@
-//! TestCord panel chords that can use HaloCord's app-only shortcut API.
+//! `TestCord` panel chords that can use `HaloCord`'s app-only shortcut API.
 
 use std::collections::{
    BTreeMap,
@@ -11,7 +11,7 @@ use crate::panel::{
    valid_plugin_id,
 };
 
-/// Parses one shortcut into TestCord notation, such as `Ctrl+Shift+L`.
+/// Parses one shortcut into `TestCord` notation, such as `Ctrl+Shift+L`.
 ///
 /// Split the result on `+` for the app-only shortcut API. The last part is
 /// the key, and the preceding parts set the corresponding modifier flags.
@@ -128,7 +128,7 @@ pub fn encode(buttons: &BTreeMap<String, String>) -> String {
 }
 
 /// A menu, not a global key recorder. Only offer the combinations that
-/// round-trip through the same parser as an imported TestCord profile.
+/// round-trip through the same parser as an imported `TestCord` profile.
 pub fn available() -> impl Iterator<Item = String> {
    ["Ctrl", "Alt", "Ctrl+Shift"]
       .into_iter()
