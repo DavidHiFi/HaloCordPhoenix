@@ -604,6 +604,17 @@ impl settings::Host for Guest {
    fn get(&mut self, key: String) -> settings::Value {
       // Read on editor open only. No new required component import, no
       // permanent setting and no exposure of labels or state to other guests.
+      if self.plugin.name == "hc-panel-layout" && key == "panelShortcutChoices" {
+         return if crate::platform().is_some_and(|platform| platform.panel_shortcuts_available()) {
+            settings::Value::Text(
+               halocord_paths::panel_chord::available()
+                  .collect::<Vec<_>>()
+                  .join("\n"),
+            )
+         } else {
+            settings::Value::None
+         };
+      }
       if self.plugin.name == "hc-panel-layout" && key == "registeredPanelButtons" {
          return crate::platform()
             .and_then(|platform| platform.account_button_ids())
@@ -3607,6 +3618,7 @@ impl ui::Host for Guest {
          position:         panel_option("userPanelLayout"),
          active_colours:   panel_option("buttonActiveColors").unwrap_or_default(),
          inactive_colours: panel_option("buttonInactiveColors").unwrap_or_default(),
+         button_shortcuts: panel_option("buttonShortcuts").unwrap_or_default(),
          above:            layout.above,
          hidden:           layout.hidden,
          order:            layout.order,

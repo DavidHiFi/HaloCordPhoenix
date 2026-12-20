@@ -313,12 +313,19 @@ pub mod buttons {
       explicit_inline:  bool,
       active_colours:   Colours,
       inactive_colours: Colours,
+      #[cfg(all(windows, x86_desktop))]
+      chords:           std::collections::BTreeMap<String, String>,
    }
 
    impl Account {
       fn apply(&mut self, layout: AccountLayoutSpec) {
          self.active_colours = colours(&layout.active_colours);
          self.inactive_colours = colours(&layout.inactive_colours);
+         #[cfg(all(windows, x86_desktop))]
+         {
+            self.chords =
+               halocord_paths::panel_chord::bindings(&layout.button_shortcuts).unwrap_or_default();
+         }
          self.layout = layout;
          self.refresh();
       }
@@ -393,6 +400,22 @@ pub mod buttons {
          }
          #[cfg(x86_desktop)]
          CHEVRONS_HIDDEN.store(self.hide_chevrons(), Ordering::Release);
+         #[cfg(all(windows, x86_desktop))]
+         crate::shortcuts::set_panel(self.shortcut_buttons());
+      }
+
+      // As in TestCord, hiding a button only changes its position on screen.
+      // A disabled or ambiguous action never receives a shortcut.
+      #[cfg(all(windows, x86_desktop))]
+      fn shortcut_buttons(&self) -> impl Iterator<Item = (&str, u64)> {
+         self.chords.iter().filter_map(|(target, chord)| {
+            let mut matches = self
+               .buttons
+               .iter()
+               .filter(|button| button.layout_key() == Some(target.as_str()));
+            let button = matches.next()?;
+            (!button.disabled && matches.next().is_none()).then_some((chord.as_str(), button.id))
+         })
       }
 
       fn hide_chevrons(&self) -> bool {
@@ -554,7 +577,7 @@ pub mod buttons {
          Some(known) if *known == button => None,
          Some(known) => {
             let owner_changed =
-               known.owner != button.owner || known.tag != button.tag || button.drawer();
+               known.owner != button.owner || known.tag != button.tag || known.disabled != button.disabled || button.drawer();
             *known = button;
             Some(owner_changed)
          },
@@ -1578,6 +1601,19 @@ pub mod buttons {
       let _ = worker().send(id);
    }
 
+   /// Both mouse presses and app-only shortcuts use this worker-side dispatch.
+   pub(crate) fn activate(id: u64) {
+      #[cfg(windows)]
+      if crate::gpui::clients::handle_button(id) {
+         return;
+      }
+      if id & OWNED != 0 {
+         imports::pressed(id);
+      } else if let Some(engine) = phoenix_runtime::engine() {
+         js::ui::press_composer_button(&engine, id);
+      }
+   }
+
    fn worker() -> &'static mpsc::Sender<u64> {
       static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
       WORKER.get_or_init(|| {
@@ -1586,15 +1622,7 @@ pub mod buttons {
             .name("sunbird-composer".to_owned())
             .spawn(move || {
                while let Ok(id) = rx.recv() {
-                  #[cfg(windows)]
-                  if crate::gpui::clients::handle_button(id) {
-                     continue;
-                  }
-                  if id & OWNED != 0 {
-                     imports::pressed(id);
-                  } else if let Some(engine) = phoenix_runtime::engine() {
-                     js::ui::press_composer_button(&engine, id);
-                  }
+                  activate(id);
                }
             });
          tx
@@ -1616,6 +1644,35 @@ pub mod buttons {
          parse_order,
          rank,
       };
+
+      #[test]
+      #[cfg(all(windows, x86_desktop))]
+      fn panel_chords_only_target_distinct_enabled_actions_even_when_hidden() {
+         let mut account = Account {
+            buttons: vec![
+               account_button(7, "hc-random-voice", true),
+               account_button(8, "other", true),
+            ],
+            chords: halocord_paths::panel_chord::bindings("hc-random-voice=Alt+R,missing=Alt+T")
+               .unwrap(),
+            ..Default::default()
+         };
+         account.layout.hidden = vec!["hc-random-voice".into()];
+         assert_eq!(account.shortcut_buttons().collect::<Vec<_>>(), [(
+            "Alt+R", 7
+         )]);
+         let mut revised = account_button(7, "hc-random-voice", true);
+         revised.disabled = true;
+         assert_eq!(super::upsert(&mut account.buttons, revised), Some(true));
+         assert!(account.shortcut_buttons().next().is_none());
+         account.buttons[0].disabled = false;
+         account
+            .buttons
+            .push(account_button(9, "hc-random-voice", true));
+         assert!(account.shortcut_buttons().next().is_none());
+         account.buttons.retain(|button| button.id == 8);
+         assert!(account.shortcut_buttons().next().is_none());
+      }
 
       #[test]
       fn the_layout_orders_account_buttons() {

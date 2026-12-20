@@ -316,6 +316,7 @@ pub(super) fn apply_buttons(source: &Value, saved: &mut Map<String, Value>) {
    let mut colorful = Vec::new();
    let mut active = Vec::new();
    let mut inactive = Vec::new();
+   let mut chords = Vec::new();
    for &(id, labels) in BUTTONS {
       let config = button_config(labels);
       let mut hide = button_hidden(config);
@@ -337,6 +338,13 @@ pub(super) fn apply_buttons(source: &Value, saved: &mut Map<String, Value>) {
             order.push((id, None));
          } else if let Some(position) = position.as_i64() {
             order.push((id, Some(position)));
+         }
+      }
+      if let Some(value) = config.get("keybind") {
+         if value.is_null() || value.as_str().is_some_and(|v| v.trim().is_empty()) {
+            chords.push((id, None));
+         } else if let Some(chord) = value.as_str().and_then(|v| crate::panel_chord::parse(v).ok()) {
+            chords.push((id, Some(chord)));
          }
       }
       if let Some(value) = config.get("colorfulActiveButton").and_then(Value::as_bool) {
@@ -364,6 +372,31 @@ pub(super) fn apply_buttons(source: &Value, saved: &mut Map<String, Value>) {
    merge_assignments(saved, "colorfulButtons", &colorful, false);
    merge_assignments(saved, "buttonActiveColors", &active, true);
    merge_assignments(saved, "buttonInactiveColors", &inactive, true);
+   merge_chords(saved, &chords);
+}
+
+// Apply edits as one set. Swaps are valid, conflicting exports leave the
+// existing shortcuts alone, and an explicit clear affects only its action.
+fn merge_chords(saved: &mut Map<String, Value>, edits: &[(&str, Option<String>)]) {
+   const KEY: &str = "buttonShortcuts";
+   if edits.is_empty() {
+      return;
+   }
+   let old = saved.get(KEY).and_then(Value::as_str).unwrap_or_default();
+   let Some(mut bindings) = crate::panel_chord::bindings(old) else {
+      return;
+   };
+   for (id, chord) in edits {
+      if let Some(chord) = chord {
+         bindings.insert((*id).to_owned(), chord.clone());
+      } else {
+         bindings.remove(*id);
+      }
+   }
+   let value = crate::panel_chord::encode(&bindings);
+   if crate::panel_chord::bindings(&value).is_some() {
+      saved.insert(KEY.to_owned(), Value::String(value));
+   }
 }
 
 fn button_color<'a>(value: Option<&'a Value>, default: &'static str) -> Option<&'a str> {

@@ -125,25 +125,27 @@ pub struct PanelSpec {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AccountLayoutSpec {
    /// Preserves richer host-side placement on the existing layout ABI.
-   pub position:         Option<String>,
+   pub position:          Option<String>,
    /// Applies only to a split layout with its own mounted Show/Hide control.
    pub plugins_collapsed: bool,
    /// Read at mount time, along with the position, for older layout guests.
-   pub active_colours:   String,
-   pub inactive_colours: String,
-   pub above:            Option<bool>,
-   pub hidden:           Vec<String>,
-   pub order:            Vec<String>,
-   pub icon_size:        Option<f32>,
-   pub button_size:      Option<f32>,
-   pub gap:              Option<f32>,
-   pub radius:           Option<f32>,
-   pub fill:             Option<u32>,
-   pub active_fill:      Option<u32>,
-   pub colorful:         Vec<String>,
-   pub hover:            Option<u32>,
-   pub hide_chevrons:    Option<bool>,
-   pub panel_background: Option<u32>,
+   pub active_colours:    String,
+   pub inactive_colours:  String,
+   /// Canonical bindings for mounted account buttons, never global hotkeys.
+   pub button_shortcuts:  String,
+   pub above:             Option<bool>,
+   pub hidden:            Vec<String>,
+   pub order:             Vec<String>,
+   pub icon_size:         Option<f32>,
+   pub button_size:       Option<f32>,
+   pub gap:               Option<f32>,
+   pub radius:            Option<f32>,
+   pub fill:              Option<u32>,
+   pub active_fill:       Option<u32>,
+   pub colorful:          Vec<String>,
+   pub hover:             Option<u32>,
+   pub hide_chevrons:     Option<bool>,
+   pub panel_background:  Option<u32>,
 }
 
 /// Why the platform could not do what a wasm plugin asked.
@@ -1150,6 +1152,11 @@ pub trait Platform: Sync {
    /// A missing inventory lets the layout editor support older hosts too.
    fn account_button_ids(&self) -> Option<Vec<String>> {
       None
+   }
+
+   /// Only hosts with app-scoped, repeat-aware key events offer the picker.
+   fn panel_shortcuts_available(&self) -> bool {
+      false
    }
 
    /// Lays the account row out as `layout` says, as layout `id`, until

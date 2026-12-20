@@ -29,6 +29,7 @@ use std::{
 };
 
 pub mod panel;
+pub mod panel_chord;
 #[cfg(windows)] pub mod plugin_receipt;
 #[cfg(windows)] pub mod second_client;
 

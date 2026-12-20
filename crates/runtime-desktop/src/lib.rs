@@ -989,6 +989,11 @@ impl Platform for Desktop {
       buttons::account_hooked().then(buttons::account_button_ids)
    }
 
+   #[cfg(all(windows, x86_desktop))]
+   fn panel_shortcuts_available(&self) -> bool {
+      buttons::account_hooked() && gpui_shortcuts::ready()
+   }
+
    fn set_account_layout(
       &self,
       id: u64,

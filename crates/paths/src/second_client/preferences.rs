@@ -38,6 +38,7 @@ enum Rule {
    PaletteColour,
    PluginIds,
    ButtonColours,
+   Shortcuts,
    FrameRate,
 }
 
@@ -90,6 +91,7 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       ("hc-panel-layout", "panelBackgroundColor") => PanelBackground,
       ("hc-panel-layout", "buttonOrder" | "hiddenButtons" | "colorfulButtons") => PluginIds,
       ("hc-panel-layout", "buttonActiveColors" | "buttonInactiveColors") => Rule::ButtonColours,
+      ("hc-panel-layout", "buttonShortcuts") => Rule::Shortcuts,
 
       ("hc-mocha-look", "radius") => Number(0.0, 3.0),
       ("hc-mocha-look", "menuGlassOpacity") => Number(80.0, 100.0),
@@ -264,6 +266,10 @@ impl Rule {
             .then(|| Value::from(text))
          },
          Self::PluginIds => button_ids(value),
+         Self::Shortcuts => {
+            let keys = crate::panel_chord::bindings(value.as_str()?)?;
+            Some(Value::from(crate::panel_chord::encode(&keys)))
+         },
          Self::ButtonColours => {
             let entries = button_colours(value.as_str()?)?;
             Some(Value::from(

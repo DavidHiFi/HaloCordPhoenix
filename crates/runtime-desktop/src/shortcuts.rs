@@ -15,9 +15,54 @@ use phoenix_runtime::ShortcutSpec as Shortcut;
 
 /// The keys plugins registered, each with how many handlers hold it.
 static KEYS: Mutex<Vec<(Shortcut, usize)>> = Mutex::new(Vec::new());
-static WORKER: OnceLock<mpsc::Sender<Shortcut>> = OnceLock::new();
+static WORKER: OnceLock<mpsc::Sender<Press>> = OnceLock::new();
 /// The wasm plugins' shortcuts by their ids.
 static WASM: Mutex<Vec<(u64, Shortcut)>> = Mutex::new(Vec::new());
+
+enum Press {
+   Plugin(Shortcut),
+   #[cfg(all(windows, x86_desktop))]
+   Panel(Arc<PanelKey>),
+}
+
+#[cfg(all(windows, x86_desktop))]
+struct PanelKey {
+   shortcut: Shortcut,
+   id:       u64,
+}
+
+#[cfg(all(windows, x86_desktop))]
+static PANEL: Mutex<Vec<Arc<PanelKey>>> = Mutex::new(Vec::new());
+
+/// Only canonical, app-scoped shortcuts for currently mounted buttons reach
+/// this cache. Remounting gives the button a new identity even if it reuses
+/// the same numeric id. Queued presses must never activate its replacement.
+#[cfg(all(windows, x86_desktop))]
+pub(crate) fn set_panel<'a>(assignments: impl Iterator<Item = (&'a str, u64)>) {
+   let keys = assignments
+      .filter_map(|(chord, id)| {
+         let (modifiers, key) = chord.rsplit_once('+')?;
+         let shortcut = Shortcut {
+            key:   key.to_ascii_lowercase().into(),
+            ctrl:  matches!(modifiers, "Ctrl" | "Ctrl+Shift"),
+            shift: modifiers == "Ctrl+Shift",
+            alt:   modifiers == "Alt",
+         };
+         Some(Arc::new(PanelKey { shortcut, id }))
+      })
+      .collect();
+   *PANEL.lock().unwrap_or_else(PoisonError::into_inner) = keys;
+}
+
+#[cfg(all(windows, x86_desktop))]
+fn current_panel_key(
+   key: &Arc<PanelKey>,
+   mounted: &[Arc<PanelKey>],
+   plugins: &[(Shortcut, usize)],
+) -> bool {
+   mounted.iter().any(|button| Arc::ptr_eq(button, key))
+      && !plugins.iter().any(|(plugin, _)| plugin == &key.shortcut)
+}
 
 /// Holds `shortcut` for wasm shortcut `id`.
 pub fn hold_wasm(id: u64, shortcut: Shortcut) {
@@ -100,27 +145,56 @@ pub struct Modifiers {
 
 /// Matches GPUI's key name without allocating or waiting for a plugin.
 pub fn take(key: &str, mods: Modifiers, held: bool) -> bool {
+   let matches = |shortcut: &Shortcut| {
+      shortcut.key.eq_ignore_ascii_case(key)
+         && shortcut.ctrl == mods.ctrl
+         && shortcut.shift == mods.shift
+         && shortcut.alt == mods.alt
+   };
    let shortcut = KEYS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
       .iter()
-      .find(|(shortcut, _)| {
-         shortcut.key.eq_ignore_ascii_case(key)
-            && shortcut.ctrl == mods.ctrl
-            && shortcut.shift == mods.shift
-            && shortcut.alt == mods.alt
-      })
+      .find(|(shortcut, _)| matches(shortcut))
       .map(|(shortcut, _)| shortcut.clone());
-   shortcut.is_some_and(|shortcut| held || worker().send(shortcut).is_ok())
+   if let Some(shortcut) = shortcut {
+      return held || worker().send(Press::Plugin(shortcut)).is_ok();
+   }
+   #[cfg(all(windows, x86_desktop))]
+   if native_available() {
+      let panel = PANEL
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter()
+         .find(|button| matches(&button.shortcut))
+         .cloned();
+      return panel.is_some_and(|button| held || worker().send(Press::Panel(button)).is_ok());
+   }
+   false
 }
 
-fn worker() -> &'static mpsc::Sender<Shortcut> {
+fn worker() -> &'static mpsc::Sender<Press> {
    WORKER.get_or_init(|| {
-      let (tx, rx) = mpsc::channel::<Shortcut>();
+      let (tx, rx) = mpsc::channel::<Press>();
       let _ = std::thread::Builder::new()
          .name("sunbird-shortcuts".to_owned())
          .spawn(move || {
-            while let Ok(shortcut) = rx.recv() {
+            while let Ok(press) = rx.recv() {
+               let shortcut = match press {
+                  Press::Plugin(shortcut) => shortcut,
+                  #[cfg(all(windows, x86_desktop))]
+                  Press::Panel(key) => {
+                     let current = current_panel_key(
+                        &key,
+                        &PANEL.lock().unwrap_or_else(PoisonError::into_inner),
+                        &KEYS.lock().unwrap_or_else(PoisonError::into_inner),
+                     );
+                     if current {
+                        crate::composer::buttons::activate(key.id);
+                     }
+                     continue;
+                  },
+               };
                if let Some(engine) = phoenix_runtime::engine() {
                   crate::js::ui::run_shortcut(&engine, &shortcut);
                }
@@ -138,6 +212,34 @@ fn worker() -> &'static mpsc::Sender<Shortcut> {
          });
       tx
    })
+}
+
+#[cfg(all(test, windows, x86_desktop))]
+mod panel_tests {
+   use super::*;
+
+   #[test]
+   fn stale_and_reserved_presses_do_not_reach_another_action() {
+      let key = Shortcut {
+         key:   "j".into(),
+         ctrl:  false,
+         shift: false,
+         alt:   true,
+      };
+      let mounted = Arc::new(PanelKey {
+         shortcut: key.clone(),
+         id:       9,
+      });
+      let replacement = Arc::new(PanelKey {
+         shortcut: key.clone(),
+         id:       9,
+      });
+      let current = std::slice::from_ref(&mounted);
+      assert!(current_panel_key(&mounted, current, &[]));
+      assert!(!current_panel_key(&mounted, &[], &[]));
+      assert!(!current_panel_key(&mounted, &[replacement], &[]));
+      assert!(!current_panel_key(&mounted, current, &[(key, 1)]));
+   }
 }
 
 /// Linux GPUI reads keys from libwayland-client and libxcb, both shared

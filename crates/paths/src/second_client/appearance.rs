@@ -528,6 +528,7 @@ pub(super) fn import_panel(
                   | "colorfulButtons"
                   | "buttonActiveColors"
                   | "buttonInactiveColors"
+                  | "buttonShortcuts"
             )
          {
             merged.insert(key.clone(), value.clone());
@@ -1529,6 +1530,51 @@ mod tests {
          b"local settings"
       );
       assert!(!home.join("plugins/b.js").exists());
+   }
+
+   #[test]
+   fn sparse_shortcuts_preserve_the_other_buttons_and_both_sides_of_a_swap() {
+      let f = Fixture::new();
+      let path = f.0.join("plugins.json");
+      let saved = "hc-random-voice=Alt+R, hc-stereo-loader=Alt+T";
+      fs::write(
+         &path,
+         json!({"settings":{"hc-panel-layout":{"buttonShortcuts":saved}}}).to_string(),
+      )
+      .unwrap();
+      let apply = |buttons: Value| {
+         let source = json!({"dataStore":[["panel-layout-configs", buttons]]});
+         if let Some(values) = super::super::testcord::supported(&source) {
+            import_panel(&f.0, &values, &source).unwrap();
+         }
+         object(&fs::read(&path).unwrap()).unwrap()["settings"]["hc-panel-layout"]
+            ["buttonShortcuts"]
+            .clone()
+      };
+      for invalid in [
+         json!({"keybind":"Alt+T"}),
+         json!({"keybind":"Ctrl+C"}),
+         json!({"order":1}),
+      ] {
+         assert_eq!(apply(json!({"Random Voice":invalid})), saved);
+      }
+      assert_eq!(
+         apply(
+            json!({"Random Voice":{"keybind":"alt+t"},"Disable Stereo Mode":{"keybind":"Alt+R"}})
+         ),
+         "hc-random-voice=Alt+T, hc-stereo-loader=Alt+R"
+      );
+      assert_eq!(
+         apply(json!({"Random Voice":{"keybind":null}})),
+         "hc-stereo-loader=Alt+R"
+      );
+      assert_eq!(apply(json!({"Stereo Mode":{"keybind":" "}})), "");
+      assert_eq!(
+         apply(
+            json!({"Fake Screen Share":{"keybind":"shift+control+l"},"Fake Voice Menu":{"keybind":"Alt+4"}})
+         ),
+         "hc-fake-voice.menu=Alt+4, hc-fake-voice.stream=Ctrl+Shift+L"
+      );
    }
 
    #[test]
