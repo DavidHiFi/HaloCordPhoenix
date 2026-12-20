@@ -43,6 +43,21 @@ function Assert-Appearance([string]$Root) {
         }
     }
 }
+function Assert-ImportedPanel([string]$File) {
+    $after=Get-Content -LiteralPath $File -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+    $panel=$after.settings.'hc-panel-layout'
+    if ($panel.iconSize -ne 24 -or $panel.userPanelLayout -ne 'split_grid3' -or
+        $panel.buttonActiveColors -ne 'hc-fake-voice.mute=#abc' -or
+        $panel.buttonOrder -ne 'hc-fake-voice.deafen, hc-fake-voice.mute' -or
+        $panel.hiddenButtons -ne 'hc-fake-voice.deafen') {
+        throw 'Imported panel did not survive the next launch.'
+    }
+    if ($after.settings.'hc-fake-voice'.fakeMute -ne $false -or
+        $after.settings.'hc-fake-voice'.muteButton -ne $true -or $panel.Contains('enabled') -or
+        $after.Contains('quickCss') -or $after.settings.Contains('Other')) {
+        throw 'Panel import changed a private or unrelated preference.'
+    }
+}
 function Invoke-Companion([bool]$Prepare,[int]$Expected,[string[]]$Selection=@()) {
     $params=@{FilePath=$Exe;WindowStyle='Hidden';PassThru=$true}
     if ($Prepare) {$Selection+='--prepare'}
@@ -124,6 +139,28 @@ try {
     Invoke-Companion $true 2 @('--copy-panel','--profile','2')
     Invoke-Companion $false 1 @('--copy-panel','--profile','2')
     Invoke-Companion $true 2 @('--profile','..\Main')
+    $export=Join-Path $env:RUNNER_TEMP 'TestCord panel export.json'
+    $exportArg='"' + $export + '"'
+    $sample=@{
+        settings=@{plugins=@{
+            PanelLayout=@{
+                enabled=$true
+                userPanelLayout='split_grid3'
+                iconSize=24
+                buttonConfigs=@{
+                    'Fake Mute'=@{order=2;colorfulActiveButton=$true;color='#abc'}
+                    'Fake Deafen'=@{order=1;hidden=$true}
+                }
+            }
+            Other=@{iconSize=18}
+        }}
+        quickCss='ignored'
+    }
+    Set-Content -LiteralPath $export -Encoding utf8BOM -Value ($sample|ConvertTo-Json -Depth 10)
+    Invoke-Companion $false 2 @('--import-panel',$exportArg)
+    Invoke-Companion $false 2 @('--profile','2','--apply')
+    Invoke-Companion $false 2 @('--new','--import-panel',$exportArg)
+    Invoke-Companion $false 1 @('--profile','1','--import-panel',$exportArg,'--apply')
     foreach ($attempt in 1..2) {
         Invoke-Companion $true 0
         if ($attempt -eq 1 -and ((Test-Path "$next\session.json") -or (Test-Path "$next\accounts.json"))) {
@@ -143,8 +180,15 @@ try {
             if ($applied.settings.'hc-panel-layout'.iconSize -ne 22 -or
                 $applied.settings.'hc-fake-voice'.fakeMute -ne $false -or
                 (Get-FileHash "$copyTarget.bak-before-panel-copy").Hash -ne $expectedBackup) {throw 'Panel copy failed to preserve local preferences or rollback.'}
+            $beforeImport=(Get-FileHash $copyTarget).Hash
+            Invoke-Companion $false 0 @('--profile','2','--import-panel',$exportArg)
+            if ((Get-FileHash $copyTarget).Hash -ne $beforeImport) {throw 'Preview changed the target.'}
+            Invoke-Companion $false 0 @('--profile','2','--import-panel',$exportArg,'--apply')
+            Assert-ImportedPanel $copyTarget
+            if ((Get-FileHash "$copyTarget.bak-before-panel-copy").Hash -ne $expectedBackup) {throw 'Import replaced the original rollback file.'}
         }
         elseif ((Get-FileHash "$next\halocord\plugins\fleet-disabled.js").Hash -ne (Get-FileHash "$primaryHome\plugins\fleet-disabled.js").Hash) {throw 'Plugin lost on reopen.'}
+        Assert-ImportedPanel $copyTarget
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Invoke-Companion $false 0
         $null=Wait-Native $nextPath $next
@@ -162,6 +206,9 @@ try {
         Start-Sleep 8
         Assert-Native $Primary $firstPath $dll
         Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
+        Invoke-Companion $false 1 @('--profile','2','--import-panel',$exportArg,'--apply')
+        Assert-ImportedPanel $copyTarget
+        "Panel preview, import, active profile lock and layout passed on launch $attempt."
         if ((Get-FileHash $firstPath).Hash -ne (Get-FileHash $nextPath).Hash) {throw 'Phoenix builds differ'}
         $peers=@(Find-Native $nextPath)
         "Check primary $main -> $($Primary.MainWindowHandle) secondary $other -> $($peer.MainWindowHandle), native peers $($peers.Count)"
