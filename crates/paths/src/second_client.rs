@@ -1,26 +1,51 @@
-//! Windows Multi Instance. Only program files travel between installs.
-//! Phoenix owns both logins, each in its own data directory.
+//! Windows Multi Instance. Share program files and seed appearance, never
+//! Discord state. Every profile has independent data and launch locks.
 use std::{
    env,
-   fs::{self, File, OpenOptions},
+   fs::{
+      self,
+      File,
+      OpenOptions,
+   },
    io,
    os::windows::fs::MetadataExt,
-   path::{Path, PathBuf},
-   process::{Command, Stdio},
-   time::{Duration, Instant},
+   path::{
+      Path,
+      PathBuf,
+   },
+   process::{
+      Command,
+      Stdio,
+   },
+   time::{
+      Duration,
+      Instant,
+   },
 };
 
-use crate::{HOME, LAUNCHER};
+use crate::{
+   HOME,
+   LAUNCHER,
+};
 
+mod appearance;
+mod profiles;
 mod windows;
 
-const PROFILE: &str = "Can't use this second profile. Check its location and permissions.";
+pub use profiles::{
+   Client,
+   ClientState,
+   list,
+   rename,
+};
+
+const PROFILE: &str = "Can't use this profile. Check its location and permissions.";
 const INSTALL: &str =
-   "Install HaloCord and its native Phoenix build before opening a second client.";
-const COPY: &str = "Couldn't prepare the second client. Check disk space and close the second client before trying again.";
-const BUSY: &str = "The second HaloCord client is already open or starting. Check the taskbar.";
-const START: &str =
-   "The second native client didn't finish starting. Check the HaloCord installation.";
+   "Install HaloCord and its native Phoenix build before opening another window.";
+const COPY: &str =
+   "Couldn't prepare this client. Check disk space and close that window before trying again.";
+const BUSY: &str = "This HaloCord client is already open or starting. Check the taskbar.";
+const START: &str = "This client didn't finish starting. Check the HaloCord installation.";
 const SECOND: &str = "HALOCORD_SECONDARY";
 /// Applied on both first launch and native relaunch.
 pub const FLAGS: [&str; 3] = ["--multi-instance", "--start-inactive", "--no-tray"];
@@ -42,8 +67,11 @@ fn plain(path: &Path, directory: bool) -> Result<bool> {
 }
 
 fn directory(path: &Path) -> Result<()> {
-   if !plain(path, true)? {
-      fs::create_dir(path).map_err(|_| PROFILE)?;
+   if !plain(path, true)?
+      && let Err(e) = fs::create_dir(path)
+      && (e.kind() != io::ErrorKind::AlreadyExists || !plain(path, true)?)
+   {
+      return Err(PROFILE);
    }
    Ok(())
 }
@@ -106,17 +134,17 @@ fn program_files(from: &Path, to: &Path, level: usize) -> Result<()> {
 
 struct Prepared {
    command: Command,
-   image: PathBuf,
-   data: PathBuf,
-   _guard: File,
+   image:   PathBuf,
+   data:    PathBuf,
+   _guard:  File,
 }
 
 #[cfg(test)]
 fn prepare(local: &Path) -> Result<Prepared> {
-   prepare_or_reopen(local, false)?.ok_or(BUSY)
+   prepare_or_reopen(local, Some(2), false)?.ok_or(BUSY)
 }
 
-fn prepare_or_reopen(local: &Path, reopen: bool) -> Result<Option<Prepared>> {
+fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<Option<Prepared>> {
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);
    }
@@ -149,7 +177,7 @@ fn prepare_or_reopen(local: &Path, reopen: bool) -> Result<Option<Prepared>> {
       return Err(INSTALL);
    }
 
-   let (root, guard) = claim_profile(local)?;
+   let (root, guard) = profiles::claim(local, number)?;
    let private = root.join("Local");
    let roaming = root.join("Roaming");
    let temp = root.join("Temp");
@@ -173,6 +201,7 @@ fn prepare_or_reopen(local: &Path, reopen: bool) -> Result<Option<Prepared>> {
    }
    check_data(&data)?;
    program_files(&source, &app, 0)?;
+   appearance::seed(&original, &settings)?;
    for name in [LAUNCHER, "phoenix.dll", "version.txt"] {
       if name != "version.txt" || plain(&install.join(name), false)? {
          mirror_file(&install.join(name), &runtime.join(name))?;
@@ -222,31 +251,6 @@ fn prepare_or_reopen(local: &Path, reopen: bool) -> Result<Option<Prepared>> {
    }))
 }
 
-fn claim_profile(local: &Path) -> Result<(PathBuf, File)> {
-   let parent = local.join("HaloCordProfiles");
-   directory(&parent)?;
-   let root = parent.join("Native");
-   directory(&root)?;
-   let marker = root.join(MARK);
-   if !plain(&marker, false)? {
-      if fs::read_dir(&root).map_err(|_| PROFILE)?.next().is_some() {
-         return Err(PROFILE);
-      }
-      File::create_new(&marker).map_err(|_| PROFILE)?;
-   }
-   let lock = root.join("launch.lock");
-   plain(&lock, false)?;
-   let guard = OpenOptions::new()
-      .read(true)
-      .write(true)
-      .create(true)
-      .truncate(false)
-      .open(lock)
-      .map_err(|_| PROFILE)?;
-   guard.try_lock().map_err(|_| BUSY)?;
-   Ok((root, guard))
-}
-
 fn check_data(data: &Path) -> Result<()> {
    for name in [
       "accounts",
@@ -279,11 +283,17 @@ fn check_data(data: &Path) -> Result<()> {
 /// Keep the creation lock until the native client owns a window. The launcher
 /// itself normally returns before Phoenix has finished initialising.
 pub fn open(prepare_only: bool) -> Result<()> {
-   if is_secondary() {
+   open_profile(Some(2), prepare_only)
+}
+
+/// Reuse a named native profile or allocate a new one with `None`.
+/// The existing Start menu shortcut still selects profile two.
+pub fn open_profile(number: Option<u32>, prepare_only: bool) -> Result<()> {
+   let (base, current) = profiles::context()?;
+   if number == Some(current) {
       return Err(BUSY);
    }
-   let base = env::var_os("LOCALAPPDATA").ok_or(PROFILE)?;
-   let Some(mut target) = prepare_or_reopen(Path::new(&base), !prepare_only)? else {
+   let Some(mut target) = prepare_or_reopen(&base, number, !prepare_only)? else {
       return Ok(());
    };
    if prepare_only {
@@ -313,12 +323,16 @@ pub fn open(prepare_only: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-   use super::*;
-   use std::sync::atomic::{AtomicUsize, Ordering};
+   use std::sync::atomic::{
+      AtomicUsize,
+      Ordering,
+   };
 
-   struct Fixture(PathBuf);
+   use super::*;
+
+   pub(super) struct Fixture(pub(super) PathBuf);
    impl Fixture {
-      fn new() -> Self {
+      pub(super) fn new() -> Self {
          static COUNT: AtomicUsize = AtomicUsize::new(0);
          let n = COUNT.fetch_add(1, Ordering::Relaxed);
          let dir = env::temp_dir().join(format!("hc pair {} {n}", std::process::id()));

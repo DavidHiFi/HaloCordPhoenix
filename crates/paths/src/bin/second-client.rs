@@ -4,12 +4,30 @@
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
    let mut args = std::env::args_os().skip(1);
-   let prepare_only = match (args.next(), args.next()) {
-      (None, None) => false,
-      (Some(arg), None) if arg == "--prepare" => true,
-      _ => return 2.into(),
-   };
-   match halocord_paths::second_client::open(prepare_only) {
+   let mut prepare_only = false;
+   let mut number = Some(2);
+   let mut selected = false;
+   while let Some(arg) = args.next() {
+      match arg.to_str() {
+         Some("--prepare") if !prepare_only => prepare_only = true,
+         Some("--new") if !selected => {
+            number = None;
+            selected = true;
+         },
+         Some("--profile") if !selected => {
+            let Some(n) = args.next().and_then(|n| n.to_str()?.parse::<u32>().ok()) else {
+               return 2.into();
+            };
+            if n < 2 {
+               return 2.into();
+            }
+            number = Some(n);
+            selected = true;
+         },
+         _ => return 2.into(),
+      }
+   }
+   match halocord_paths::second_client::open_profile(number, prepare_only) {
       Ok(()) => std::process::ExitCode::SUCCESS,
       Err(why) => {
          eprintln!("{why}");

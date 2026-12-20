@@ -9,9 +9,13 @@ $base="$local\HaloCordProfiles\Native"
 $next="$base\Local\DiscordPhoenix"
 $firstPath="$first\app\DiscordDevelopment.exe"
 $nextPath="$next\client\DiscordDevelopment.exe"
+$thirdBase="$local\HaloCordProfiles\Native-3"
+$third="$thirdBase\Local\DiscordPhoenix"
+$thirdPath="$third\client\DiscordDevelopment.exe"
 $firstLauncher="$local\HaloCordPhoenix\HaloCordPhoenix.exe"
 $identity="$next\halocord\userplugins\second-profile.txt"
 if (Test-Path -LiteralPath $base) { throw 'Second profile already existed.' }
+if (Test-Path -LiteralPath $thirdBase) { throw 'Third profile already existed.' }
 function Find-Native([string]$Image) {
     Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object {
         $_.Path -eq $Image -and $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Responding -and
@@ -25,9 +29,10 @@ function Assert-Native([Diagnostics.Process]$Client,[string]$Image,[string]$Load
     }
     if (!($Client.Modules | Where-Object FileName -eq $Loader)) {throw "Missing HaloCord runtime at $Loader"}
 }
-function Invoke-Companion([bool]$Prepare,[int]$Expected) {
+function Invoke-Companion([bool]$Prepare,[int]$Expected,[string[]]$Selection=@()) {
     $params=@{FilePath=$Exe;WindowStyle='Hidden';PassThru=$true}
-    if ($Prepare) {$params.ArgumentList='--prepare'}
+    if ($Prepare) {$Selection+='--prepare'}
+    if ($Selection.Count) {$params.ArgumentList=$Selection}
     $task=Start-Process @params
     if (!$task.WaitForExit(115000)) {$task.Kill();throw 'Companion timed out.'}
     if ($task.ExitCode -ne $Expected) {throw "Launcher returned $($task.ExitCode), expected $Expected"}
@@ -66,12 +71,25 @@ try {
     $probe="$first\halocord\userplugins\first-profile.txt"
     [void][IO.Directory]::CreateDirectory((Split-Path $probe))
     [IO.File]::WriteAllText($probe,'first')
+    # The signed-out fixture is data only. Never install a fake plugin to test copying.
+    $style="$first\halocord\themes\fleet-check.theme.css"
+    [void][IO.Directory]::CreateDirectory((Split-Path $style))
+    [IO.File]::WriteAllText($style,'/* profile copy check */')
+    $packages=@(Get-ChildItem "$first\halocord\plugins" -File | Where-Object Extension -in @('.wasm','.js'))
+    Invoke-Companion $true 2 @('--profile','1')
+    Invoke-Companion $true 2 @('--profile','..\Main')
     foreach ($attempt in 1..2) {
         Invoke-Companion $true 0
         if ($attempt -eq 1 -and ((Test-Path "$next\session.json") -or (Test-Path "$next\accounts.json"))) {
             throw 'Preparation copied account data.'
         }
         if (Test-Path "$next\halocord\userplugins\first-profile.txt"){throw 'Settings leaked into secondary.'}
+        if (!(Test-Path "$next\halocord\themes\fleet-check.theme.css")) {throw 'Missing theme in second profile.'}
+        foreach ($pkg in $packages) {
+            if ((Get-FileHash $pkg.FullName).Hash -ne (Get-FileHash "$next\halocord\plugins\$($pkg.Name)").Hash) {
+                throw 'Installed plugin differs from the main profile.'
+            }
+        }
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Invoke-Companion $false 0
         $null=Wait-Native $nextPath $next
@@ -102,7 +120,25 @@ try {
         if ($attempt -eq 1) {
             [void][IO.Directory]::CreateDirectory((Split-Path $identity))
             [IO.File]::WriteAllText($identity,'second')
+            Invoke-Companion $true 0 @('--new')
+            if ((Test-Path "$third\session.json") -or (Test-Path "$third\accounts.json") -or
+                (Test-Path "$third\halocord\userplugins\first-profile.txt") -or
+                (Test-Path "$third\halocord\userplugins\second-profile.txt")) {throw 'Third client copied personal state.'}
+            if (!(Test-Path "$third\halocord\themes\fleet-check.theme.css")) {throw 'Missing theme in third profile.'}
+            Invoke-Companion $false 0 @('--profile','3')
+            $thirdClient=Wait-Native $thirdPath $third
+            $thirdHandle=$thirdClient.MainWindowHandle
+            Assert-Native $thirdClient $thirdPath "$thirdBase\Local\HaloCordPhoenix\phoenix.dll"
+            if ((Get-FileHash $thirdPath).Hash -ne (Get-FileHash $firstPath).Hash) {throw 'Third window has a different Phoenix build.'}
+            if (@($main,$other,$thirdHandle | Sort-Object -Unique).Count -ne 3) {throw 'Expected three independent native windows.'}
+            Invoke-Companion $true 1 @('--profile','3')
+            Invoke-Companion $true 1 @('--profile','2')
+            Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
+            Assert-Native $Primary $firstPath $dll
+            "Three native windows passed. Compared $($packages.Count) installed packages and an independent theme."
         }
+        Assert-Native $thirdClient $thirdPath "$thirdBase\Local\HaloCordPhoenix\phoenix.dll"
+        if ($thirdHandle -ne $thirdClient.MainWindowHandle) {throw 'Reopening the second profile replaced the third.'}
         if ([IO.File]::ReadAllText($identity) -ne 'second' -or [IO.File]::ReadAllText($probe) -ne 'first' -or
             (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}
         "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
@@ -138,7 +174,7 @@ try {
     'Native reopen passed with the first window unchanged.'
 } finally {
     # This process tree belongs only to this disposable test.
-    foreach ($path in @($nextPath, $(if ($startedHere){$firstPath}))) {
+    foreach ($path in @($thirdPath, $nextPath, $(if ($startedHere){$firstPath}))) {
         if ($path) {Get-Process DiscordDevelopment -ErrorAction Ignore|Where-Object Path -eq $path | Stop-Process -Force -ErrorAction Ignore}
     }
 }

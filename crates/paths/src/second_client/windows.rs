@@ -1,26 +1,47 @@
 //! Match the full native image path, never a caption or account name.
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::Path};
+use std::{
+   ffi::OsString,
+   os::windows::ffi::OsStringExt,
+   path::Path,
+};
+
 use windows_sys::Win32::{
    Foundation::{
-      CloseHandle, ERROR_NO_MORE_FILES, GetLastError, HWND, INVALID_HANDLE_VALUE, LPARAM,
+      CloseHandle,
+      ERROR_NO_MORE_FILES,
+      GetLastError,
+      HWND,
+      INVALID_HANDLE_VALUE,
+      LPARAM,
    },
-   System::Diagnostics::ToolHelp::{
-      CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-      TH32CS_SNAPPROCESS,
-   },
-   System::Threading::{
-      OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+   System::{
+      Diagnostics::ToolHelp::{
+         CreateToolhelp32Snapshot,
+         PROCESSENTRY32W,
+         Process32FirstW,
+         Process32NextW,
+         TH32CS_SNAPPROCESS,
+      },
+      Threading::{
+         OpenProcess,
+         PROCESS_QUERY_LIMITED_INFORMATION,
+         QueryFullProcessImageNameW,
+      },
    },
    UI::WindowsAndMessaging::{
-      EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SW_SHOWNA,
+      EnumWindows,
+      GetClassNameW,
+      GetWindowThreadProcessId,
+      IsWindowVisible,
+      SW_SHOWNA,
       ShowWindowAsync,
    },
 };
 
 struct Search<'a> {
-   image: &'a Path,
+   image:   &'a Path,
    visible: bool,
-   hidden: HWND,
+   hidden:  HWND,
 }
 
 unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> i32 {
@@ -56,7 +77,8 @@ fn matches_image(owner: u32, image: &Path) -> bool {
    }
    let mut buffer = [0_u16; 1024];
    let mut len = 1024;
-   // SAFETY: len starts at the buffer's capacity. Always release our own handle.
+   // SAFETY: len starts at the buffer's capacity. Always release our own
+   // handle.
    let read = unsafe {
       let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &raw mut len);
       CloseHandle(process);
@@ -113,7 +135,8 @@ fn locate(image: &Path) -> super::Result<Search<'_>> {
       visible: false,
       hidden: std::ptr::null_mut(),
    };
-   // SAFETY: EnumWindows calls inspect with the unique pointer to our stack value.
+   // SAFETY: EnumWindows calls inspect with the unique pointer to our stack
+   // value.
    let complete = unsafe { EnumWindows(Some(inspect), (&raw mut search) as LPARAM) };
    if complete == 0 && !search.visible {
       return Err(super::START);
@@ -123,6 +146,17 @@ fn locate(image: &Path) -> super::Result<Search<'_>> {
 
 pub(super) fn running(image: &Path) -> super::Result<bool> {
    Ok(locate(image)?.visible)
+}
+
+pub(super) fn window_state(image: &Path) -> super::Result<super::ClientState> {
+   let found = locate(image)?;
+   Ok(if found.visible {
+      super::ClientState::Open
+   } else if found.hidden.is_null() {
+      super::ClientState::Starting
+   } else {
+      super::ClientState::Hidden
+   })
 }
 
 /// A user launching a second time after Close may have a tray-only window.
