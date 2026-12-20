@@ -8,7 +8,7 @@ $first="$local\DiscordPhoenix"
 $base="$local\HaloCordProfiles\Native"
 $next="$base\Local\DiscordPhoenix"
 $firstPath="$first\app\DiscordDevelopment.exe"
-$nextPath="$next\app\DiscordDevelopment.exe"
+$nextPath="$next\client\DiscordDevelopment.exe"
 $firstLauncher="$local\HaloCordPhoenix\HaloCordPhoenix.exe"
 $identity="$next\halocord\userplugins\second-profile.txt"
 if (Test-Path -LiteralPath $base) { throw 'Second profile already existed.' }
@@ -32,18 +32,34 @@ function Invoke-Companion([bool]$Prepare,[int]$Expected) {
     if (!$task.WaitForExit(115000)) {$task.Kill();throw 'Companion timed out.'}
     if ($task.ExitCode -ne $Expected) {throw "Launcher returned $($task.ExitCode), expected $Expected"}
 }
+function Get-LoginEntry {
+    $values=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction Ignore
+    if ($values) {
+        $values.PSObject.Properties | Where-Object Name -match 'Discord|HaloCord|Sunbird' |
+            Sort-Object Name | ForEach-Object {"$($_.Name)=$($_.Value)"}
+    }
+}
+function Wait-Native([string]$Image,[string]$Root) {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep 2
+        $active=@(Find-Native $Image)
+        if ($active.Count -gt 1) {throw 'Duplicate client detected.'}
+        if ($active.Count -eq 1 -and (Test-Path "$Root\session.json") -and (Test-Path "$Root\device_prefs.json")) {
+            return $active[0]
+        }
+    } until ($timer.Elapsed.TotalSeconds -ge 100)
+    throw 'Client did not finish starting.'
+}
 $startedHere=$null -eq $Primary
 try {
     if ($startedHere) {
         if (Get-Process DiscordDevelopment -ErrorAction Ignore) { throw 'Requires a clean test desktop.' }
         Start-Process $firstLauncher -WindowStyle Hidden
-        $timeout=[Diagnostics.Stopwatch]::StartNew()
-        do {
-            Start-Sleep 1
-            $Primary=Find-Native $firstPath|Select-Object -First 1
-        } until ($Primary -or $timeout.Elapsed.TotalSeconds -ge 100)
+        $Primary=Wait-Native $firstPath $first
     }
     if (!$Primary){throw 'No primary native window.'}
+    $baseline=(Get-LoginEntry) -join '|'
     $main=$Primary.MainWindowHandle
     $dll="$local\HaloCordPhoenix\phoenix.dll"
     Assert-Native $Primary $firstPath $dll
@@ -58,6 +74,7 @@ try {
         if (Test-Path "$next\halocord\userplugins\first-profile.txt"){throw 'Settings leaked into secondary.'}
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Invoke-Companion $false 0
+        $null=Wait-Native $nextPath $next
         Start-Sleep 6
         foreach ($native in (Get-Process DiscordDevelopment | Where-Object Path -eq $nextPath)) {
             "Peer process $($native.Id) handle $($native.MainWindowHandle) runtime $($native.Modules.ModuleName -contains 'phoenix.dll') working bytes $($native.WorkingSet64)"
@@ -73,7 +90,10 @@ try {
         Assert-Native $Primary $firstPath $dll
         Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
         if ((Get-FileHash $firstPath).Hash -ne (Get-FileHash $nextPath).Hash) {throw 'Phoenix builds differ'}
-        if ($peer.MainWindowHandle -ne $other -or $Primary.MainWindowHandle -ne $main -or @(Find-Native $nextPath).Count -ne 1) {throw 'A duplicate changed the active pair.'}
+        $peers=@(Find-Native $nextPath)
+        "Check primary $main -> $($Primary.MainWindowHandle) secondary $other -> $($peer.MainWindowHandle), native peers $($peers.Count)"
+        if ($peer.MainWindowHandle -ne $other -or $Primary.MainWindowHandle -ne $main -or $peers.Count -ne 1) {throw 'A duplicate changed the active pair.'}
+        if (((Get-LoginEntry) -join '|') -ne $baseline) {throw 'Second client changed a Windows startup entry.'}
         foreach ($root in $first,$next) {
             foreach ($f in 'session.json','device_prefs.json','halocord\plugins') {
                 if (!(Test-Path -LiteralPath "$root\$f")){throw "Missing $f in $root"}
@@ -87,6 +107,8 @@ try {
             (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}
         "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
         if (!$peer.CloseMainWindow() -or !$peer.WaitForExit(20000)) {throw 'Second window did not close normally.'}
+        $timer.Restart()
+        while ((Get-Process DiscordDevelopment -ErrorAction Ignore | Where-Object Path -eq $nextPath) -and $timer.Elapsed.TotalSeconds -lt 15) {Start-Sleep 1}
         if ($peer.ExitCode) {throw "Second window exited with $($peer.ExitCode)"}
         Assert-Native $Primary $firstPath $dll
         if ($Primary.MainWindowHandle -ne $main){throw 'Primary was replaced'}

@@ -10,7 +10,7 @@ use std::{
    time::{Duration, Instant},
 };
 
-use crate::{HOME, LAUNCHER, LEGACY_HOME, LEGACY_LAUNCHER};
+use crate::{HOME, LAUNCHER};
 
 mod windows;
 
@@ -124,15 +124,21 @@ fn prepare(local: &Path) -> Result<Prepared> {
    {
       return Err(INSTALL);
    }
-   let (home, launcher) =
+   // Older launchers can take over Windows startup. On those PCs the
+   // companion must have its own matching, multi-instance aware runtime.
+   let install =
       if plain(&local.join(HOME), true)? && plain(&local.join(HOME).join(LAUNCHER), false)? {
-         (HOME, LAUNCHER)
+         local.join(HOME)
       } else {
-         (LEGACY_HOME, LEGACY_LAUNCHER)
+         let base = local.join("HaloCord");
+         let companion = base.join("SecondClient");
+         if !plain(&base, true)? || !plain(&companion, true)? {
+            return Err(INSTALL);
+         }
+         companion.join("Runtime")
       };
-   let install = local.join(home);
    if !plain(&install, true)?
-      || !plain(&install.join(launcher), false)?
+      || !plain(&install.join(LAUNCHER), false)?
       || !plain(&install.join("phoenix.dll"), false)?
    {
       return Err(INSTALL);
@@ -143,7 +149,7 @@ fn prepare(local: &Path) -> Result<Prepared> {
    let roaming = root.join("Roaming");
    let temp = root.join("Temp");
    let data = private.join("DiscordPhoenix");
-   let runtime = private.join(home);
+   let runtime = private.join(HOME);
    let settings = data.join("halocord");
    // Avoid matching primary-only watchdogs that look for DiscordPhoenix\\app.
    let app = data.join("client");
@@ -151,17 +157,17 @@ fn prepare(local: &Path) -> Result<Prepared> {
    for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
       directory(dir)?;
    }
-   if windows::running(&image)? {
+   if windows::in_use(&image)? || windows::in_use(&runtime.join(LAUNCHER))? {
       return Err(BUSY);
    }
    check_data(&data)?;
    program_files(&source, &app, 0)?;
-   for name in [launcher, "phoenix.dll", "version.txt"] {
+   for name in [LAUNCHER, "phoenix.dll", "version.txt"] {
       if name != "version.txt" || plain(&install.join(name), false)? {
          mirror_file(&install.join(name), &runtime.join(name))?;
       }
    }
-   let mut command = Command::new(runtime.join(launcher));
+   let mut command = Command::new(runtime.join(LAUNCHER));
    for (key, _) in env::vars_os() {
       if key.to_str().is_some_and(|k| {
          let k = k.to_ascii_uppercase();
@@ -395,24 +401,27 @@ mod tests {
    }
 
    #[test]
-   fn installed_legacy_launcher_uses_its_matching_runtime() {
+   fn older_install_needs_a_dedicated_runtime() {
       let f = Fixture::new();
-      fs::rename(f.0.join(HOME), f.0.join(LEGACY_HOME)).unwrap();
-      let old = f.0.join(LEGACY_HOME);
-      fs::rename(old.join(LAUNCHER), old.join(LEGACY_LAUNCHER)).unwrap();
+      let runtime = f.0.join("HaloCord/SecondClient/Runtime");
+      fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+      fs::rename(f.0.join(HOME), &runtime).unwrap();
       let launch = prepare(&f.0).unwrap();
+      let copied = launch.data.parent().unwrap().join(HOME);
       assert_eq!(
-         Path::new(launch.command.get_program()).file_name().unwrap(),
-         LEGACY_LAUNCHER
+         Path::new(launch.command.get_program()),
+         copied.join(LAUNCHER)
       );
-      assert!(
-         launch
-            .data
-            .parent()
-            .unwrap()
-            .join(LEGACY_HOME)
-            .join("phoenix.dll")
-            .is_file()
-      );
+      assert!(copied.join("phoenix.dll").is_file());
+      drop(launch);
+      fs::rename(runtime, f.0.join(crate::LEGACY_HOME)).unwrap();
+      assert_eq!(prepare(&f.0).err(), Some(INSTALL));
+   }
+
+   #[test]
+   fn windowless_process_is_busy_only_at_its_own_path() {
+      let exe = env::current_exe().unwrap();
+      assert!(windows::in_use(&exe).unwrap());
+      assert!(!windows::in_use(&exe.join("different").join(exe.file_name().unwrap())).unwrap());
    }
 }
