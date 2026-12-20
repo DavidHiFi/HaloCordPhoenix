@@ -1328,9 +1328,12 @@ mod tests {
       assert!(!peer.join("plugins/same.js").exists());
       assert!(!peer.join("plugins/stale.js").exists());
       assert!(peer.join("plugins/same.wasm").exists());
+      assert!(peer.join("plugins/other.js").is_file());
       let choices = object(&fs::read(peer.join("plugins.json")).unwrap()).unwrap();
       assert_eq!(choices["enabled"], json!(["same"]));
-      assert!(choices["disabled"].is_null());
+      let switches = Switches::read(&choices).unwrap();
+      assert!(switches.off.is_empty());
+      assert_eq!(switches.saved("other"), None);
    }
 
    #[test]
@@ -1865,12 +1868,19 @@ mod tests {
       assert_eq!(buttons(b"inline=../skip,\n", b"", false).unwrap(), b"");
    }
 
+   // Reproduce a registered client created before appearance seeding existed.
+   // Running prepare first would mark the profile as already initialised.
+   fn prior_profile(f: &Fixture, folder: &str) -> PathBuf {
+      let (root, _reservation) = crate::second_client::profiles::claim(&f.0, Some(2)).unwrap();
+      let data = root.join("Local/DiscordPhoenix");
+      fs::create_dir_all(data.join(folder)).unwrap();
+      data
+   }
+
    #[test]
    fn existing_profiles_keep_choices_and_import_before_install() {
       let f = Fixture::new();
-      let prep = prepare(&f.0).unwrap();
-      let local = prep.data.join("halocord");
-      drop(prep);
+      let local = prior_profile(&f, crate::DATA).join(crate::DATA);
       let src = f.0.join("DiscordPhoenix/halocord");
       fs::create_dir_all(src.join("plugins")).unwrap();
       for id in [
@@ -2032,9 +2042,7 @@ mod tests {
    #[test]
    fn bad_local_choices_leave_the_package_uninstalled() {
       let f = Fixture::new();
-      let prep = prepare(&f.0).unwrap();
-      let local = prep.data.join("halocord");
-      drop(prep);
+      let local = prior_profile(&f, crate::DATA).join(crate::DATA);
       let src = f.0.join("DiscordPhoenix/halocord/plugins");
       fs::create_dir_all(&src).unwrap();
       fs::write(src.join("a.js"), b"// only after choices").unwrap();
@@ -2048,10 +2056,7 @@ mod tests {
    #[test]
    fn legacy_profile_migrates_before_any_import() {
       let f = Fixture::new();
-      let prep = prepare(&f.0).unwrap();
-      let data = prep.data.clone();
-      drop(prep);
-      fs::create_dir_all(data.join("sunbird")).unwrap();
+      let data = prior_profile(&f, crate::LEGACY_DATA);
       fs::write(
          data.join("sunbird/plugins.json"),
          br#"{"enabled":["mine"]}"#,
