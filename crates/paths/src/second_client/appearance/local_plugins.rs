@@ -118,13 +118,12 @@ fn inspect(
       let Some(mut package) = receipts::local(&from, source.binding(id))? else {
          continue;
       };
-      let on = match peer_choices.saved(id).or_else(|| main_choices.incoming(id)) {
-         Some(choice) => choice,
-         None => {
-            let default = package.local_default(file, inspect_default)?;
-            defaults.insert(id.to_owned(), default);
-            default
-         }
+      let on = if let Some(choice) = peer_choices.saved(id).or_else(|| main_choices.incoming(id)) {
+         choice
+      } else {
+         let default = package.local_default(file, inspect_default)?;
+         defaults.insert(id.to_owned(), default);
+         default
       };
       plan.entries.push(Entry {
          file: file.to_owned(),
