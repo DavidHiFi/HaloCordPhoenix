@@ -391,6 +391,7 @@ pub fn add(input: &str) -> Result<String, RepoError> {
 /// Removes repository `url`. Plugins installed from it stay, without updates.
 pub fn remove(url: &str) -> Result<(), RepoError> {
    let path = home_file(LIST_FILE).ok_or(RepoError::NotStarted)?;
+   let guard = crate::initial_plugins::file_lock();
    with_repos(|repos| {
       let urls = repos
          .iter()
@@ -401,6 +402,17 @@ pub fn remove(url: &str) -> Result<(), RepoError> {
       repos.retain(|repo| repo.url != url);
       Ok::<_, RepoError>(())
    })?;
+   if let Some(state) = crate::state() {
+      for (name, source) in sources() {
+         if source == url
+            && plugin_name(&name)
+            && let Err(error) = crate::update::discard_staged(&state.home, &name)
+         {
+            log::warn!("discarding the pending update for {name}: {error}");
+         }
+      }
+   }
+   drop(guard);
    log::info!("removed plugin repo {url}");
    crate::refresh_settings();
    Ok(())
@@ -472,6 +484,36 @@ pub fn find(repo: &str, name: &str) -> Option<Listed> {
 
 /// Each plugin installed from a repository, with that repository's index.
 pub type Sources = BTreeMap<String, String>;
+
+/// Startup runs before the active repository cache is initialised. Read the
+/// two files once per adoption and refuse to guess if a file is unreadable.
+pub(crate) struct DiskSources {
+   repos:    Vec<String>,
+   bindings: Sources,
+}
+
+impl DiskSources {
+   pub(crate) fn load(home: &Path) -> io::Result<Self> {
+      fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+         match std::fs::read(path) {
+            Ok(data) => Ok(serde_json::from_slice(&data)?),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(T::default()),
+            Err(error) => Err(error),
+         }
+      }
+      Ok(Self {
+         repos:    read(&home.join(LIST_FILE))?,
+         bindings: read(&home.join(SOURCES_FILE))?,
+      })
+   }
+
+   pub(crate) fn allows(&self, name: &str, source: Option<&str>) -> bool {
+      self.bindings.get(name).map(String::as_str) == source
+         && source.is_none_or(|url| {
+            url.starts_with("https://") && self.repos.iter().any(|item| item == url)
+         })
+   }
+}
 
 /// Read from `plugin-sources.json` once the runtime started.
 static SOURCES: Mutex<Option<Sources>> = Mutex::new(None);

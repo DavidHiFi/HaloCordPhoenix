@@ -37,6 +37,9 @@ use crate::{
       Permissions,
    },
 };
+mod installed;
+pub use installed::Installed;
+
 /// This build's version, `<UTC commit date>-<short hash>` (`build.rs`).
 pub const VERSION: &str = env!("PHOENIX_VERSION");
 pub const SITE: &str = "https://sunbird.tools/";
@@ -412,6 +415,8 @@ pub struct Update {
    pub plugins:     Vec<String>,
    /// Expected CRC-32 for each plugin in [`Self::plugins`].
    pub plugin_crcs: BTreeMap<String, u32>,
+   /// Installed copies seen when these updates were offered.
+   pub previous:    BTreeMap<String, Installed>,
    /// The plugins in [`Self::plugins`] the site ships as components.
    pub wasm:        BTreeSet<String>,
    /// Where the plugins in [`Self::plugins`] installed from a repository
@@ -420,12 +425,27 @@ pub struct Update {
 }
 
 impl Update {
-   fn validate_source(&self, name: &str) -> Result<(), String> {
+   fn validate_source(&self, name: &str) -> Result<&Installed, String> {
       let index = self.origins.get(name).map(|entry| entry.index.as_str());
       if crate::is_user_plugin(name) || !crate::repos::still_bound(name, index) {
          return Err(format!("{name} changed source. Check for updates again."));
       }
-      Ok(())
+      let state = crate::state().ok_or("runtime not started")?;
+      let Some(previous) = self.previous.get(name) else {
+         return Err(format!(
+            "No installed copy recorded for {name}. Check for updates again."
+         ));
+      };
+      if Installed::running(name).as_ref() != Some(previous)
+         || !previous
+            .matches(&state.plugins_dir(), name)
+            .map_err(|err| err.to_string())?
+      {
+         return Err(format!(
+            "{name} changed on this device. Check for updates again."
+         ));
+      }
+      Ok(previous)
    }
 }
 
@@ -677,6 +697,7 @@ fn query() -> Result<Option<Update>, String> {
       .clone_from(&kept);
    let mut plugins = Vec::new();
    let mut plugin_crcs = BTreeMap::new();
+   let mut previous = BTreeMap::new();
    let mut wasm = BTreeSet::new();
    let running = if plugins_wait {
       Vec::new()
@@ -717,6 +738,7 @@ fn query() -> Result<Option<Update>, String> {
          }
          continue;
       }
+      let Some(installed) = Installed::running(&plugin.name) else { continue };
       if screen && needs_newer_loader(&plugin.name, component.is_some(), crc) {
          continue;
       }
@@ -724,10 +746,13 @@ fn query() -> Result<Option<Update>, String> {
          wasm.insert(plugin.name.clone());
       }
       plugin_crcs.insert(plugin.name.clone(), crc);
+      previous.insert(plugin.name.clone(), installed);
       plugins.push(plugin.name);
    }
    let mut origins = BTreeMap::new();
    for newer in crate::repos::updates(&from_repos) {
+      let Some(installed) = Installed::running(&newer.name) else { continue };
+      previous.insert(newer.name.clone(), installed);
       if newer.wasm {
          wasm.insert(newer.name.clone());
       }
@@ -744,6 +769,7 @@ fn query() -> Result<Option<Update>, String> {
       loader_crcs: site.loader_crcs,
       plugins,
       plugin_crcs,
+      previous,
       wasm,
       origins,
    });
@@ -1045,6 +1071,7 @@ fn forget_updated(updated: &[String]) {
          .plugin_crcs
          .retain(|name, _| !updated.contains(name));
       pending.wasm.retain(|name| !updated.contains(name));
+      pending.previous.retain(|name, _| !updated.contains(name));
       pending.origins.retain(|name, _| !updated.contains(name));
       if pending.loader.is_none() && pending.plugins.is_empty() {
          *guard = None;
@@ -1260,7 +1287,7 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
          if crate::reach(name).is_none() {
             return Err(format!("{name} was uninstalled"));
          }
-         update.validate_source(name)?;
+         let installed = update.validate_source(name)?;
          // The user is asked about it at the next Update this loader runs.
          let adds = vet(name, &fetched)?;
          if !adds.is_empty() {
@@ -1270,7 +1297,10 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
             Fetched::Js(source) => (format!("{name}.js"), source.as_bytes()),
             Fetched::Wasm(bytes) => (format!("{name}.wasm"), bytes.as_slice()),
          };
-         atomic_file::replace(&dir.join(file), bytes).map_err(|err| err.to_string())?;
+         let file = dir.join(file);
+         let source = update.origins.get(name).map(|origin| origin.index.as_str());
+         installed::remember(&file, bytes, installed, source).map_err(|err| err.to_string())?;
+         atomic_file::replace(&file, bytes).map_err(|err| err.to_string())?;
          #[cfg(windows)]
          crate::package_receipt::Receipt::update(name, bytes, update).save(&dir);
          Ok(Outcome::Installed)
@@ -1296,6 +1326,8 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
 pub fn discard_staged(home: &Path, name: &str) -> Result<(), crate::Error> {
    for extension in ["js", "wasm"] {
       let path = home.join(STAGED).join(format!("{name}.{extension}"));
+      let record = installed::sidecar(&path);
+      remove_if_exists(&record).map_err(crate::io_error(&record))?;
       remove_if_exists(&path).map_err(crate::io_error(&path))?;
       #[cfg(windows)]
       crate::package_receipt::forget(&path);
@@ -1313,6 +1345,7 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
 /// Moves the plugins staged for this loader, or an older one, into `plugins`.
 /// Plugins staged for a newer loader, whose install was not finished, wait.
 pub fn adopt_staged(home: &Path, plugins: &Path) {
+   let _guard = crate::initial_plugins::file_lock();
    let dir = home.join(STAGED);
    let version = match fs::read_to_string(dir.join(STAGED_FOR)) {
       Ok(version) => version,
@@ -1326,6 +1359,15 @@ pub fn adopt_staged(home: &Path, plugins: &Path) {
    if version.is_empty() || version > VERSION {
       return;
    }
+   let trust = match crate::repos::DiskSources::load(home) {
+      Ok(trust) => trust,
+      Err(error) => {
+         log::warn!(
+            "Could not verify plugin repositories, keeping staged files for retry: {error}"
+         );
+         return;
+      },
+   };
    if let Err(err) = fs::create_dir_all(plugins) {
       log::error!("staged plugins: {}: {err}", plugins.display());
       return;
@@ -1361,16 +1403,24 @@ pub fn adopt_staged(home: &Path, plugins: &Path) {
          if !kind.is_file() {
             return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
          }
+         if !installed::eligible(&path, plugins, &trust)? {
+            log::warn!("Discarded an outdated or unverified update for {}", entry.file_name().to_string_lossy());
+            remove_if_exists(&installed::sidecar(&path))?;
+            remove_if_exists(&path)?;
+            #[cfg(windows)]
+            crate::package_receipt::forget(&path);
+            return Ok(());
+         }
          fs::rename(&path, plugins.join(entry.file_name()))?;
          #[cfg(windows)]
          crate::package_receipt::adopt(&path, &plugins.join(entry.file_name()));
-         // The component replaces the plugin's JS build, which would otherwise
-         // stay on disk.
-         if component {
-            let js = plugins.join(path.with_extension("js").file_name().unwrap_or_default());
-            remove_if_exists(&js)?;
+         // A format change must not leave two copies of the same plugin.
+         {
+            let other = if component { "js" } else { "wasm" };
+            let old = plugins.join(path.with_extension(other).file_name().unwrap_or_default());
+            remove_if_exists(&old)?;
             #[cfg(windows)]
-            crate::package_receipt::forget(&js);
+            crate::package_receipt::forget(&old);
          }
          Ok(())
       });
@@ -1436,6 +1486,7 @@ mod tests {
             .collect(),
          plugins:     Vec::new(),
          plugin_crcs: BTreeMap::new(),
+         previous: BTreeMap::new(),
          wasm:        BTreeSet::new(),
          origins:     BTreeMap::new(),
       }
@@ -1456,15 +1507,27 @@ mod tests {
       home
    }
 
+   fn pending_copy(home: &Path, filename: &str, contents: &[u8], source: Option<&str>) {
+      let stage = home.join(STAGED);
+      let target = stage.join(filename);
+      fs::create_dir_all(home.join("plugins")).unwrap();
+      let original = Path::new(filename).with_extension("js");
+      fs::write(home.join("plugins").join(original), b"original").unwrap();
+      let installed = Installed::example(false, b"original");
+      installed::remember(&target, contents, &installed, source).unwrap();
+      atomic_file::replace(&target, contents).unwrap();
+      fs::write(stage.join(STAGED_FOR), VERSION).unwrap();
+   }
+
    #[test]
    fn adoption_keeps_failed_files_and_retries_them() {
       let home = stage_dir();
       let stage = home.join(STAGED);
       let plugins = home.join("plugins");
-      fs::create_dir_all(plugins.join("blocked.js")).unwrap();
-      fs::write(stage.join(STAGED_FOR), VERSION).unwrap();
-      atomic_file::replace(&stage.join("good.js"), b"good").unwrap();
-      atomic_file::replace(&stage.join("blocked.js"), b"blocked").unwrap();
+      pending_copy(&home, "good.js", b"good", None);
+      pending_copy(&home, "blocked.js", b"blocked", None);
+      fs::remove_file(plugins.join("blocked.js")).unwrap();
+      fs::create_dir(plugins.join("blocked.js")).unwrap();
       fs::write(stage.join("partial.pending"), b"partial").unwrap();
       adopt_staged(&home, &plugins);
       assert_eq!(fs::read(plugins.join("good.js")).unwrap(), b"good");
@@ -1472,6 +1535,7 @@ mod tests {
       assert!(stage.join(STAGED_FOR).exists());
       assert!(!plugins.join("partial.pending").exists());
       fs::remove_dir(plugins.join("blocked.js")).unwrap();
+      fs::write(plugins.join("blocked.js"), b"original").unwrap();
       adopt_staged(&home, &plugins);
       assert_eq!(fs::read(plugins.join("blocked.js")).unwrap(), b"blocked");
       assert!(!stage.exists());
@@ -1486,13 +1550,102 @@ mod tests {
       fs::create_dir_all(&plugins).unwrap();
       fs::write(plugins.join("edited.js"), b"local").unwrap();
       atomic_file::replace(&stage.join("edited.js"), b"older").unwrap();
-      atomic_file::replace(&stage.join("other.js"), b"update").unwrap();
+      pending_copy(&home, "other.js", b"update", None);
       atomic_file::replace(&stage.join(STAGED_FOR), VERSION.as_bytes()).unwrap();
       discard_staged(&home, "edited").unwrap();
       discard_staged(&home, "edited").unwrap();
       adopt_staged(&home, &plugins);
       assert_eq!(fs::read(plugins.join("edited.js")).unwrap(), b"local");
       assert_eq!(fs::read(plugins.join("other.js")).unwrap(), b"update");
+      fs::remove_dir_all(home).unwrap();
+   }
+
+   #[test]
+   fn stale_updates_cannot_replace_edits_uninstalls_or_changed_downloads() {
+      let home = stage_dir();
+      let stage = home.join(STAGED);
+      let plugins = home.join("plugins");
+      for name in [
+         "edited",
+         "removed",
+         "altered",
+         "legacy",
+         "switched",
+         "migrate",
+         "duplicate",
+      ] {
+         pending_copy(&home, &format!("{name}.wasm"), b"new", None);
+      }
+      fs::write(plugins.join("edited.js"), b"private edit").unwrap();
+      fs::remove_file(plugins.join("removed.js")).unwrap();
+      fs::write(stage.join("altered.wasm"), b"altered").unwrap();
+      fs::remove_file(installed::sidecar(&stage.join("legacy.wasm"))).unwrap();
+      fs::write(
+         home.join("plugin-sources.json"),
+         br#"{"switched":"https://example.org/index"}"#,
+      )
+      .unwrap();
+      fs::write(plugins.join("duplicate.wasm"), b"local").unwrap();
+      adopt_staged(&home, &plugins);
+      for name in ["edited", "removed", "altered", "legacy", "switched"] {
+         assert!(!plugins.join(format!("{name}.wasm")).exists());
+      }
+      assert!(!plugins.join("removed.js").exists());
+      assert_eq!(
+         fs::read(plugins.join("edited.js")).unwrap(),
+         b"private edit"
+      );
+      assert_eq!(fs::read(plugins.join("duplicate.wasm")).unwrap(), b"local");
+      assert_eq!(fs::read(plugins.join("migrate.wasm")).unwrap(), b"new");
+      assert!(!plugins.join("migrate.js").exists());
+      assert!(!stage.exists());
+      fs::remove_dir_all(home).unwrap();
+   }
+
+   #[test]
+   fn adoption_requires_both_the_original_source_and_a_current_subscription() {
+      let home = stage_dir();
+      let plugins = home.join("plugins");
+      let repo = Some("https://example.org/plugins");
+      for name in ["retained", "revoked", "moved", "unbound"] {
+         pending_copy(
+            &home,
+            &format!("{name}.js"),
+            b"updated",
+            if name == "revoked" {
+               Some("https://example.org/removed")
+            } else {
+               repo
+            },
+         );
+      }
+      fs::write(
+         home.join("repos.json"),
+         br#"["https://example.org/plugins","https://example.org/replacement"]"#,
+      )
+      .unwrap();
+      fs::write(home.join("plugin-sources.json"), b"{").unwrap();
+      adopt_staged(&home, &plugins);
+      assert!(home.join(STAGED).join("retained.js").exists());
+      assert_eq!(fs::read(plugins.join("retained.js")).unwrap(), b"original");
+      fs::write(
+         home.join("plugin-sources.json"),
+         br#"{
+         "retained":"https://example.org/plugins",
+         "revoked":"https://example.org/removed",
+         "moved":"https://example.org/replacement"
+      }"#,
+      )
+      .unwrap();
+      adopt_staged(&home, &plugins);
+      for name in ["revoked", "moved", "unbound"] {
+         assert_eq!(
+            fs::read(plugins.join(format!("{name}.js"))).unwrap(),
+            b"original"
+         );
+      }
+      assert_eq!(fs::read(plugins.join("retained.js")).unwrap(), b"updated");
+      assert!(!home.join(STAGED).exists());
       fs::remove_dir_all(home).unwrap();
    }
 
