@@ -23,6 +23,7 @@ use super::{
    mirror_file,
    plain,
    preferences::{
+      panel_key,
       plugin_settings,
       theme_settings,
    },
@@ -42,6 +43,7 @@ fn pending(source: &Path, dest: &Path, kind: &str) -> Result<Vec<(PathBuf, PathB
    if !plain(&from, true)? {
       return Ok(files);
    }
+   let mut ids = BTreeSet::new();
    for entry in fs::read_dir(from).map_err(|_| COPY)? {
       let entry = entry.map_err(|_| COPY)?;
       let path = entry.path();
@@ -64,6 +66,19 @@ fn pending(source: &Path, dest: &Path, kind: &str) -> Result<Vec<(PathBuf, PathB
          continue;
       }
       let target = to.join(entry.file_name());
+      if kind == "plugins" {
+         let id = path.file_stem().and_then(|s| s.to_str()).ok_or(COPY)?;
+         // One plugin ID has one source even when its implementation moves
+         // from JS to WebAssembly. Do not install over a peer's different type.
+         if plain(&to.join(format!("{id}.js")), false)?
+            || plain(&to.join(format!("{id}.wasm")), false)?
+         {
+            continue;
+         }
+         if !ids.insert(id.to_ascii_lowercase()) {
+            return Err(BAD_SETTINGS);
+         }
+      }
       if !plain(&target, false)? {
          files.push((path, target));
       }
@@ -78,7 +93,7 @@ fn save(path: &Path, data: &[u8]) -> Result<()> {
    replace(path, data)
 }
 
-fn replace(path: &Path, data: &[u8]) -> Result<()> {
+pub(super) fn replace(path: &Path, data: &[u8]) -> Result<()> {
    let temp = path.with_added_extension("seed-next");
    if plain(&temp, false)? {
       fs::remove_file(&temp).map_err(|_| COPY)?;
@@ -196,121 +211,205 @@ fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) 
 }
 
 fn merge_buttons(local: &mut Value, incoming: &Value) -> Result<()> {
-   for (plugin, values) in incoming.as_object().into_iter().flatten() {
-      if matches!(
-         plugin.as_str(),
-         "hc-mocha-look" | "hc-voice-buttons" | "hc-voice-quality-readout"
-      ) {
-         continue;
-      }
-      let plugins = local
-         .as_object_mut()
-         .ok_or(BAD_SETTINGS)?
-         .entry("settings")
-         .or_insert_with(|| json!({}))
-         .as_object_mut()
-         .ok_or(BAD_SETTINGS)?;
-      let dict = plugins
-         .entry(plugin)
-         .or_insert_with(|| json!({}))
-         .as_object_mut()
-         .ok_or(BAD_SETTINGS)?;
-      for (key, value) in values.as_object().into_iter().flatten() {
-         if plugin == "hc-voice-vu-meters"
-            && !matches!(key.as_str(), "selfPanel" | "showUserAreaButton")
-         {
-            continue;
+   // Clear old placement overrides when the main profile uses defaults.
+   // Leave unrelated and unknown settings alone.
+   if let Some(settings) = local.get_mut("settings") {
+      for (plugin, values) in settings.as_object_mut().ok_or(BAD_SETTINGS)? {
+         if let Some(dict) = values.as_object_mut() {
+            dict.retain(|key, _| !panel_key(plugin, key));
          }
-         dict.insert(key.clone(), value.clone());
+      }
+   }
+   for (plugin, values) in incoming.as_object().into_iter().flatten() {
+      for (key, value) in values
+         .as_object()
+         .into_iter()
+         .flatten()
+         .filter(|(key, _)| panel_key(plugin, key))
+      {
+         local
+            .as_object_mut()
+            .ok_or(BAD_SETTINGS)?
+            .entry("settings")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(BAD_SETTINGS)?
+            .entry(plugin)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(BAD_SETTINGS)?
+            .insert(key.clone(), value.clone());
       }
    }
    Ok(())
 }
 
-/// The manual command never installs code, enables plugins, or copies
-/// account-specific settings. It can safely be repeated after a layout edit.
-pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
-   for n in [crate::DATA, crate::LEGACY_DATA] {
-      plain(&original.join(n), true)?;
+const PARTS: [&str; 2] = ["plugins.json", "account-buttons.conf"];
+const PENDING: &str = "panel-copy-v1.pending";
+const BACKUP: &str = "bak-before-panel-copy";
+const CREATED: &str = "panel-created";
+const RESTORE: u8 = 1;
+const REMOVE_CREATED: u8 = 2;
+
+fn current(path: &Path) -> Result<Option<Vec<u8>>> {
+   if let Some(_guard) = crate::file_guard(path).map_err(|_| COPY)? {
+      Ok(Some(fs::read(path).map_err(|_| COPY)?))
+   } else {
+      Ok(None)
    }
-   let home = crate::data_dir(original);
-   let mut changes = Vec::new();
-   let input = home.join("plugins.json");
-   if plain(&input, false)? {
-      let source = object(&fs::read(&input).map_err(|_| BAD_SETTINGS)?)?;
-      let incoming = plugin_settings(&source);
-      let output = dest.join("plugins.json");
-      let before = if plain(&output, false)? {
-         Some(fs::read(&output).map_err(|_| COPY)?)
-      } else {
-         None
-      };
-      let mut local = before
-         .as_deref()
-         .map(object)
-         .transpose()?
-         .unwrap_or_else(|| json!({}));
-      let saved = local.clone();
-      merge_buttons(&mut local, &incoming)?;
-      if local != saved {
-         changes.push((
-            output,
-            before,
-            serde_json::to_vec_pretty(&local).map_err(|_| COPY)?,
-         ));
+}
+
+// Only these two local files may be restored. The journal contains no paths,
+// input from another profile or personal settings. A crash between the two
+// renames is rolled back before a launcher can use either file.
+pub(super) fn recover(dest: &Path) -> Result<()> {
+   let pending = dest.join(PENDING);
+   let Some(flags) = current(&pending)? else {
+      return Ok(());
+   };
+   if flags.len() != PARTS.len() || flags.iter().any(|&b| b > REMOVE_CREATED) {
+      return Err(COPY);
+   }
+   for (name, &changed) in PARTS.into_iter().zip(&flags) {
+      if changed == 0 {
+         continue;
       }
-   }
-   let buttons = "account-buttons.conf";
-   let input = home.join(buttons);
-   if plain(&input, false)? {
-      let source = fs::read_to_string(&input).map_err(|_| BAD_SETTINGS)?;
-      let output = dest.join(buttons);
-      let before = if plain(&output, false)? {
-         Some(fs::read(&output).map_err(|_| COPY)?)
-      } else {
-         None
-      };
-      let additions: Vec<_> = source
-         .lines()
-         .filter(|line| allowed_line(true, line))
-         .collect();
-      if !additions.is_empty() {
-         let raw =
-            std::str::from_utf8(before.as_deref().unwrap_or_default()).map_err(|_| BAD_SETTINGS)?;
-         let mut updated = String::new();
-         for line in raw
-            .lines()
-            .filter(|line| !allowed_line(true, line))
-            .chain(additions)
-         {
-            updated.push_str(line);
-            updated.push('\n');
-         }
-         if updated != raw {
-            changes.push((output, before, updated.into_bytes()));
-         }
-      }
-   }
-   for (path, old, _) in &changes {
-      if let Some(bytes) = old {
-         let backup = path.with_added_extension("bak-before-panel-copy");
-         plain(&backup, false)?;
-         replace(&backup, bytes)?;
-      }
-   }
-   for (i, (path, _, bytes)) in changes.iter().enumerate() {
-      if let Err(error) = replace(path, bytes) {
-         for (done, before, _) in changes[..i].iter().rev() {
-            if let Some(raw) = before {
-               replace(done, raw)?;
-            } else {
-               fs::remove_file(done).map_err(|_| COPY)?;
+      let path = dest.join(name);
+      if changed == REMOVE_CREATED {
+         // A missing preferences file must stay missing. A synthetic empty
+         // object would permanently suppress first-run defaults. Leave any
+         // independently saved file alone, even during error recovery.
+         if let Some(now) = current(&path)? {
+            let prepared = current(&path.with_added_extension(CREATED))?.ok_or(COPY)?;
+            if now == prepared {
+               fs::remove_file(&path).map_err(|_| COPY)?;
             }
          }
-         return Err(error);
+         continue;
+      }
+      let backup = path.with_added_extension(BACKUP);
+      let saved = current(&backup)?.ok_or(COPY)?;
+      if name == PARTS[0] {
+         object(&saved)?;
+      }
+      if current(&path)?.as_ref() != Some(&saved) {
+         replace(&path, &saved)?;
+      }
+   }
+   finish_copy(dest, &flags)
+}
+
+fn finish_copy(dest: &Path, flags: &[u8]) -> Result<()> {
+   fs::remove_file(dest.join(PENDING)).map_err(|_| COPY)?;
+   for (part, &how) in PARTS.into_iter().zip(flags) {
+      if how == REMOVE_CREATED {
+         let staged = dest.join(part).with_added_extension(CREATED);
+         if plain(&staged, false) == Ok(true) {
+            let _ = fs::remove_file(staged);
+         }
       }
    }
    Ok(())
+}
+
+fn buttons(source: &[u8], local: &[u8]) -> Result<Vec<u8>> {
+   let source = std::str::from_utf8(source).map_err(|_| BAD_SETTINGS)?;
+   let local = std::str::from_utf8(local).map_err(|_| BAD_SETTINGS)?;
+   let mut updated = String::new();
+   for line in local
+      .lines()
+      .filter(|line| !allowed_line(true, line))
+      .chain(source.lines().filter(|line| allowed_line(true, line)))
+   {
+      updated.push_str(line);
+      updated.push('\n');
+   }
+   Ok(updated.into_bytes())
+}
+
+/// The manual command never installs code, enables plugins, or copies
+/// account-specific settings. It can safely be repeated after a layout edit.
+// Exports can be sparse. Keep all options the user did not export, including
+// controls from newer versions and locally chosen enablement.
+pub(super) fn import_panel(dest: &Path, incoming: &serde_json::Map<String, Value>) -> Result<()> {
+   let path = dest.join("plugins.json");
+   let before = current(&path)?;
+   let mut local = object(before.as_deref().unwrap_or(b"{}"))?;
+   let panel = local
+      .as_object_mut()
+      .ok_or(BAD_SETTINGS)?
+      .entry("settings")
+      .or_insert_with(|| json!({}))
+      .as_object_mut()
+      .ok_or(BAD_SETTINGS)?
+      .entry("hc-panel-layout")
+      .or_insert_with(|| json!({}))
+      .as_object_mut()
+      .ok_or(BAD_SETTINGS)?;
+   if incoming
+      .iter()
+      .all(|(key, value)| panel.get(key) == Some(value))
+   {
+      return Ok(());
+   }
+   panel.extend(incoming.clone());
+   let after = serde_json::to_vec_pretty(&local).map_err(|_| COPY)?;
+   if let Some(saved) = before {
+      let backup = path.with_added_extension("bak-before-testcord");
+      crate::write_whole(&backup, |temp| fs::write(temp, &saved)).map_err(|_| COPY)?;
+   }
+   replace(&path, &after)
+}
+
+pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
+   for name in [crate::DATA, crate::LEGACY_DATA] {
+      plain(&original.join(name), true)?;
+   }
+   let home = crate::data_dir(original);
+   recover(dest)?;
+   let mut changes = Vec::new();
+   let mut flags = [0u8; 2];
+   for (i, name) in PARTS.into_iter().enumerate() {
+      let path = dest.join(name);
+      let default: &[u8] = if i == 0 { b"{}" } else { b"" };
+      let source = current(&home.join(name))?;
+      let before = current(&path)?;
+      let present = before.is_some();
+      let source = source.as_deref().unwrap_or(default);
+      let before = before.as_deref().unwrap_or(default);
+      let after = if i == 0 {
+         let incoming = plugin_settings(&object(source)?);
+         let mut local = object(before)?;
+         let saved = local.clone();
+         merge_buttons(&mut local, &incoming)?;
+         if local == saved {
+            continue;
+         }
+         serde_json::to_vec_pretty(&local).map_err(|_| COPY)?
+      } else {
+         buttons(source, before)?
+      };
+      if after == before {
+         continue;
+      }
+      let backup = path.with_added_extension(if present { BACKUP } else { CREATED });
+      plain(&backup, false)?;
+      replace(&backup, if present { before } else { &after })?;
+      changes.push((path, after));
+      flags[i] = if present { RESTORE } else { REMOVE_CREATED };
+   }
+   if changes.is_empty() {
+      return Ok(());
+   }
+   let pending = dest.join(PENDING);
+   replace(&pending, &flags)?;
+   for (path, data) in changes {
+      if let Err(error) = replace(&path, &data) {
+         recover(dest)?;
+         return Err(error);
+      }
+   }
+   finish_copy(dest, &flags)
 }
 
 fn allowed_line(panel: bool, line: &str) -> bool {
@@ -326,7 +425,13 @@ fn allow_setting(panel: bool, key: &str, value: &str) -> bool {
       return match key {
          "above" => matches!(value, "0" | "1"),
          "chevrons" => matches!(value, "show" | "hide"),
-         "order" | "inline" => value.is_empty() || value.split(',').all(|id| name(id.trim())),
+         "order" | "inline" => {
+            value
+               .split(',')
+               .map(str::trim)
+               .filter(|id| !id.is_empty())
+               .all(name)
+         },
          _ => false,
       };
    }
@@ -388,6 +493,11 @@ pub(super) fn seed(original: &Path, dest: &Path) -> Result<()> {
    }
    let plugins = pending(&home, dest, "plugins")?;
    let themes = pending(&home, dest, "themes")?;
+   let pending_ids = plugins
+      .iter()
+      .filter_map(|(path, _)| path.file_stem()?.to_str())
+      .collect();
+   super::sources::prepare(&home, dest, &pending_ids)?;
    for (from, to) in themes {
       mirror_file(&from, &to)?;
    }
@@ -406,6 +516,36 @@ mod tests {
       prepare,
       tests::Fixture,
    };
+
+   #[test]
+   fn new_package_keeps_its_update_source_and_a_local_type_change_wins() {
+      let f = Fixture::new();
+      let source = f.0.join("DiscordPhoenix/halocord");
+      let dest = f.0.join("test");
+      for dir in [&source, &dest] {
+         fs::create_dir_all(dir.join("plugins")).unwrap();
+      }
+      for name in ["a", "b"] {
+         fs::write(source.join(format!("plugins/{name}.wasm")), b"main").unwrap();
+      }
+      fs::write(dest.join("plugins/b.js"), b"keep").unwrap();
+      let catalog =
+         "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json";
+      fs::write(
+         source.join("plugin-sources.json"),
+         json!({"a":catalog,"b":catalog}).to_string(),
+      )
+      .unwrap();
+      fs::write(source.join("repos.json"), json!([catalog]).to_string()).unwrap();
+      seed(&f.0.join("DiscordPhoenix"), &dest).unwrap();
+      assert!(dest.join("plugins/a.wasm").is_file());
+      assert_eq!(
+         object(&fs::read(dest.join("plugin-sources.json")).unwrap()).unwrap(),
+         json!({"a":catalog})
+      );
+      assert!(!dest.join("plugins/b.wasm").exists());
+      assert_eq!(fs::read(dest.join("plugins/b.js")).unwrap(), b"keep");
+   }
 
    #[test]
    fn seeds_only_packages_and_display_settings_and_keeps_local_changes() {
@@ -547,6 +687,72 @@ mod tests {
    }
 
    #[test]
+   fn interrupted_copy_distinguishes_absent_empty_and_later_saves() {
+      let f = Fixture::new();
+      let prep = prepare(&f.0).unwrap();
+      let home = prep.data.join("halocord");
+      let prefs = home.join(PARTS[0]);
+      let buttons = home.join(PARTS[1]);
+      fs::write(&prefs, b"{}").unwrap();
+      fs::write(prefs.with_added_extension(CREATED), b"{}").unwrap();
+      fs::write(buttons.with_added_extension(BACKUP), b"").unwrap();
+      fs::write(&buttons, b"above=1\n").unwrap();
+      fs::write(home.join(PENDING), [REMOVE_CREATED, RESTORE]).unwrap();
+      recover(&home).unwrap();
+      assert!(!prefs.exists());
+      assert!(!prefs.with_added_extension(CREATED).exists());
+      assert_eq!(fs::read(&buttons).unwrap(), b"");
+      fs::write(&prefs, br#"{"settings":{}}"#).unwrap();
+      fs::write(prefs.with_added_extension(CREATED), b"{}").unwrap();
+      fs::write(home.join(PENDING), [REMOVE_CREATED, 0]).unwrap();
+      recover(&home).unwrap();
+      assert_eq!(fs::read(prefs).unwrap(), br#"{"settings":{}}"#);
+   }
+
+   #[test]
+   fn unfinished_layout_import_recovers_local_state_before_opening() {
+      let f = Fixture::new();
+      let old = br#"{"settings":{"hc-panel-layout":{"iconSize":18}}}"#;
+      fs::write(f.0.join("plugins.json.bak-before-panel-copy"), old).unwrap();
+      fs::write(f.0.join("plugins.json"), b"{}").unwrap();
+      fs::write(
+         f.0.join("account-buttons.conf.bak-before-panel-copy"),
+         b"above=1\n",
+      )
+      .unwrap();
+      fs::write(f.0.join(PENDING), [1, 1]).unwrap();
+      recover(&f.0).unwrap();
+      assert_eq!(fs::read(f.0.join("plugins.json")).unwrap(), old);
+      assert_eq!(
+         fs::read(f.0.join("account-buttons.conf")).unwrap(),
+         b"above=1\n"
+      );
+      assert!(!f.0.join(PENDING).exists());
+      recover(&f.0).unwrap();
+      fs::write(f.0.join(PENDING), b"../not-a-path").unwrap();
+      assert!(recover(&f.0).is_err());
+   }
+
+   #[test]
+   fn copy_defaults_removes_only_known_layout_choices() {
+      let mut local = json!({"settings":{"hc-fake-voice":{"muteButton":false,"fakeMute":true},"hc-panel-layout":{"custom":4,"buttonGap":2},"hc-voice-vu-meters":{"showMeters":false,"selfPanel":false}}});
+      merge_buttons(&mut local, &json!({})).unwrap();
+      assert_eq!(
+         local,
+         json!({"settings":{"hc-fake-voice":{"fakeMute":true},"hc-panel-layout":{"custom":4},"hc-voice-vu-meters":{"showMeters":false}}})
+      );
+      assert_eq!(
+         buttons(b"", b"above=1\nprivate=keep\n").unwrap(),
+         b"private=keep\n"
+      );
+      assert_eq!(
+         buttons(b"order=one,two,\n", b"").unwrap(),
+         b"order=one,two,\n"
+      );
+      assert_eq!(buttons(b"inline=../skip,\n", b"").unwrap(), b"");
+   }
+
+   #[test]
    fn existing_profiles_keep_choices_and_import_before_install() {
       let f = Fixture::new();
       let prep = prepare(&f.0).unwrap();
@@ -617,9 +823,9 @@ mod tests {
       fs::create_dir_all(&src).unwrap();
       fs::write(src.join("new.js"), b"// test").unwrap();
       drop(prepare(&f.0).unwrap());
-      assert!(!data.join("halocord/plugins.json").exists());
-      assert!(!data.join("halocord/appearance-v1").exists());
-      crate::move_data(&data).unwrap();
+      assert!(data.join("halocord/plugins.json").exists());
+      assert!(data.join("halocord/appearance-v1").exists());
+      assert_eq!(crate::data_dir(&data), data.join("halocord"));
       drop(prepare(&f.0).unwrap());
       let local = object(&fs::read(data.join("halocord/plugins.json")).unwrap()).unwrap();
       assert_eq!(local["enabled"], json!(["mine"]));

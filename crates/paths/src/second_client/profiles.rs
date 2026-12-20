@@ -2,9 +2,10 @@
 //! even when opened from another secondary window.
 use super::{
    BUSY,
-   EXE,
+   Duration,
    File,
    HOME,
+   Instant,
    LAUNCHER,
    MARK,
    OpenOptions,
@@ -20,7 +21,9 @@ use super::{
    windows,
 };
 
-const PROFILES: &str = "HaloCordProfiles";
+pub(super) const PROFILES: &str = "HaloCordProfiles";
+const LAUNCH_LOCK: &str = "launch.lock";
+const WRITE_LOCK: &str = "profile-write.lock";
 const LABEL: &str = "label.txt";
 const BAD_NAME: &str = "Use up to 32 characters on one line.";
 const NO_ROOM: &str = "No more profile numbers are available.";
@@ -34,7 +37,7 @@ pub enum ClientState {
    Unavailable,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Client {
    pub number:  u32,
    pub label:   String,
@@ -50,7 +53,7 @@ fn folder(number: u32) -> Result<String> {
    }
 }
 
-fn parse(name: &str) -> Option<u32> {
+pub(super) fn parse(name: &str) -> Option<u32> {
    if name == "Native" {
       return Some(2);
    }
@@ -68,7 +71,7 @@ pub(super) fn existing(local: &Path, number: u32) -> Result<(PathBuf, File)> {
    if !plain(&parent, true)? || !registered(&root)? {
       return Err(PROFILE);
    }
-   let guard = lock(&root)?;
+   let guard = lock(&root, LAUNCH_LOCK, Duration::ZERO)?;
    Ok((root, guard))
 }
 
@@ -103,8 +106,8 @@ pub(super) fn context() -> Result<(PathBuf, u32)> {
    resolve(Path::new(&local), super::is_secondary())
 }
 
-fn lock(root: &Path) -> Result<File> {
-   let path = root.join("launch.lock");
+fn lock(root: &Path, name: &str, wait: Duration) -> Result<File> {
+   let path = root.join(name);
    plain(&path, false)?;
    let guard = OpenOptions::new()
       .read(true)
@@ -113,8 +116,26 @@ fn lock(root: &Path) -> Result<File> {
       .truncate(false)
       .open(path)
       .map_err(|_| PROFILE)?;
-   guard.try_lock().map_err(|_| BUSY)?;
-   Ok(guard)
+   let until = Instant::now() + wait;
+   loop {
+      match guard.try_lock() {
+         Ok(()) => return Ok(guard),
+         Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+            std::thread::sleep(Duration::from_millis(50));
+         },
+         Err(fs::TryLockError::WouldBlock) => return Err(BUSY),
+         Err(fs::TryLockError::Error(_)) => return Err(PROFILE),
+      }
+   }
+}
+
+pub(super) fn write_lock(root: &Path, wait: Duration) -> Result<File> {
+   lock(root, WRITE_LOCK, wait)
+}
+
+pub(super) fn launch_root() -> Result<PathBuf> {
+   let (base, number) = context()?;
+   Ok(base.join(PROFILES).join(folder(number)?))
 }
 
 fn allocate(parent: &Path) -> Result<PathBuf> {
@@ -149,7 +170,7 @@ pub(super) fn claim(local: &Path, number: Option<u32>) -> Result<(PathBuf, File)
       }
       File::create_new(&marker).map_err(|_| PROFILE)?;
    }
-   let guard = lock(&root)?;
+   let guard = lock(&root, LAUNCH_LOCK, Duration::ZERO)?;
    Ok((root, guard))
 }
 
@@ -199,29 +220,38 @@ fn label(root: &Path) -> String {
    }
 }
 
-fn state(root: &Path) -> Result<ClientState> {
+fn state(root: &Path, snapshot: &windows::Snapshot) -> Result<ClientState> {
    if !registered(root)? {
       return Err(PROFILE);
    }
    let private = root.join("Local");
-   let image = private.join("DiscordPhoenix/client").join(EXE);
-   if windows::in_use(&image)? {
-      return windows::window_state(&image);
+   let data = private.join("DiscordPhoenix");
+   let app = data.join("client");
+   let runtime = private.join(HOME);
+   for directory in [&private, &data, &app, &runtime] {
+      plain(directory, true)?;
    }
-   if windows::in_use(&private.join(HOME).join(LAUNCHER))? {
+   if let Some((_, state)) = snapshot.client(&app) {
+      return Ok(state);
+   }
+   if snapshot.launcher(&runtime.join(LAUNCHER)) {
       return Ok(ClientState::Starting);
    }
-   let lock_path = root.join("launch.lock");
-   if plain(&lock_path, false)? {
-      let file = File::open(lock_path).map_err(|_| PROFILE)?;
-      if file.try_lock_shared().is_err() {
-         return Ok(ClientState::Starting);
+   for name in [LAUNCH_LOCK, WRITE_LOCK] {
+      let lock_path = root.join(name);
+      if plain(&lock_path, false)? {
+         let file = File::open(lock_path).map_err(|_| PROFILE)?;
+         match file.try_lock_shared() {
+            Ok(()) => (),
+            Err(fs::TryLockError::WouldBlock) => return Ok(ClientState::Starting),
+            Err(fs::TryLockError::Error(_)) => return Err(PROFILE),
+         }
       }
    }
    Ok(ClientState::Closed)
 }
 
-fn inventory(local: &Path, current: u32) -> Result<Vec<Client>> {
+fn inventory(local: &Path, current: u32, snapshot: &windows::Snapshot) -> Result<Vec<Client>> {
    let mut clients = vec![Client {
       number:  1,
       label:   "Main".into(),
@@ -229,12 +259,11 @@ fn inventory(local: &Path, current: u32) -> Result<Vec<Client>> {
       state:   if current == 1 {
          ClientState::Open
       } else {
-         let image = local.join("DiscordPhoenix/app").join(EXE);
-         if windows::in_use(&image)? {
-            windows::window_state(&image)?
-         } else {
-            ClientState::Closed
-         }
+         super::main_origin(local, current).map_or(ClientState::Unavailable, |main| {
+            snapshot
+               .client(&main.app)
+               .map_or(ClientState::Closed, |(_, state)| state)
+         })
       },
    }];
    let parent = local.join(PROFILES);
@@ -245,7 +274,7 @@ fn inventory(local: &Path, current: u32) -> Result<Vec<Client>> {
             continue;
          };
          let root = item.path();
-         let state = state(&root).unwrap_or(ClientState::Unavailable);
+         let state = state(&root, snapshot).unwrap_or(ClientState::Unavailable);
          clients.push(Client {
             number: n,
             label: if state == ClientState::Unavailable {
@@ -265,7 +294,7 @@ fn inventory(local: &Path, current: u32) -> Result<Vec<Client>> {
 /// Called on a worker only when the user opens or refreshes Clients.
 pub fn list() -> Result<Vec<Client>> {
    let (local, current) = context()?;
-   inventory(&local, current)
+   inventory(&local, current, &windows::Snapshot::capture()?)
 }
 
 #[cfg(test)]
@@ -306,14 +335,15 @@ mod tests {
       assert_eq!(set_name(&f.0, 2, "mix\nup"), Err(BAD_NAME));
       assert_eq!(set_name(&f.0, 2, &"😀".repeat(33)), Err(BAD_NAME));
       assert_eq!(set_name(&f.0, 1, "Main"), Err(PROFILE));
-      let rows = inventory(&f.0, 2).unwrap();
+      let snapshot = windows::Snapshot::default();
+      let rows = inventory(&f.0, 2, &snapshot).unwrap();
       assert_eq!(rows.len(), 3);
       assert_eq!(rows[1].state, ClientState::Starting);
       assert!(rows[1].current);
       assert_eq!(rows[1].label, "Studio");
       drop(lock);
       set_name(&f.0, 2, "").unwrap();
-      assert_eq!(state(&second), Ok(ClientState::Closed));
+      assert_eq!(state(&second, &snapshot), Ok(ClientState::Closed));
       assert_eq!(label(&second), "");
    }
 
@@ -336,5 +366,24 @@ mod tests {
       roots.sort();
       roots.dedup();
       assert_eq!(roots.len(), 12);
+   }
+
+   #[test]
+   fn lists_large_libraries_from_one_snapshot() {
+      let f = Fixture::new();
+      for number in 2..=121 {
+         drop(claim(&f.0, Some(number)).unwrap());
+      }
+      let last = f.0.join(PROFILES).join(folder(121).unwrap());
+      let _starting = write_lock(&last, Duration::ZERO).unwrap();
+      let rows = inventory(&f.0, 1, &windows::Snapshot::default()).unwrap();
+      assert_eq!(rows.len(), 121);
+      assert!(rows[0].current);
+      for (number, row) in (2..121).zip(&rows[1..120]) {
+         assert_eq!(row.number, number);
+         assert_eq!(row.state, ClientState::Closed);
+      }
+      assert_eq!(rows[120].number, 121);
+      assert_eq!(rows[120].state, ClientState::Starting);
    }
 }

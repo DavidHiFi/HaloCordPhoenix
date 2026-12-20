@@ -1,10 +1,15 @@
 //! Identify the native client and its runtime by their full paths.
 use std::{
-   ffi::OsString,
+   collections::HashMap,
+   ffi::{
+      OsStr,
+      OsString,
+   },
    os::windows::ffi::OsStringExt,
    path::{
       Component,
       Path,
+      PathBuf,
       Prefix,
    },
 };
@@ -12,6 +17,7 @@ use std::{
 use windows_sys::Win32::{
    Foundation::{
       CloseHandle,
+      ERROR_INSUFFICIENT_BUFFER,
       ERROR_NO_MORE_FILES,
       GetLastError,
       HANDLE,
@@ -48,6 +54,14 @@ use windows_sys::Win32::{
    },
 };
 
+use super::{
+   ClientState,
+   LAUNCHER,
+   Result,
+   START,
+   is_client_name,
+};
+
 struct Search<'a> {
    image:            &'a Path,
    expected_runtime: Option<&'a Path>,
@@ -55,25 +69,23 @@ struct Search<'a> {
    hidden:           HWND,
 }
 
+impl Search<'_> {
+   fn matches_image(&self, image: &Path) -> bool {
+      same_path(image, self.image)
+   }
+}
+
 unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> i32 {
    // SAFETY: Enumeration is synchronous and the caller owns Search throughout.
    let search = unsafe { &mut *(context as *mut Search<'_>) };
-   let mut owner = 0;
-   let mut class = [0_u16; 64];
-   // SAFETY: The OS supplied the handle and the buffer has 64 units.
-   let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), 64) };
-   // Match the same class as runtime-desktop's native window integration.
-   if len != 11 || !class[..11].iter().copied().eq("Zed::Window".encode_utf16()) {
+   let Some(owner) = native_window_owner(window) else {
       return 1;
-   }
+   };
    // SAFETY: The OS supplied the handle. This query does not activate it.
    if search.expected_runtime.is_some() && unsafe { IsWindowVisible(window) } == 0 {
       return 1;
    }
-   // SAFETY: The query tolerates a window closing during enumeration.
-   if unsafe { GetWindowThreadProcessId(window, &raw mut owner) } != 0
-      && matches_process(owner, search.image, search.expected_runtime)
-   {
+   if matches_process(owner, search) {
       // SAFETY: Recheck visibility after checking the process and modules.
       if unsafe { IsWindowVisible(window) } != 0 {
          search.visible = true;
@@ -84,7 +96,20 @@ unsafe extern "system" fn inspect(window: HWND, context: LPARAM) -> i32 {
    1
 }
 
-fn matches_process(owner: u32, image: &Path, expected_runtime: Option<&Path>) -> bool {
+fn native_window_owner(window: HWND) -> Option<u32> {
+   let mut owner = 0;
+   let mut class = [0_u16; 64];
+   // SAFETY: The OS supplied the handle and the buffer has 64 units.
+   let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), 64) };
+   // Match the same class as runtime-desktop's native window integration.
+   if len != 11 || !class[..11].iter().copied().eq("Zed::Window".encode_utf16()) {
+      return None;
+   }
+   // SAFETY: The query tolerates a window closing during enumeration.
+   (unsafe { GetWindowThreadProcessId(window, &raw mut owner) } != 0).then_some(owner)
+}
+
+fn matches_process(owner: u32, search: &Search<'_>) -> bool {
    // SAFETY: Query-only access, never a process write or a window activation.
    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, owner) };
    if process.is_null() {
@@ -92,21 +117,32 @@ fn matches_process(owner: u32, image: &Path, expected_runtime: Option<&Path>) ->
    }
    // Keep the process handle alive while taking its module snapshot so its
    // process ID cannot be reused between queries.
-   let matches = matches_image(process, image)
-      && expected_runtime.is_none_or(|runtime| has_loaded_runtime(owner, runtime));
+   let matches = process_image(process).is_some_and(|path| search.matches_image(&path))
+      && search
+         .expected_runtime
+         .is_none_or(|runtime| has_loaded_runtime(owner, runtime));
    // SAFETY: Release the query handle opened above exactly once.
    unsafe { CloseHandle(process) };
    matches
 }
 
-fn matches_image(process: HANDLE, image: &Path) -> bool {
+fn process_image(process: HANDLE) -> Option<PathBuf> {
    let mut buffer = [0_u16; 1024];
    let mut len = 1024;
    // SAFETY: The process handle is live and len starts at the buffer's
    // capacity.
-   let read =
-      unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &raw mut len) } != 0;
-   read && matches_path(&buffer[..len as usize], image)
+   if unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &raw mut len) } != 0 {
+      return Some(OsString::from_wide(&buffer[..len as usize]).into());
+   }
+   // SAFETY: Read the last error from the failed image query above.
+   if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
+      return None;
+   }
+   let mut len = 32_768;
+   let mut buffer = vec![0_u16; len as usize];
+   // SAFETY: The process handle is live and the heap buffer holds len units.
+   (unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &raw mut len) } != 0)
+      .then(|| OsString::from_wide(&buffer[..len as usize]).into())
 }
 
 fn has_loaded_runtime(owner: u32, expected_runtime: &Path) -> bool {
@@ -154,8 +190,11 @@ fn matches_module(entry: &MODULEENTRY32W, owner: u32, expected_runtime: &Path) -
 }
 
 fn matches_path(reported: &[u16], expected: &Path) -> bool {
-   let reported = OsString::from_wide(reported);
-   let mut reported = Path::new(&reported).components();
+   same_path(Path::new(&OsString::from_wide(reported)), expected)
+}
+
+fn same_path(reported: &Path, expected: &Path) -> bool {
+   let mut reported = reported.components();
    let mut expected = expected.components();
    let (Some(Component::Prefix(left)), Some(Component::Prefix(right))) =
       (reported.next(), expected.next())
@@ -167,7 +206,7 @@ fn matches_path(reported: &[u16], expected: &Path) -> bool {
       (
          Prefix::Disk(left) | Prefix::VerbatimDisk(left),
          Prefix::Disk(right) | Prefix::VerbatimDisk(right),
-      ) => left == right,
+      ) => left.eq_ignore_ascii_case(&right),
       (
          Prefix::UNC(left_host, left_share) | Prefix::VerbatimUNC(left_host, left_share),
          Prefix::UNC(right_host, right_share) | Prefix::VerbatimUNC(right_host, right_share),
@@ -176,35 +215,130 @@ fn matches_path(reported: &[u16], expected: &Path) -> bool {
       },
       _ => left.as_os_str().eq_ignore_ascii_case(right.as_os_str()),
    };
-   same_prefix
-      && reported
-         .as_path()
-         .as_os_str()
-         .eq_ignore_ascii_case(expected.as_path().as_os_str())
+   if !same_prefix {
+      return false;
+   }
+   loop {
+      match (reported.next(), expected.next()) {
+         (None, None) => return true,
+         (Some(left), Some(right))
+            if left == right
+               || matches!((left, right), (Component::Normal(a), Component::Normal(b)) if a.eq_ignore_ascii_case(b)) =>
+            {},
+         _ => return false,
+      }
+   }
 }
 
-/// A hidden client, a launcher waiting for exit or a process still starting
-/// owns its profile even before there is an HWND.
-pub(super) fn in_use(image: &Path) -> super::Result<bool> {
-   let name = image.file_name().ok_or(super::PROFILE)?;
+fn nested_client_app(app: &Path) -> Option<PathBuf> {
+   // The secondary launcher resolves client/app before client itself.
+   app.file_name()
+      .filter(|name| name.eq_ignore_ascii_case("client"))
+      .map(|_| app.join("app"))
+}
+
+fn is_client_in(image: &Path, app: &Path) -> bool {
+   image.file_name().is_some_and(is_client_name)
+      && image.parent().is_some_and(|parent| same_path(parent, app))
+}
+
+struct Process {
+   image: PathBuf,
+   state: ClientState,
+}
+
+#[derive(Default)]
+pub(super) struct Snapshot {
+   processes:        HashMap<u32, Process>,
+   unreadable_image: bool,
+}
+
+impl Snapshot {
+   pub(super) fn capture() -> Result<Self> {
+      let mut found =
+         processes(|name| name.eq_ignore_ascii_case(LAUNCHER) || is_client_name(name))?;
+      // SAFETY: EnumWindows passes the pointer to this stack value
+      // synchronously.
+      if unsafe { EnumWindows(Some(collect_window), (&raw mut found) as LPARAM) } == 0 {
+         return Err(START);
+      }
+      Ok(found)
+   }
+
+   pub(super) fn client(&self, app: &Path) -> Option<(&Path, ClientState)> {
+      let nested = nested_client_app(app);
+      self
+         .processes
+         .values()
+         .filter(|process| {
+            is_client_in(&process.image, app)
+               || nested
+                  .as_deref()
+                  .is_some_and(|app| is_client_in(&process.image, app))
+         })
+         .max_by_key(|process| {
+            match process.state {
+               ClientState::Open => 2,
+               ClientState::Hidden => 1,
+               _ => 0,
+            }
+         })
+         .map(|process| (process.image.as_path(), process.state))
+   }
+
+   pub(super) fn launcher(&self, path: &Path) -> bool {
+      self
+         .processes
+         .values()
+         .any(|proc| same_path(&proc.image, path))
+   }
+
+   /// A write needs a positive answer when ruling out active processes.
+   pub(super) const fn require_readable_images(&self) -> Result<()> {
+      if self.unreadable_image {
+         Err(START)
+      } else {
+         Ok(())
+      }
+   }
+}
+
+unsafe extern "system" fn collect_window(window: HWND, context: LPARAM) -> i32 {
+   // SAFETY: Enumeration is synchronous and capture owns the snapshot.
+   let found = unsafe { &mut *(context as *mut Snapshot) };
+   if let Some(owner) = native_window_owner(window)
+      && let Some(process) = found.processes.get_mut(&owner)
+   {
+      // SAFETY: The OS supplied the handle. Visibility is a read-only query.
+      if unsafe { IsWindowVisible(window) } != 0 {
+         process.state = ClientState::Open;
+      } else if process.state == ClientState::Starting {
+         process.state = ClientState::Hidden;
+      }
+   }
+   1
+}
+
+fn processes(include: impl Fn(&OsStr) -> bool) -> Result<Snapshot> {
    let mut entry = PROCESSENTRY32W {
-      dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).map_err(|_| super::START)?,
+      dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).map_err(|_| START)?,
       ..Default::default()
    };
    // SAFETY: This snapshot contains process metadata only.
    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
    if snapshot == INVALID_HANDLE_VALUE {
-      return Err(super::START);
+      return Err(START);
    }
+   let mut found = Snapshot::default();
    // SAFETY: The snapshot is valid and the struct carries its ABI size.
    let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) };
    let result = loop {
       if more == 0 {
          // SAFETY: Immediately read the last enumeration result on this thread.
          break if unsafe { GetLastError() } == ERROR_NO_MORE_FILES {
-            Ok(false)
+            Ok(found)
          } else {
-            Err(super::START)
+            Err(START)
          };
       }
       let end = entry
@@ -212,10 +346,8 @@ pub(super) fn in_use(image: &Path) -> super::Result<bool> {
          .iter()
          .position(|c| *c == 0)
          .unwrap_or(entry.szExeFile.len());
-      if OsString::from_wide(&entry.szExeFile[..end]).eq_ignore_ascii_case(name)
-         && matches_process(entry.th32ProcessID, image, None)
-      {
-         break Ok(true);
+      if include(&OsString::from_wide(&entry.szExeFile[..end])) {
+         found.read_process(entry.th32ProcessID);
       }
       // SAFETY: Same snapshot and entry, still live.
       more = unsafe { Process32NextW(snapshot, &raw mut entry) };
@@ -223,6 +355,30 @@ pub(super) fn in_use(image: &Path) -> super::Result<bool> {
    // SAFETY: Release our snapshot exactly once.
    unsafe { CloseHandle(snapshot) };
    result
+}
+
+impl Snapshot {
+   fn read_process(&mut self, owner: u32) {
+      // SAFETY: A read-only query handle to a process from the snapshot.
+      let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, owner) };
+      if process.is_null() {
+         // The process might have exited and started its successor since the
+         // snapshot. Do not conclude that the profile is idle on this sample.
+         self.unreadable_image = true;
+         return;
+      }
+      let image = process_image(process);
+      // SAFETY: Release the query handle exactly once.
+      unsafe { CloseHandle(process) };
+      if let Some(image) = image {
+         self.processes.insert(owner, Process {
+            image,
+            state: ClientState::Starting,
+         });
+      } else {
+         self.unreadable_image = true;
+      }
+   }
 }
 
 fn locate<'a>(image: &'a Path, expected_runtime: Option<&'a Path>) -> super::Result<Search<'a>> {
@@ -245,21 +401,10 @@ pub(super) fn running(image: &Path) -> super::Result<bool> {
    Ok(locate(image, None)?.visible)
 }
 
-/// The exact native image has a visible window and the requested runtime
-/// loaded.
+/// A visible window runs the exact prepared image with the requested runtime.
+/// Nested images still count as busy during inventory and duplicate checks.
 pub(super) fn ready(image: &Path, expected_runtime: &Path) -> super::Result<bool> {
    Ok(locate(image, Some(expected_runtime))?.visible)
-}
-
-pub(super) fn window_state(image: &Path) -> super::Result<super::ClientState> {
-   let found = locate(image, None)?;
-   Ok(if found.visible {
-      super::ClientState::Open
-   } else if found.hidden.is_null() {
-      super::ClientState::Starting
-   } else {
-      super::ClientState::Hidden
-   })
 }
 
 /// A user launching a second time after Close may have a tray-only window.
@@ -285,6 +430,139 @@ pub(super) fn reopen_tray(image: &Path) -> super::Result<bool> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn snapshot_distinguishes_a_rollback_client_and_launcher_by_profile_path() {
+      let entry = |image: &str, state| {
+         Process {
+            image: image.into(),
+            state,
+         }
+      };
+      let snapshot = Snapshot {
+         processes:        HashMap::from([
+            (
+               42,
+               entry(
+                  r"C:\Profiles\Native\Local\DiscordPhoenix\client\Discord.exe",
+                  ClientState::Hidden,
+               ),
+            ),
+            (
+               43,
+               entry(
+                  r"C:\Profiles\Native-3\Local\DiscordPhoenix\client\DiscordDevelopment.exe",
+                  ClientState::Open,
+               ),
+            ),
+            (
+               44,
+               entry(
+                  &format!(r"C:\Profiles\Native\Local\Runtime\{LAUNCHER}"),
+                  ClientState::Starting,
+               ),
+            ),
+            (
+               45,
+               entry(
+                  r"C:\Profiles\Native-4\Local\DiscordPhoenix\client\Other.exe",
+                  ClientState::Open,
+               ),
+            ),
+         ]),
+         unreadable_image: false,
+      };
+      let state = |app: &str| snapshot.client(Path::new(app)).map(|(_, state)| state);
+      assert_eq!(
+         state("c:/profiles/Native/Local/DiscordPhoenix/client"),
+         Some(ClientState::Hidden)
+      );
+      assert_eq!(
+         state("C:/Profiles/Native-3/Local/DiscordPhoenix/client"),
+         Some(ClientState::Open)
+      );
+      assert_eq!(
+         state("C:/Profiles/Native-4/Local/DiscordPhoenix/client"),
+         None
+      );
+      assert!(snapshot.launcher(&Path::new("C:/Profiles/Native/Local/Runtime").join(LAUNCHER)));
+      assert!(!snapshot.launcher(&Path::new("C:/Profiles/Native-3/Local/Runtime").join(LAUNCHER)));
+   }
+
+   #[test]
+   fn snapshot_sees_nested_client_in_each_window_state() {
+      let app = Path::new(r"c:\profiles\Native\Local\DiscordPhoenix\client");
+      let nested = Path::new(r"\\?\C:\Profiles\Native\Local\DiscordPhoenix\CLIENT\APP\Discord.exe");
+      let other_app = Path::new(r"C:\Profiles\Native-3\Local\DiscordPhoenix\client");
+      for state in [
+         ClientState::Starting,
+         ClientState::Hidden,
+         ClientState::Open,
+      ] {
+         let snapshot = Snapshot {
+            processes: HashMap::from([(42, Process {
+               image: nested.into(),
+               state,
+            })]),
+            ..Snapshot::default()
+         };
+         assert_eq!(snapshot.client(app), Some((nested, state)));
+         assert_eq!(snapshot.client(other_app), None);
+      }
+   }
+
+   #[test]
+   fn snapshot_rejects_other_nested_locations_and_executables() {
+      let app = Path::new(r"C:\Profiles\Native\Local\DiscordPhoenix\client");
+      for relative in [
+         r"app-old\Discord.exe",
+         r"app\modules\DiscordDevelopment.exe",
+         r"app\Other.exe",
+      ] {
+         let snapshot = Snapshot {
+            processes: HashMap::from([(42, Process {
+               image: app.join(relative),
+               state: ClientState::Open,
+            })]),
+            ..Snapshot::default()
+         };
+         assert_eq!(snapshot.client(app), None, "{relative}");
+      }
+   }
+
+   #[test]
+   fn readiness_rejects_a_stale_nested_rollback_image() {
+      let app = Path::new(r"C:\Profiles\Native\Local\DiscordPhoenix\client");
+      let prepared = app.join("DiscordDevelopment.exe");
+      let nested = app.join(r"app\Discord.exe");
+      let runtime = Path::new(r"C:\Profiles\Native\Local\Runtime\phoenix.dll");
+      let mut search = Search {
+         image:            &prepared,
+         expected_runtime: Some(runtime),
+         visible:          false,
+         hidden:           std::ptr::null_mut(),
+      };
+      assert!(search.matches_image(&prepared));
+      assert!(!search.matches_image(&nested));
+      assert!(!search.matches_image(&app.join(r"app\Other.exe")));
+      assert!(!search.matches_image(Path::new(
+         r"C:\Profiles\Native-3\Local\DiscordPhoenix\client\app\Discord.exe"
+      )));
+
+      // Reopening a tray window must still use the exact observed image.
+      search.expected_runtime = None;
+      search.image = &nested;
+      assert!(search.matches_image(&nested));
+      assert!(!search.matches_image(&prepared));
+   }
+
+   #[test]
+   fn process_inventory_sees_its_windowless_test_process() {
+      let exe = std::env::current_exe().unwrap();
+      let snapshot = processes(|name| name.eq_ignore_ascii_case(exe.file_name().unwrap())).unwrap();
+      assert!(snapshot.launcher(&exe));
+      assert!(!snapshot.launcher(&exe.join("different").join(exe.file_name().unwrap())));
+   }
 
    #[test]
    fn module_must_match_the_window_owner_and_full_runtime_path() {

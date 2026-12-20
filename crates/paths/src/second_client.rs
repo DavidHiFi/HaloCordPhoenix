@@ -2,6 +2,7 @@
 //! Discord state. Every profile has independent data and launch locks.
 use std::{
    env,
+   ffi::OsStr,
    fs::{
       self,
       File,
@@ -29,8 +30,11 @@ use crate::{
 };
 
 mod appearance;
+mod origin;
 mod preferences;
 mod profiles;
+mod sources;
+mod testcord;
 mod windows;
 
 pub use profiles::{
@@ -51,7 +55,13 @@ const SECOND: &str = "HALOCORD_SECONDARY";
 /// Applied on both first launch and native relaunch.
 pub const FLAGS: [&str; 3] = ["--multi-instance", "--start-inactive", "--no-tray"];
 const MARK: &str = "native-profile-v1";
-const EXE: &str = "DiscordDevelopment.exe";
+const PACKAGING: &str = "discord-packaging.json";
+const CLIENT_NAMES: [&str; 4] = [
+   "Discord.exe",
+   "DiscordDevelopment.exe",
+   "DiscordCanary.exe",
+   "DiscordPTB.exe",
+];
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[must_use]
@@ -75,6 +85,49 @@ fn directory(path: &Path) -> Result<()> {
       return Err(PROFILE);
    }
    Ok(())
+}
+
+fn allowed_client_name(name: &OsStr) -> Option<&'static str> {
+   CLIENT_NAMES
+      .into_iter()
+      .find(|allowed| name.eq_ignore_ascii_case(allowed))
+}
+
+fn is_client_name(name: &OsStr) -> bool {
+   allowed_client_name(name).is_some()
+}
+
+fn source_client_name(app: &Path) -> Result<&'static str> {
+   let packaging = app.join(PACKAGING);
+   if plain(&packaging, false)? {
+      let manifest = fs::read_to_string(packaging).map_err(|_| INSTALL)?;
+      // Use the same literal field the launcher reads. Only known bare names
+      // can become paths, even when the package names another executable.
+      if let Some((_, rest)) = manifest.split_once("\"runtime_executable\"") {
+         let name = rest
+            .trim_start()
+            .strip_prefix(':')
+            .ok_or(INSTALL)?
+            .trim_start()
+            .strip_prefix('"')
+            .ok_or(INSTALL)?;
+         let name = allowed_client_name(OsStr::new(name.split_once('"').ok_or(INSTALL)?.0))
+            .ok_or(INSTALL)?;
+         return if plain(&app.join(name), false)? {
+            Ok(name)
+         } else {
+            Err(INSTALL)
+         };
+      }
+   }
+   // Older packages such as build 2498 do not name the executable.
+   let mut found = None;
+   for name in CLIENT_NAMES {
+      if plain(&app.join(name), false)? && found.replace(name).is_some() {
+         return Err(INSTALL);
+      }
+   }
+   found.ok_or(INSTALL)
 }
 
 // A new file in the destination directory is renamed only after the copy
@@ -108,7 +161,7 @@ fn mirror_file(from: &Path, to: &Path) -> Result<()> {
    fs::rename(temp, to).map_err(|_| COPY)
 }
 
-fn program_files(from: &Path, to: &Path, level: usize) -> Result<()> {
+fn program_files(from: &Path, to: &Path, client: &str, level: usize) -> Result<()> {
    if !plain(from, true)? || level > 6 {
       return Err(INSTALL);
    }
@@ -116,34 +169,54 @@ fn program_files(from: &Path, to: &Path, level: usize) -> Result<()> {
    for item in fs::read_dir(from).map_err(|_| INSTALL)? {
       let item = item.map_err(|_| COPY)?;
       let name = item.file_name();
+      if level == 0 && is_client_name(&name) && !name.eq_ignore_ascii_case(client) {
+         continue;
+      }
       let path = item.path();
       if item.file_type().map_err(|_| COPY)?.is_dir() {
          if level > 0 || name == "modules" {
-            program_files(&path, &to.join(name), level + 1)?;
+            program_files(&path, &to.join(name), client, level + 1)?;
          }
       } else if matches!(
          path.extension().and_then(|s| s.to_str()),
          Some("exe" | "dll" | "kef" | "ico")
-      ) || name == "discord-packaging.json"
+      ) || name.eq_ignore_ascii_case(client)
+         || name.eq_ignore_ascii_case(PACKAGING)
          || name == "ThirdPartyNotices.html"
       {
          mirror_file(&path, &to.join(name))?;
+      }
+   }
+   if level == 0 {
+      // Don't let the private launcher's fallback pick a stale program after
+      // a build changes names or its packaging file disappears.
+      for name in CLIENT_NAMES.into_iter().filter(|&name| name != client) {
+         let stale = to.join(name);
+         if plain(&stale, false)? {
+            fs::remove_file(stale).map_err(|_| COPY)?;
+         }
+      }
+      let manifest = to.join(PACKAGING);
+      if !plain(&from.join(PACKAGING), false)? && plain(&manifest, false)? {
+         fs::remove_file(manifest).map_err(|_| COPY)?;
       }
    }
    Ok(())
 }
 
 struct Prepared {
+   number:           u32,
    command:          Command,
    image:            PathBuf,
    expected_runtime: PathBuf,
    data:             PathBuf,
+   write_guard:      File,
    _guard:           File,
 }
 
 #[cfg(test)]
 fn prepare(local: &Path) -> Result<Prepared> {
-   prepare_or_reopen(local, Some(2), false)?.ok_or(BUSY)
+   prepare_or_reopen(local, 1, Some(2), false)?.ok_or(BUSY)
 }
 
 fn runtime_source(local: &Path) -> Result<PathBuf> {
@@ -170,50 +243,66 @@ fn runtime_source(local: &Path) -> Result<PathBuf> {
    Ok(install)
 }
 
-fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<Option<Prepared>> {
+fn main_origin(local: &Path, current: u32) -> Result<origin::Origin> {
+   #[cfg(test)]
+   if current == 1 {
+      return origin::resolve_for_test(local);
+   }
+   origin::resolve(local, current)
+}
+
+fn prepare_or_reopen(
+   local: &Path,
+   current: u32,
+   number: Option<u32>,
+   reopen: bool,
+) -> Result<Option<Prepared>> {
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);
    }
-   let original = local.join("DiscordPhoenix");
-   let source = original.join("app");
-   if !plain(&original, true)?
-      || !plain(&source, true)?
-      || !plain(&source.join(EXE), false)?
-      || !plain(&source.join("discord_media.exe"), false)?
-   {
-      return Err(INSTALL);
-   }
+   let main = main_origin(local, current)?;
+   let client = main.client;
    let install = runtime_source(local)?;
 
    let (root, guard) = profiles::claim(local, number)?;
+   let number = root
+      .file_name()
+      .and_then(std::ffi::OsStr::to_str)
+      .and_then(profiles::parse)
+      .ok_or(PROFILE)?;
+   let write_guard = profiles::write_lock(&root, Duration::ZERO)?;
    let private = root.join("Local");
    let roaming = root.join("Roaming");
    let temp = root.join("Temp");
    let data = private.join("DiscordPhoenix");
    let runtime = private.join(HOME);
-   let settings = data.join("halocord");
+   let settings = data.join(crate::DATA);
    // Avoid matching primary-only watchdogs that look for DiscordPhoenix\\app.
    let app = data.join("client");
-   let image = app.join(EXE);
    for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
-      directory(dir)?;
+      plain(dir, true)?;
    }
-   if windows::in_use(&runtime.join(LAUNCHER))? {
+   let snapshot = windows::Snapshot::capture()?;
+   if snapshot.launcher(&runtime.join(LAUNCHER)) {
       return Err(BUSY);
    }
-   if windows::in_use(&image)? {
-      if reopen && windows::reopen_tray(&image)? {
+   if let Some((image, state)) = snapshot.client(&app) {
+      if reopen && state == ClientState::Hidden && windows::reopen_tray(image)? {
          return Ok(None);
       }
       return Err(BUSY);
    }
+   snapshot.require_readable_images()?;
    check_data(&data)?;
-   program_files(&source, &app, 0)?;
-   // Never let a fresh seed take precedence over a pre-migration profile.
-   // The launcher owns migration and finishes it before the following start.
-   if crate::data_dir(&data) == settings {
-      appearance::seed(&original, &settings)?;
+   appearance::recover(&settings)?;
+   for dir in [&private, &roaming, &temp, &data, &runtime, &settings, &app] {
+      directory(dir)?;
    }
+   // Resolve the profile before setting PHOENIX_HOME, even for an older
+   // installed launcher. A partial migration must never look like a new login.
+   migrate_private(&data)?;
+   program_files(&main.app, &app, client, 0)?;
+   appearance::seed(&main.data, &settings)?;
    for name in [LAUNCHER, "phoenix.dll", "version.txt"] {
       if name != "version.txt" || plain(&install.join(name), false)? {
          mirror_file(&install.join(name), &runtime.join(name))?;
@@ -239,6 +328,7 @@ fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<
    command
       .current_dir(&runtime)
       .env(SECOND, "1")
+      .env(origin::MAIN_APP, &main.app)
       .env("LOCALAPPDATA", &private)
       .env("APPDATA", &roaming)
       .env("TEMP", &temp)
@@ -256,12 +346,22 @@ fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<
       .stdout(Stdio::null())
       .stderr(Stdio::null());
    Ok(Some(Prepared {
+      number,
       command,
-      image,
+      image: app.join(client),
       expected_runtime: runtime.join("phoenix.dll"),
       data,
+      write_guard,
       _guard: guard,
    }))
+}
+
+fn migrate_private(data: &Path) -> Result<()> {
+   crate::move_data(data).map_err(|_| PROFILE)?;
+   if crate::data_dir(data) != data.join(crate::DATA) {
+      return Err(PROFILE);
+   }
+   check_data(data)
 }
 
 fn check_data(data: &Path) -> Result<()> {
@@ -274,6 +374,7 @@ fn check_data(data: &Path) -> Result<()> {
       "voice-data",
       "logs",
       "sunbird",
+      "halocord",
       "halocord/plugins",
       "halocord/storage",
       "halocord/themes",
@@ -281,14 +382,23 @@ fn check_data(data: &Path) -> Result<()> {
    ] {
       plain(&data.join(name), true)?;
    }
+   for name in ["app.lock", "app.port"] {
+      plain(&data.join(name), false)?;
+   }
+   // Regular hard links are not reparse points. Keep access grants and
+   // login files local even if another profile's file was linked here.
    for name in [
       "accounts.json",
       "session.json",
-      "app.lock",
-      "app.port",
       "device_prefs.json",
+      "halocord/native.json",
+      "halocord/plugins.json",
+      "halocord/themes.json",
+      "halocord/account-buttons.conf",
+      "halocord/plugin-sources.json",
+      "halocord/repos.json",
    ] {
-      plain(&data.join(name), false)?;
+      crate::file_guard(&data.join(name)).map_err(|_| PROFILE)?;
    }
    Ok(())
 }
@@ -303,33 +413,133 @@ pub fn copy_panel(number: u32) -> Result<()> {
    copy_panel_from(&base, number)
 }
 
-fn copy_panel_from(base: &Path, number: u32) -> Result<()> {
-   let (root, _guard) = profiles::existing(base, number)?;
+/// Serialise a private launcher, including a native restart, with profile
+/// edits. Keep the returned file alive until the launcher has started the
+/// native client.
+pub fn lock_for_launch() -> Result<File> {
+   let root = profiles::launch_root()?;
+   let guard = profiles::write_lock(&root, Duration::from_secs(10))?;
    let local = root.join("Local");
    let data = local.join("DiscordPhoenix");
-   let source = base.join("DiscordPhoenix");
-   for dir in [
-      &local,
-      &source,
-      &data,
-      &local.join(HOME),
-      &data.join("client"),
-      &data.join(crate::DATA),
-   ] {
+   let settings = data.join(crate::DATA);
+   for dir in [&local, &data, &settings] {
       if !plain(dir, true)? {
          return Err(PROFILE);
       }
    }
-   if windows::in_use(&local.join(HOME).join(LAUNCHER))?
-      || windows::in_use(&data.join("client").join(EXE))?
-   {
+   check_data(&data)?;
+   appearance::recover(&settings)?;
+   migrate_private(&data)?;
+   Ok(guard)
+}
+
+fn copy_panel_from(base: &Path, number: u32) -> Result<()> {
+   let main = main_origin(base, 1)?;
+   if !plain(&main.data, true)? {
+      return Err(PROFILE);
+   }
+   with_closed_peer(base, number, |settings| {
+      appearance::copy_panel(&main.data, settings)
+   })
+}
+
+fn with_closed_peer<T>(
+   base: &Path,
+   number: u32,
+   action: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+   let (root, _guard) = profiles::existing(base, number)?;
+   let _write_guard = profiles::write_lock(&root, Duration::ZERO)?;
+   let local = root.join("Local");
+   let data = local.join("DiscordPhoenix");
+   let runtime = local.join(HOME);
+   let app = data.join("client");
+   let settings = data.join(crate::DATA);
+   for dir in [&local, &data, &runtime, &app, &settings] {
+      if !plain(dir, true)? {
+         return Err(PROFILE);
+      }
+   }
+   let snapshot = windows::Snapshot::capture()?;
+   if snapshot.launcher(&runtime.join(LAUNCHER)) || snapshot.client(&app).is_some() {
       return Err(BUSY);
    }
+   snapshot.require_readable_images()?;
    check_data(&data)?;
-   if crate::data_dir(&data) != data.join(crate::DATA) {
+   if crate::data_dir(&data) != settings {
       return Err("Open this profile once to finish its upgrade, then close it and try again.");
    }
-   appearance::copy_panel(&source, &data.join(crate::DATA))
+   appearance::recover(&settings)?;
+   action(&settings)
+}
+
+/// Validate a `TestCord` JSON export without displaying its contents.
+///
+/// Writing requires an explicit profile number and a closed destination.
+/// Counts supported preferences, including any already set.
+pub fn import_panel(path: &Path, number: u32, apply: bool) -> Result<usize> {
+   let (local, current) = profiles::context()?;
+   if current != 1 || number == 0 {
+      return Err(PROFILE);
+   }
+   import_from(&local, path, number, apply)
+}
+
+fn import_from(base: &Path, path: &Path, number: u32, apply: bool) -> Result<usize> {
+   const BAD_EXPORT: &str =
+      "Use a TestCord settings JSON file with supported Panel Layout options.";
+   const MAX_EXPORT: u64 = 32 * 1024 * 1024;
+   let _source = crate::file_guard(path)
+      .map_err(|_| BAD_EXPORT)?
+      .ok_or(BAD_EXPORT)?;
+   let input = File::open(path).map_err(|_| BAD_EXPORT)?;
+   if input.metadata().map_err(|_| BAD_EXPORT)?.len() > MAX_EXPORT {
+      return Err(BAD_EXPORT);
+   }
+   let mut bytes = Vec::new();
+   io::Read::read_to_end(&mut io::Read::take(input, MAX_EXPORT + 1), &mut bytes)
+      .map_err(|_| BAD_EXPORT)?;
+   if u64::try_from(bytes.len()).map_err(|_| BAD_EXPORT)? > MAX_EXPORT {
+      return Err(BAD_EXPORT);
+   }
+   let settings = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+      .map_err(|_| BAD_EXPORT)?;
+   let incoming = testcord::convert(&settings).ok_or(BAD_EXPORT)?;
+   let approved =
+      preferences::plugin_settings(&serde_json::json!({"settings":{"hc-panel-layout":incoming}}));
+   let values = approved["hc-panel-layout"]
+      .as_object()
+      .filter(|v| !v.is_empty())
+      .ok_or(BAD_EXPORT)?;
+   if !apply {
+      return Ok(values.len());
+   }
+   if number == 1 {
+      let main = main_origin(base, 1)?;
+      if !plain(&main.data, true)? {
+         return Err(PROFILE);
+      }
+      for name in [crate::DATA, crate::LEGACY_DATA] {
+         plain(&main.data.join(name), true)?;
+      }
+      let dest = crate::data_dir(&main.data);
+      if !plain(&dest, true)? {
+         return Err(PROFILE);
+      }
+      let _guard = profiles::write_lock(&dest, Duration::ZERO)?;
+      let snapshot = windows::Snapshot::capture()?;
+      snapshot.require_readable_images()?;
+      if snapshot.client(&main.app).is_some()
+         || snapshot.launcher(&base.join(HOME).join(LAUNCHER))
+         || snapshot.launcher(&base.join(crate::LEGACY_HOME).join(crate::LEGACY_LAUNCHER))
+      {
+         return Err(BUSY);
+      }
+      appearance::import_panel(&dest, values)?;
+   } else {
+      with_closed_peer(base, number, |dest| appearance::import_panel(dest, values))?;
+   }
+   Ok(values.len())
 }
 
 /// Keep the creation lock until the native client owns a window. The launcher
@@ -341,17 +551,26 @@ pub fn open(prepare_only: bool) -> Result<()> {
 /// Reuse a named native profile or allocate a new one with `None`.
 /// The existing Start menu shortcut still selects profile two.
 pub fn open_profile(number: Option<u32>, prepare_only: bool) -> Result<()> {
+   open_numbered(number, prepare_only).map(drop)
+}
+
+/// Return the exact profile reserved under the launch lock, even when a
+/// gap in the profile numbers was reused.
+pub fn open_numbered(number: Option<u32>, prepare_only: bool) -> Result<u32> {
    let (base, current) = profiles::context()?;
    if number == Some(current) {
       return Err(BUSY);
    }
-   let Some(mut target) = prepare_or_reopen(&base, number, !prepare_only)? else {
-      return Ok(());
+   let Some(mut target) = prepare_or_reopen(&base, current, number, !prepare_only)? else {
+      return number.ok_or(PROFILE);
    };
    if prepare_only {
-      return Ok(());
+      return Ok(target.number);
    }
    let mut child = target.command.spawn().map_err(|_| START)?;
+   // The new launcher takes this lock for its own writes. Keep the separate
+   // launch lock through readiness so the manager cannot prepare twice.
+   drop(target.write_guard);
    let start = Instant::now();
    let mut exited = false;
    while start.elapsed() < Duration::from_secs(100) {
@@ -366,7 +585,7 @@ pub fn open_profile(number: Option<u32>, prepare_only: bool) -> Result<()> {
          && target.data.join("halocord").join("plugins").is_dir()
          && windows::ready(&target.image, &target.expected_runtime)?
       {
-         return Ok(());
+         return Ok(target.number);
       }
       std::thread::sleep(Duration::from_millis(500));
    }
@@ -382,6 +601,8 @@ mod tests {
 
    use super::*;
 
+   const EXE: &str = "DiscordDevelopment.exe";
+
    pub(super) struct Fixture(pub(super) PathBuf);
    impl Fixture {
       pub(super) fn new() -> Self {
@@ -391,9 +612,14 @@ mod tests {
          fs::create_dir(&dir).unwrap();
          let app = dir.join("DiscordPhoenix/app");
          fs::create_dir_all(&app).unwrap();
-         for name in [EXE, "discord_media.exe", "discord-packaging.json"] {
+         for name in [EXE, "discord_media.exe"] {
             fs::write(app.join(name), b"program").unwrap();
          }
+         fs::write(
+            app.join(PACKAGING),
+            br#"{"runtime_executable":"DiscordDevelopment.exe"}"#,
+         )
+         .unwrap();
          fs::create_dir(dir.join(HOME)).unwrap();
          for name in [LAUNCHER, "phoenix.dll"] {
             fs::write(dir.join(HOME).join(name), b"halocord").unwrap();
@@ -405,6 +631,78 @@ mod tests {
       fn drop(&mut self) {
          fs::remove_dir_all(&self.0).unwrap();
       }
+   }
+
+   #[test]
+   fn testcord_preview_and_apply_keep_other_settings_and_never_switch_plugins_on() {
+      let f = Fixture::new();
+      let prep = prepare(&f.0).unwrap();
+      let dest = prep.data.join("halocord/plugins.json");
+      let main = f.0.join("DiscordPhoenix/halocord");
+      fs::create_dir_all(&main).unwrap();
+      let export = f.0.join("testcord.json");
+      fs::write(&export,br#"{"settings":{"plugins":{"PanelLayout":{"iconSize":22,"other":"private","userPanelLayout":"grid2"}}},"DataStore":"private"}"#).unwrap();
+      let local=br#"{"disabled":["hc-panel-layout"],"settings":{"other":{"order":5},"hc-panel-layout":{"buttonGap":5}}}"#;
+      fs::write(&dest, local).unwrap();
+      assert_eq!(import_from(&f.0, &export, 2, false), Ok(2));
+      assert_eq!(import_from(&f.0, &export, 2, true), Err(BUSY));
+      assert_eq!(fs::read(&dest).unwrap(), local);
+      drop(prep);
+      for _ in 0..2 {
+         assert_eq!(import_from(&f.0, &export, 2, true), Ok(2));
+      }
+      let read = |file: &Path| {
+         serde_json::from_slice::<serde_json::Value>(&fs::read(file).unwrap()).unwrap()
+      };
+      assert_eq!(
+         read(&dest),
+         serde_json::json!({"disabled":["hc-panel-layout"],"settings":{"other":{"order":5},"hc-panel-layout":{"buttonGap":5,"iconSize":22,"userPanelLayout":"grid2"}}})
+      );
+      assert_eq!(
+         fs::read(dest.with_added_extension("bak-before-testcord")).unwrap(),
+         local
+      );
+      assert!(!main.join("plugins.json").exists());
+      assert_eq!(import_from(&f.0, &export, 1, true), Ok(2));
+      assert_eq!(
+         read(&main.join("plugins.json")),
+         serde_json::json!({"settings":{"hc-panel-layout":{"iconSize":22,"userPanelLayout":"grid2"}}})
+      );
+      fs::write(&export, b"{}").unwrap();
+      assert!(import_from(&f.0, &export, 2, true).is_err());
+   }
+
+   #[test]
+   fn linked_native_consent_or_session_cannot_cross_profiles() {
+      let f = Fixture::new();
+      let data = prepare(&f.0).unwrap().data;
+      let outside = f.0.join("other.json");
+      fs::write(&outside, b"{}").unwrap();
+      for file in ["halocord/native.json", "session.json", "accounts.json"] {
+         let dest = data.join(file);
+         fs::hard_link(&outside, &dest).unwrap();
+         assert_eq!(prepare(&f.0).err(), Some(PROFILE), "{file}");
+         fs::remove_file(dest).unwrap();
+      }
+      assert_eq!(fs::read(outside).unwrap(), b"{}");
+   }
+
+   #[test]
+   fn failed_private_migration_blocks_start_and_is_retryable() {
+      let f = Fixture::new();
+      let data = prepare(&f.0).unwrap().data;
+      let old = data.join("sunbird");
+      fs::create_dir(&old).unwrap();
+      let approved = f.0.join("outside.json");
+      fs::write(&approved, b"{}").unwrap();
+      let linked = old.join("native.json");
+      fs::hard_link(&approved, &linked).unwrap();
+      assert_eq!(prepare(&f.0).err(), Some(PROFILE));
+      assert_eq!(crate::data_dir(&data), old);
+      assert!(!data.join("halocord/native.json").exists());
+      fs::remove_file(linked).unwrap();
+      drop(prepare(&f.0).unwrap());
+      assert_eq!(crate::data_dir(&data), data.join("halocord"));
    }
 
    #[test]
@@ -498,9 +796,58 @@ mod tests {
    }
 
    #[test]
-   fn windowless_process_is_busy_only_at_its_own_path() {
-      let exe = env::current_exe().unwrap();
-      assert!(windows::in_use(&exe).unwrap());
-      assert!(!windows::in_use(&exe.join("different").join(exe.file_name().unwrap())).unwrap());
+   fn opens_rollback_packages_and_removes_stale_program_names() {
+      let f = Fixture::new();
+      let app = f.0.join("DiscordPhoenix/app");
+      let first = prepare(&f.0).unwrap();
+      let private = first.image.parent().unwrap().to_owned();
+      drop(first);
+      fs::remove_file(app.join(PACKAGING)).unwrap();
+      fs::rename(app.join(EXE), app.join("Discord.exe")).unwrap();
+      let rollback = prepare(&f.0).unwrap();
+      assert_eq!(rollback.image, private.join("Discord.exe"));
+      assert!(rollback.image.is_file());
+      assert!(!private.join(EXE).exists());
+      assert!(!private.join(PACKAGING).exists());
+   }
+
+   #[test]
+   fn only_packaged_allowlisted_executables_can_open() {
+      let f = Fixture::new();
+      let app = f.0.join("DiscordPhoenix/app");
+      fs::write(app.join("Other.exe"), b"unrecognised fixture").unwrap();
+      for name in [
+         "Other.exe",
+         "../DiscordDevelopment.exe",
+         "DiscordDevelopment.exe:other",
+      ] {
+         fs::write(
+            app.join(PACKAGING),
+            format!(r#"{{"runtime_executable":"{name}"}}"#),
+         )
+         .unwrap();
+         assert_eq!(prepare(&f.0).err(), Some(INSTALL));
+      }
+      assert!(!f.0.join("HaloCordProfiles").exists());
+      fs::write(app.join("Discord.exe"), b"previous fixture").unwrap();
+      fs::write(
+         app.join(PACKAGING),
+         br#"{"runtime_executable":"Discord.exe"}"#,
+      )
+      .unwrap();
+      let prepared = prepare(&f.0).unwrap();
+      assert_eq!(prepared.image.file_name().unwrap(), "Discord.exe");
+      assert!(!prepared.image.with_file_name(EXE).exists());
+   }
+
+   #[test]
+   fn copy_and_prepare_refuse_a_launcher_write_lock() {
+      let f = Fixture::new();
+      drop(prepare(&f.0).unwrap());
+      let (root, manager_guard) = profiles::existing(&f.0, 2).unwrap();
+      drop(manager_guard);
+      let _launcher_guard = profiles::write_lock(&root, Duration::ZERO).unwrap();
+      assert_eq!(copy_panel_from(&f.0, 2), Err(BUSY));
+      assert_eq!(prepare(&f.0).err(), Some(BUSY));
    }
 }

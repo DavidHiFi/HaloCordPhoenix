@@ -20,6 +20,12 @@ use super::{
    Result,
    plain,
 };
+use crate::panel::{
+   MAX_BUTTON_ID_LEN,
+   MAX_BUTTON_IDS,
+   button_colours,
+   valid_plugin_id,
+};
 
 #[derive(Clone, Copy)]
 enum Rule {
@@ -30,6 +36,7 @@ enum Rule {
    PanelBackground,
    PaletteColour,
    PluginIds,
+   ButtonColours,
    FrameRate,
 }
 
@@ -55,6 +62,10 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
             "split_grid2",
             "split_grid3",
             "split_grid4",
+            "grid2",
+            "grid3",
+            "vertical",
+            "hidden",
          ])
       },
       ("hc-panel-layout", "buttonStyle") => {
@@ -77,6 +88,7 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       | ("hc-spotify-activity-toggle", "onColor" | "offColor") => Rgb,
       ("hc-panel-layout", "panelBackgroundColor") => PanelBackground,
       ("hc-panel-layout", "buttonOrder" | "hiddenButtons" | "colorfulButtons") => PluginIds,
+      ("hc-panel-layout", "buttonActiveColors" | "buttonInactiveColors") => Rule::ButtonColours,
 
       ("hc-mocha-look", "radius") => Number(0.0, 3.0),
       ("hc-mocha-look", "menuGlassOpacity") => Number(80.0, 100.0),
@@ -121,6 +133,14 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
    })
 }
 
+pub(super) fn panel_key(plugin: &str, key: &str) -> bool {
+   match plugin {
+      "hc-mocha-look" | "hc-voice-buttons" | "hc-voice-quality-readout" => false,
+      "hc-voice-vu-meters" => matches!(key, "selfPanel" | "showUserAreaButton"),
+      _ => rule(plugin, key).is_some(),
+   }
+}
+
 fn meter_rule(key: &str) -> Option<Rule> {
    use Rule::{
       Boolean,
@@ -152,18 +172,6 @@ fn meter_rule(key: &str) -> Option<Rule> {
       | "showSelf" | "showUserAreaButton" | "showWhileDeafened" => Boolean,
       _ => return None,
    })
-}
-
-const MAX_BUTTON_IDS: usize = 128;
-const MAX_BUTTON_ID_LEN: usize = 128;
-
-fn valid_plugin_id(id: &str) -> bool {
-   id.len() <= MAX_BUTTON_ID_LEN
-      && id.bytes().any(|byte| byte.is_ascii_alphabetic())
-      && id.split('.').all(|part| !part.is_empty())
-      && id
-         .bytes()
-         .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
 // The native panel expects comma-separated text. Legacy lists can also be
@@ -218,8 +226,8 @@ impl Rule {
          },
          Self::Rgb | Self::PanelBackground => {
             let text = value.as_str()?.trim();
-            if matches!(self, Self::PanelBackground)
-               && matches!(text, "" | "var(--background-base-lower)")
+            if text.is_empty()
+               || matches!(self, Self::PanelBackground) && text == "var(--background-base-lower)"
             {
                return Some(Value::from(""));
             }
@@ -236,6 +244,16 @@ impl Rule {
             .then(|| Value::from(text))
          },
          Self::PluginIds => button_ids(value),
+         Self::ButtonColours => {
+            let entries = button_colours(value.as_str()?)?;
+            Some(Value::from(
+               entries
+                  .into_iter()
+                  .map(|(id, hex, _)| format!("{id}={hex}"))
+                  .collect::<Vec<_>>()
+                  .join(", "),
+            ))
+         },
          Self::FrameRate => {
             match (value.as_str(), value.as_f64()) {
                (Some("15"), _) | (_, Some(15.0)) => Some(Value::from("15")),
@@ -334,6 +352,22 @@ mod tests {
 
    use super::*;
    use crate::second_client::tests::Fixture;
+
+   #[test]
+   fn individual_colours_import_without_copying_arbitrary_text() {
+      let panel = json!({
+        "buttonActiveColors":"hc-fake-voice.mute= #fa8, hc-fake-voice.mute=#000, other=#abcf,\nhc-better-user-tools.mic=#00FF11",
+        "buttonInactiveColors":" ", "buttonColor":"", "activeColor":"#1BB", "glowColor":"red"
+      });
+      let filtered = plugin_settings(&json!({"settings":{"hc-panel-layout":panel}}));
+      assert_eq!(
+         filtered["hc-panel-layout"],
+         json!({
+           "buttonActiveColors":"hc-fake-voice.mute=#fa8, hc-better-user-tools.mic=#00FF11",
+           "buttonInactiveColors":"", "buttonColor":"", "activeColor":"#1BB"
+         })
+      );
+   }
 
    #[test]
    fn keeps_testcord_layout_appearance_and_rejects_malformed_values() {
@@ -439,13 +473,32 @@ mod tests {
          Value::Null,
          json!({"settings": []}),
          json!({"settings": {
-            "hc-panel-layout": {"userPanelLayout": "grid3", "buttonOrder": [true, "a/b"], "hiddenButtons": "bad words"},
+            "hc-panel-layout": {"userPanelLayout": "grid99", "buttonOrder": [true, "a/b"], "hiddenButtons": "bad words"},
             "hc-voice-buttons": {"whichNameToShow": "12345678901234567"},
             "hc-voice-vu-meters": {"frameRate": 600, "floorDb": -81, "tileSurfaces": "all"},
             "hc-spotify-activity-toggle": {"location": "sidebar"}
          }}),
       ] {
          assert_eq!(plugin_settings(&source), json!({}));
+      }
+   }
+
+   #[test]
+   fn legacy_and_current_panel_positions_round_trip() {
+      for position in [
+         "default",
+         "all_top",
+         "split_row",
+         "split_grid2",
+         "split_grid3",
+         "split_grid4",
+         "grid2",
+         "grid3",
+         "vertical",
+         "hidden",
+      ] {
+         let settings = json!({"hc-panel-layout":{"userPanelLayout":position}});
+         assert_eq!(plugin_settings(&json!({"settings":settings})), settings);
       }
    }
 

@@ -6,12 +6,21 @@ fn main() -> std::process::ExitCode {
    let mut args = std::env::args_os().skip(1);
    let mut prepare_only = false;
    let mut copy_panel = false;
+   let mut import = None;
+   let mut apply = false;
    let mut number = Some(2);
    let mut selected = false;
    while let Some(arg) = args.next() {
       match arg.to_str() {
          Some("--prepare") if !prepare_only => prepare_only = true,
          Some("--copy-panel") if !copy_panel => copy_panel = true,
+         Some("--import-panel") if import.is_none() => {
+            let Some(file) = args.next().map(std::path::PathBuf::from) else {
+               return 2.into();
+            };
+            import = Some(file);
+         },
+         Some("--apply") if !apply => apply = true,
          Some("--new") if !selected => {
             number = None;
             selected = true;
@@ -20,7 +29,7 @@ fn main() -> std::process::ExitCode {
             let Some(n) = args.next().and_then(|n| n.to_str()?.parse::<u32>().ok()) else {
                return 2.into();
             };
-            if n < 2 {
+            if n == 0 {
                return 2.into();
             }
             number = Some(n);
@@ -28,6 +37,29 @@ fn main() -> std::process::ExitCode {
          },
          _ => return 2.into(),
       }
+   }
+   if let Some(file) = import {
+      let Some(profile) = number.filter(|_| selected && !copy_panel && !prepare_only) else {
+         return 2.into();
+      };
+      return match halocord_paths::second_client::import_panel(&file, profile, apply) {
+         Ok(count) => {
+            let action = if apply {
+               "Applied"
+            } else {
+               "Preview only. Found"
+            };
+            println!("{action} {count} supported panel settings for profile {profile}.");
+            std::process::ExitCode::SUCCESS
+         },
+         Err(why) => {
+            eprintln!("{why}");
+            std::process::ExitCode::FAILURE
+         },
+      };
+   }
+   if apply || number == Some(1) {
+      return 2.into();
    }
    let result = if copy_panel {
       let Some(n) = number.filter(|_| selected && !prepare_only) else {

@@ -882,13 +882,25 @@ mod windows {
       let save_selection = !dev && (asked_app.is_some() || env::var_os(DISCORD_VAR).is_none());
       let mut args = args.into_iter().peekable();
       let secondary = halocord_paths::second_client::is_secondary();
-      let asked_app = if secondary {
-         Some(local.join("DiscordPhoenix").join("client"))
+      // Keep profile maintenance and restarts from rewriting the same
+      // files while the previous process is handing off to its replacement.
+      let _profile_write = if secondary {
+         match halocord_paths::second_client::lock_for_launch() {
+            Ok(guard) => Some(guard),
+            Err(reason) => misstep::bail!("{reason}"),
+         }
       } else {
-         asked_app
+         None
       };
-      let Some(app) = discord_app(&local, &home, asked_app) else {
-         return Ok(());
+      // A private launch must use the exact directory just prepared. Normal
+      // channel discovery also considers nested, older rollback copies.
+      let app = if secondary {
+         local.join("DiscordPhoenix").join("client")
+      } else {
+         let Some(app) = discord_app(&local, &home, asked_app) else {
+            return Ok(());
+         };
+         app
       };
       let mut no_runtime = false;
       while args
@@ -988,7 +1000,11 @@ mod windows {
       }
 
       // No Discord runs now, so the plugin data moves across before one starts.
-      let _ = halocord_paths::move_data(&crate::discord::data_dir(&local, &app));
+      // A private launcher already completed migration while acquiring its
+      // profile guard. The main client can fall back to the old settings home.
+      if !secondary {
+         let _ = halocord_paths::move_data(&crate::discord::data_dir(&local, &app));
+      }
       if !secondary && let Err(err) = crate::discord::apply(&home, &app, PLATFORM) {
          alert(&format!("{err:#}"));
       }
