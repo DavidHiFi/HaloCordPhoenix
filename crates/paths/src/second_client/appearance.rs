@@ -305,6 +305,7 @@ fn copy_tree_missing(
          if !plain(&from, true)? {
             continue;
          }
+         directory(to_dir)?;
          copied += copy_tree_missing(&from, &to, allow_file)?;
       } else if file_type.is_file() {
          if !allow_file(&file_name) || !plain(&from, false)? || plain(&to, false)? {
@@ -2558,6 +2559,7 @@ mod tests {
          f.0.join("HaloCordProfiles/Native/Local/DiscordPhoenix/halocord");
       assert!(!home.join(SEEDED).exists());
       assert!(!home.join("plugins/a.wasm").exists());
+      fs::create_dir_all(home.join("plugins")).unwrap();
       fs::write(home.join("plugins/a.wasm"), b"custom build").unwrap();
       fs::write(source.join("plugins.json"), b"{}").unwrap();
       drop(prepare(&f.0).unwrap());
