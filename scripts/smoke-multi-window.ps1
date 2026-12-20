@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 # This test only operates on a fresh, signed-out Windows runner.
 param([Parameter(Mandatory)][string]$Exe,[Diagnostics.Process]$Primary,
-      [datetime]$FixtureStartedUtc=[DateTime]::UtcNow)
+      [Parameter(Mandatory)][datetime]$FixtureStartedUtc)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable hosted Windows machine.' }
 . "$PSScriptRoot/window-probe.ps1"
@@ -9,6 +9,17 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable hoste
 $local=$env:LOCALAPPDATA
 $first="$local\DiscordPhoenix"
 $base="$local\HaloCordProfiles\Native"
+if ($FixtureStartedUtc.Kind -ne 'Utc' -or $FixtureStartedUtc -gt [datetime]::UtcNow -or
+    $FixtureStartedUtc -lt [datetime]::UtcNow.AddHours(-1)) {
+    throw 'Expected a recent UTC timestamp from before installation.'
+}
+foreach ($root in $first,"$local\HaloCordPhoenix") {
+    $dir=Get-Item -LiteralPath $root -ErrorAction Stop
+    if (!$dir.PSIsContainer -or $dir.CreationTimeUtc -lt $FixtureStartedUtc -or
+        ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Use a clean primary profile and install created during this test.'
+    }
+}
 $next="$base\Local\DiscordPhoenix"
 function Get-NativeImageName([string]$App) {
     $allowed='Discord.exe','DiscordDevelopment.exe','DiscordCanary.exe','DiscordPTB.exe'
@@ -51,6 +62,9 @@ function Assert-Native([Diagnostics.Process]$Client,[string]$Image,[string]$Load
         throw 'Expected a responsive native Phoenix window at the selected path.'
     }
     if (!($Client.Modules | Where-Object FileName -eq $Loader)) {throw "Missing HaloCord runtime at $Loader"}
+    if ($Loader -ne $dll -and (Get-FileHash -LiteralPath $Loader).Hash -ne $mainLoaderHash) {
+        throw 'A peer has a different HaloCord runtime.'
+    }
 }
 function Assert-Appearance([string]$Root) {
     $peerHome=Join-Path $Root 'halocord'
@@ -59,7 +73,9 @@ function Assert-Appearance([string]$Root) {
     if ($config.settings.'hc-panel-layout'.iconSize -ne 22 -or $config.settings.'hc-fake-voice'.muteButton -ne $true) {throw 'Button preferences missing.'}
     if ($config.settings.'hc-fake-voice'.ContainsKey('fakeMute') -or $config.ContainsKey('remote_shell')) {throw 'Private settings leaked into a peer.'}
     if ((Get-Content "$peerHome\account-buttons.conf" -Raw -Encoding utf8) -notmatch '(?m)^inline=$') {throw 'Empty inline preference lost.'}
-    if (!(Test-Path "$peerHome\themes\fleet-check.theme.css")) {throw 'Theme missing.'}
+    if ((Get-FileHash -LiteralPath "$peerHome\themes\fleet-check.theme.css").Hash -ne (Get-FileHash -LiteralPath $style).Hash) {
+        throw 'The peer theme is different from the original.'
+    }
     foreach ($pkg in $packages) {
         if ((Get-FileHash $pkg.FullName).Hash -ne (Get-FileHash "$peerHome\plugins\$($pkg.Name)").Hash) {
             throw 'Installed plugin differs from the main profile.'
@@ -132,6 +148,7 @@ try {
     $baseline=(Get-LoginEntry) -join '|'
     $main=$Primary.MainWindowHandle
     $dll="$local\HaloCordPhoenix\phoenix.dll"
+    $mainLoaderHash=(Get-FileHash -LiteralPath $dll).Hash
     Assert-Native $Primary $firstPath $dll
     $probe="$first\halocord\userplugins\first-profile.txt"
     [void][IO.Directory]::CreateDirectory((Split-Path $probe))
@@ -312,22 +329,27 @@ try {
         $observations = @(Invoke-HcWindowProbe @windowProbe)
         foreach ($sample in $observations) {
             Write-Host ($sample | ConvertTo-Json -Compress)
-            if ($sample.Notice -match 'Expiry|Update') {
+            if ($sample.Notice -match 'Expir|Update') {
                 Write-Warning "$($sample.Role) reported $($sample.Notice) on $($sample.Stage)."
             }
         }
-        if ($observations.Count -ne 3) { throw 'Missing native client health samples.' }
+        if ($observations.Count -ne 3 -or $observations.WindowCheck -ne 'ObservedHealthy') {
+            throw 'Missing a responsive, visible window for each test profile.'
+        }
+        if ($observations.Notice -contains 'Expired') {throw 'Discord reported an expired build in a test client.'}
+        if ($observations.Notice -notmatch '^SignedOut') {
+            throw 'Could not confirm a signed-out page in all three windows. Capture skipped.'
+        }
         $paint = @(Invoke-HcPaintProbe @windowProbe -Windows @($main, $other, $thirdHandle) -FixtureStartedUtc $FixtureStartedUtc -FreshSignedOut)
         foreach ($sample in $paint) {
             Write-Host ($sample | ConvertTo-Json -Compress)
         }
-        if ($observations.Notice -match 'Expiry') {throw 'Discord reported an expiry in a test client.'}
         if ($paint.Count -ne 3 -or $paint.PaintCheck -ne 'PaintObserved') {
             throw 'Could not confirm a painted window for each client.'
         }
         if ([IO.File]::ReadAllText($identity) -ne 'second' -or [IO.File]::ReadAllText($probe) -ne 'first' -or
             (Test-Path "$first\halocord\userplugins\second-profile.txt")){throw 'Profile separation failed.'}
-        "Pass $attempt confirmed two distinct responsive native windows with independent HaloCord modules and settings. Duplicate refused."
+        "Pass $attempt confirmed three distinct responsive signed-out windows with matching HaloCord modules and independent settings. Duplicate refused."
         if (!$peer.CloseMainWindow()) {throw 'Second client refused the close request.'}
         if (!$peer.WaitForExit(6000)) {
             $after=Get-Process -Id $peer.Id -ErrorAction Stop

@@ -44,9 +44,13 @@ jobs:
               $r.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {throw 'Expected the repository build workflow.'}
           gh run download $source --name setup --dir package
           if ($LASTEXITCODE){exit $LASTEXITCODE}
+          foreach ($directory in 'DiscordPhoenix','HaloCordPhoenix','HaloCordProfiles') {
+            if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA $directory)) { throw 'Existing profile on test machine.' }
+          }
+          $fixtureStartedUtc = [datetime]::UtcNow
           $p=Start-Process "$pwd/package/HaloCordPhoenix-Setup.exe" -WindowStyle Hidden -ArgumentList '--install','--quiet' -PassThru -Wait
           if ($p.ExitCode){throw "Installer failed with $($p.ExitCode)"}
-          ./scripts/smoke-multi-window.ps1 -Exe "$pwd/target/release/second-client.exe"
+          ./scripts/smoke-multi-window.ps1 -Exe "$pwd/target/release/second-client.exe" -FixtureStartedUtc $fixtureStartedUtc
       - name: Keep the tested native companion
         if: startsWith(github.ref, 'refs/heads/qa/second-native/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

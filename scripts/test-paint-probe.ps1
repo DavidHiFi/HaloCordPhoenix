@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 . (Join-Path $PSScriptRoot 'paint-probe.ps1')
+. (Join-Path $PSScriptRoot 'window-probe.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'PaintPixels.cs')
 
 $script:assertions = 0
@@ -9,6 +10,24 @@ function Assert-Equal($Expected, $Actual, [string]$Case) {
     if ($Expected -ne $Actual) { throw "$Case expected '$Expected', received '$Actual'." }
     $script:assertions++
 }
+
+foreach ($caption in @('Build expired', 'This build has expired. Please update to the latest version. (Built 2026-12-06.)',
+                  'Your version of Discord has expired.', "This build has expired.`r`nPlease update Discord.")) {
+    Assert-Equal 'Expired' (Resolve-HcWindowNotice (10 + (Get-HcNoticeFlags $caption))) 'expired heading'
+}
+$details = Get-HcNoticeFlags 'This build expires in 6 days. Please update to the latest version.'
+$login = Get-HcNoticeFlags 'Log In'
+Assert-Equal 'SignedOutExpiring' (Resolve-HcWindowNotice (10 + ($details -bor $login))) 'advance warning is observable'
+Assert-Equal 'UnknownScreenExpiring' (Resolve-HcWindowNotice (10 + $details)) 'notice alone is not readiness'
+Assert-Equal 'Expired' (Resolve-HcWindowNotice (10 + ($details -bor $login -bor 1 -bor 4))) 'blocked beats ready or partial'
+Assert-Equal 'Inconclusive' (Resolve-HcWindowNotice (10 + ($login -bor 4))) 'partial tree'
+Assert-Equal 'SignedOutUpdate' (Resolve-HcWindowNotice (10 + ($login -bor 2))) 'update banner'
+Assert-Equal 'UnknownScreen' (Resolve-HcWindowNotice 10) 'splash screen'
+Assert-Equal 'Unavailable' (Resolve-HcWindowNotice 0) 'worker exited early'
+Assert-Equal 0 (Get-HcNoticeFlags 'Check the log in your documents') 'loose match'
+Assert-Equal 0 (Get-HcNoticeFlags ('x' * 600)) 'unbounded label'
+Assert-Equal 16 (Get-HcNoticeFlags 'Welcome back!') 'login page'
+Assert-Equal 'Inconclusive' (Get-HcWindowNotice -Window ([IntPtr]::Zero) -ClientId 0) 'bounded worker with no client'
 
 function Get-SyntheticStats(
     [string]$State = 'Read', [int]$Untouched = 0, [int]$Contrast = 0,

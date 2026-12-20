@@ -5,6 +5,9 @@ param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$Discor
       [switch]$TestPC,[switch]$Launch,[string]$PreviousSetup,[string]$SecondClient)
 $ErrorActionPreference='Stop'
 $fixtureStartedUtc=[DateTime]::UtcNow
+if ($SecondClient -and ($PSVersionTable.PSVersion.Major -lt 7 -or !$Launch -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted')) {
+    throw 'The three-window test requires -Launch on a fresh hosted Windows runner using PowerShell 7.'
+}
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -and !($TestPC -and $env:USERNAME -eq 'tester')){
     throw 'Requires a hosted Windows runner or the disposable tester desktop.'
 }

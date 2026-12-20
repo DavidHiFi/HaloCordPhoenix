@@ -51,6 +51,28 @@ function Get-HcWindowSample {
     return [pscustomobject]$sample
 }
 
+# Only fixed roles leave the worker. Never log element names, inputs or login links.
+function Get-HcNoticeFlags([string]$Name) {
+    if (!$Name -or $Name.Length -gt 512) { return 0 }
+    $Name = ($Name -replace '\s+', ' ').Trim()
+    if ($Name -match '^(?:(?:This |Your )?(?:build|version)(?: of Discord)? (?:has )?expired)[.!]?(?: Please update(?: Discord)?(?: to the latest version)?[.!]?)?(?: ?\(Built \d{4}-\d{2}-\d{2}\.?\))?$') { return 1 }
+    if ($Name -match '^Discord update for HaloCord Phoenix(?:\s+\S+)?$|^Discord \d[\d.]* is ready to download \(|^Restart Discord to install it(?: with the HaloCord Phoenix update)?[.!]') { return 2 }
+    if ($Name -match '^(?:This |Your )?(?:build|version)(?: of Discord)? expires (?:in \d+ (?:minutes?|hours?|days?|weeks?)|soon)[.!]?(?: Please update(?: Discord)?(?: to the latest version)?[.!]?)?(?: ?\(Built \d{4}-\d{2}-\d{2}\.?\))?$') { return 8 }
+    if ($Name -match '^(?:Welcome back!?|Log in to Discord|Log in|Sign in|Email or phone number|Log in with QR code|Forgot your password\?)$') { return 16 }
+    return 0
+}
+
+function Resolve-HcWindowNotice([int]$Code) {
+    if ($Code -lt 10 -or $Code -gt 41) { return 'Unavailable' }
+    $bits = $Code - 10
+    if ($bits -band 1) { return 'Expired' }
+    if ($bits -band 4) { return 'Inconclusive' }
+    $result = if ($bits -band 16) { 'SignedOut' } else { 'UnknownScreen' }
+    if ($bits -band 8) { $result += 'Expiring' }
+    if ($bits -band 2) { $result += 'Update' }
+    return $result
+}
+
 function Get-HcWindowNotice {
     param([IntPtr]$Window, [int]$ClientId)
 
@@ -60,18 +82,6 @@ function Get-HcWindowNotice {
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $flags = 0
-$textNodes = 0
-function Get-NoticeFlags([string]$Name) {
-    if (!$Name -or $Name.Length -gt 512) { return 0 }
-    $Name = $Name.Trim()
-    if ($Name -match '^This build (?:expires in \d+ (?:minutes?|hours?|days?|weeks?)|expires soon|(?:has )?expired)[.!]?(?:\s+Please update to the latest version[.!]?)?(?:\s*\(Built \d{4}-\d{2}-\d{2}\.?\))?$') {
-        return 1
-    }
-    if ($Name -match '^Discord update for HaloCord Phoenix(?:\s+\S+)?$|^Discord \d[\d.]* is ready to download \(|^Restart Discord to install it(?: with the HaloCord Phoenix update)?[.!]') {
-        return 2
-    }
-    return 0
-}
 try {
     Add-Type -AssemblyName UIAutomationTypes, UIAutomationClient -ErrorAction Stop
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -81,7 +91,7 @@ try {
     $pending = New-Object 'System.Collections.Generic.Queue[object]'
     $pending.Enqueue($root)
     $visited = 0
-    $limit = 96
+    $limit = 256
     while ($pending.Count -gt 0 -and $timer.ElapsedMilliseconds -lt 2500) {
         $element = $pending.Dequeue()
         $visited++
@@ -89,11 +99,10 @@ try {
         if ($properties.ProcessId -ne $targetProcess) { continue }
         $kind = $properties.ControlType
         if (!$properties.IsOffscreen -and
-            ($kind -eq [Windows.Automation.ControlType]::Text -or $kind -eq [Windows.Automation.ControlType]::Window -or $kind -eq [Windows.Automation.ControlType]::Group)) {
+            ($kind -eq [Windows.Automation.ControlType]::Text -or $kind -eq [Windows.Automation.ControlType]::Button -or $kind -eq [Windows.Automation.ControlType]::Window -or $kind -eq [Windows.Automation.ControlType]::Group)) {
             $name = $properties.Name
-            if ($kind -eq [Windows.Automation.ControlType]::Text -and $name) { $textNodes++ }
-            $flags = $flags -bor (Get-NoticeFlags $name)
-            if ($flags -eq 3) { exit 13 }
+            $flags = $flags -bor (Get-HcNoticeFlags $name)
+            if ($flags -band 1) { exit 11 }
         }
         $child = $walker.GetFirstChild($element)
         while ($null -ne $child) {
@@ -105,7 +114,7 @@ try {
             $child = $walker.GetNextSibling($child)
         }
     }
-    if ($pending.Count -gt 0 -or $textNodes -eq 0) { $flags = $flags -bor 4 }
+    if ($pending.Count -gt 0) { $flags = $flags -bor 4 }
 } catch {
     $flags = $flags -bor 4
 }
@@ -116,6 +125,7 @@ exit (10 + $flags)
         $inv = [Globalization.CultureInfo]::InvariantCulture
         $seed = '$targetWindow = [long]' + $Window.ToInt64().ToString($inv) + [Environment]::NewLine +
             '$targetProcess = [int]' + $ClientId.ToString($inv) + [Environment]::NewLine
+        $seed += 'function Get-HcNoticeFlags {' + ${function:Get-HcNoticeFlags}.ToString() + '}' + [Environment]::NewLine
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($seed + $workerBody))
         $start = New-Object Diagnostics.ProcessStartInfo
         $start.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -126,17 +136,7 @@ exit (10 + $flags)
         $start.RedirectStandardError = $true
         $worker = [Diagnostics.Process]::Start($start)
         if (!$worker.WaitForExit(5000)) { return 'TimedOut' }
-        switch ($worker.ExitCode) {
-            10 { return 'NoMatchInControlView' }
-            11 { return 'Expiry' }
-            12 { return 'Update' }
-            13 { return 'ExpiryAndUpdate' }
-            14 { return 'Inconclusive' }
-            15 { return 'ExpiryPartialScan' }
-            16 { return 'UpdatePartialScan' }
-            17 { return 'ExpiryAndUpdatePartialScan' }
-            default { return 'Unavailable' }
-        }
+        return (Resolve-HcWindowNotice $worker.ExitCode)
     } catch {
         return 'Unavailable'
     } finally {
@@ -315,8 +315,13 @@ namespace HaloCord.Smoke
         if (!$fault -and $last.Identity -eq 'Matched' -and $last.Health -eq 'NotHung' -and $last.Geometry -eq 'Visible') {
             $clientId = $Clients[$index].Id
             if ([HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) {
-                $notice = Get-HcWindowNotice -Window $last.Window -ClientId $clientId
-                if (![HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) { $notice = 'Inconclusive' }
+                foreach ($pass in 1..3) {
+                    if ($pass -gt 1) { Start-Sleep -Milliseconds 750 }
+                    if (![HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) { $notice = 'Inconclusive'; break }
+                    $notice = Get-HcWindowNotice -Window $last.Window -ClientId $clientId
+                    if (![HaloCord.Smoke.WindowProbe]::OwnedBy($last.Window, $clientId)) { $notice = 'Inconclusive'; break }
+                    if ($notice -match '^(SignedOut|Expired)') { break }
+                }
             }
         }
 
