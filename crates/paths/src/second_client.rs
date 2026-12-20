@@ -146,19 +146,7 @@ fn prepare(local: &Path) -> Result<Prepared> {
    prepare_or_reopen(local, Some(2), false)?.ok_or(BUSY)
 }
 
-fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<Option<Prepared>> {
-   if !local.is_absolute() || !plain(local, true)? {
-      return Err(PROFILE);
-   }
-   let original = local.join("DiscordPhoenix");
-   let source = original.join("app");
-   if !plain(&original, true)?
-      || !plain(&source, true)?
-      || !plain(&source.join(EXE), false)?
-      || !plain(&source.join("discord_media.exe"), false)?
-   {
-      return Err(INSTALL);
-   }
+fn runtime_source(local: &Path) -> Result<PathBuf> {
    // Older launchers can take over Windows startup. On those PCs the
    // companion must have its own matching, multi-instance aware runtime.
    let install =
@@ -178,6 +166,24 @@ fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<
    {
       return Err(INSTALL);
    }
+
+   Ok(install)
+}
+
+fn prepare_or_reopen(local: &Path, number: Option<u32>, reopen: bool) -> Result<Option<Prepared>> {
+   if !local.is_absolute() || !plain(local, true)? {
+      return Err(PROFILE);
+   }
+   let original = local.join("DiscordPhoenix");
+   let source = original.join("app");
+   if !plain(&original, true)?
+      || !plain(&source, true)?
+      || !plain(&source.join(EXE), false)?
+      || !plain(&source.join("discord_media.exe"), false)?
+   {
+      return Err(INSTALL);
+   }
+   let install = runtime_source(local)?;
 
    let (root, guard) = profiles::claim(local, number)?;
    let private = root.join("Local");

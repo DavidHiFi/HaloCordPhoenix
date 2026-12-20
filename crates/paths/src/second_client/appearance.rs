@@ -116,6 +116,8 @@ fn choices<'a>(value: &'a Value, key: &str) -> Result<BTreeSet<&'a str>> {
       .collect()
 }
 
+const DECK: &str = "hc-deck";
+
 fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) -> Result<()> {
    let input = source.join("plugins.json");
    let output = dest.join("plugins.json");
@@ -132,7 +134,6 @@ fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) 
       .collect();
    // The physical Deck has one command queue. Only the main window owns it
    // unless the user deliberately switches the integration on here.
-   const DECK: &str = "hc-deck";
    if !plain(&output, false)? {
       let enabled: Vec<_> = on
          .iter()
@@ -194,6 +195,38 @@ fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) 
    )
 }
 
+fn merge_buttons(local: &mut Value, incoming: &Value) -> Result<()> {
+   for (plugin, values) in incoming.as_object().into_iter().flatten() {
+      if matches!(
+         plugin.as_str(),
+         "hc-mocha-look" | "hc-voice-buttons" | "hc-voice-quality-readout"
+      ) {
+         continue;
+      }
+      let plugins = local
+         .as_object_mut()
+         .ok_or(BAD_SETTINGS)?
+         .entry("settings")
+         .or_insert_with(|| json!({}))
+         .as_object_mut()
+         .ok_or(BAD_SETTINGS)?;
+      let dict = plugins
+         .entry(plugin)
+         .or_insert_with(|| json!({}))
+         .as_object_mut()
+         .ok_or(BAD_SETTINGS)?;
+      for (key, value) in values.as_object().into_iter().flatten() {
+         if plugin == "hc-voice-vu-meters"
+            && !matches!(key.as_str(), "selfPanel" | "showUserAreaButton")
+         {
+            continue;
+         }
+         dict.insert(key.clone(), value.clone());
+      }
+   }
+   Ok(())
+}
+
 /// The manual command never installs code, enables plugins, or copies
 /// account-specific settings. It can safely be repeated after a layout edit.
 pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
@@ -218,34 +251,7 @@ pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
          .transpose()?
          .unwrap_or_else(|| json!({}));
       let saved = local.clone();
-      for (plugin, values) in incoming.as_object().into_iter().flatten() {
-         if matches!(
-            plugin.as_str(),
-            "hc-mocha-look" | "hc-voice-buttons" | "hc-voice-quality-readout"
-         ) {
-            continue;
-         }
-         let plugins = local
-            .as_object_mut()
-            .ok_or(BAD_SETTINGS)?
-            .entry("settings")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or(BAD_SETTINGS)?;
-         let dict = plugins
-            .entry(plugin)
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or(BAD_SETTINGS)?;
-         for (key, value) in values.as_object().into_iter().flatten() {
-            if plugin == "hc-voice-vu-meters"
-               && !matches!(key.as_str(), "selfPanel" | "showUserAreaButton")
-            {
-               continue;
-            }
-            dict.insert(key.clone(), value.clone());
-         }
-      }
+      merge_buttons(&mut local, &incoming)?;
       if local != saved {
          changes.push((
             output,

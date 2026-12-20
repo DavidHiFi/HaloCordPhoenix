@@ -1,4 +1,4 @@
-//! Appearance choices that may be seeded into another HaloCord profile.
+//! Appearance choices that may be seeded into another `HaloCord` profile.
 use std::{
    collections::HashSet,
    path::Path,
@@ -34,7 +34,18 @@ enum Rule {
 }
 
 fn rule(plugin: &str, key: &str) -> Option<Rule> {
-   use Rule::*;
+   use Rule::{
+      Boolean,
+      Choice,
+      Number,
+      PaletteColour,
+      PanelBackground,
+      PluginIds,
+      Rgb,
+   };
+   if plugin == "hc-voice-vu-meters" {
+      return meter_rule(key);
+   }
    Some(match (plugin, key) {
       ("hc-panel-layout", "userPanelLayout") => {
          Choice(&[
@@ -62,17 +73,13 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
       ("hc-panel-layout", "buttonGap") => Number(0.0, 12.0),
       ("hc-panel-layout", "buttonRadius") => Number(0.0, 24.0),
       ("hc-panel-layout", "panelBackgroundOpacity") => Number(0.0, 100.0),
-      ("hc-panel-layout", "buttonColor" | "glowColor" | "activeColor") => Rgb,
+      ("hc-panel-layout", "buttonColor" | "glowColor" | "activeColor")
+      | ("hc-spotify-activity-toggle", "onColor" | "offColor") => Rgb,
       ("hc-panel-layout", "panelBackgroundColor") => PanelBackground,
       ("hc-panel-layout", "buttonOrder" | "hiddenButtons" | "colorfulButtons") => PluginIds,
-      ("hc-panel-layout", "hideChevrons") => Boolean,
 
       ("hc-mocha-look", "radius") => Number(0.0, 3.0),
       ("hc-mocha-look", "menuGlassOpacity") => Number(80.0, 100.0),
-      (
-         "hc-mocha-look",
-         "stateColours" | "stayDark" | "menuGlass" | "solidButtons" | "useDefaults",
-      ) => Boolean,
       (
          "hc-mocha-look",
          "bgTertiary" | "bgSecondary" | "bgPrimary" | "bgElevated" | "popout" | "accent" | "text"
@@ -80,20 +87,55 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
          | "selected" | "rowHover" | "rowSelected" | "danger" | "success" | "warning",
       ) => PaletteColour,
 
-      ("hc-voice-buttons", "showChatButton" | "showMuteButton" | "showDeafenButton") => Boolean,
       ("hc-voice-buttons", "whichNameToShow") => Choice(&["both", "global", "username"]),
       ("hc-voice-buttons", "showButtonsSelf") => Choice(&["display", "hide", "disable"]),
       ("hc-voice-buttons", "buttonPosition") => Choice(&["left", "right"]),
 
-      ("hc-voice-vu-meters", "floorDb") => Number(-80.0, -20.0),
-      ("hc-voice-vu-meters", "frameRate") => FrameRate,
-      ("hc-voice-vu-meters", "tileMeterHeight") => Number(25.0, 100.0),
-      ("hc-voice-vu-meters", "peakNumberUsers") => Choice(&["all", "self", "others"]),
-      ("hc-voice-vu-meters", "peakNumberSurfaces" | "tileSurfaces") => {
-         Choice(&["voice", "streams", "both"])
-      },
-      ("hc-voice-vu-meters", "tilePlacement") => Choice(&["background", "avatar"]),
-      ("hc-voice-vu-meters", "tileMeterPosition") => {
+      (
+         "hc-fake-voice",
+         "muteButton" | "deafenButton" | "cameraButton" | "fakesButton" | "streamButton"
+         | "gameButton",
+      )
+      | ("hc-better-user-tools", "micLoopbackButton" | "offTheRadarButton")
+      | ("hc-stereo-loader", "showStereoModeButton")
+      | ("hc-plugins-shortcut" | "hc-halo-stream-proof", "showAccountShortcut")
+      | ("hc-halo-stream-proof", "headerShield")
+      | ("hc-halo-stream" | "hc-follow-user" | "hc-lyrics-status", "showPanelButton")
+      | ("hc-force-mono", "showButton")
+      | ("hc-panel-layout", "hideChevrons")
+      | (
+         "hc-mocha-look",
+         "stateColours" | "stayDark" | "menuGlass" | "solidButtons" | "useDefaults",
+      )
+      | ("hc-voice-buttons", "showChatButton" | "showMuteButton" | "showDeafenButton")
+      | ("hc-random-voice" | "hc-solo-audio" | "hc-stereo-mode", "button")
+      | ("hc-modes", "accountButton")
+      | ("hc-mute-alert", "pauseButton")
+      | ("hc-voice-quality-readout", "level")
+      | (
+         "hc-halo-account-panel-server-profile",
+         "prioritizeServerProfile" | "showPicture" | "serverProfileFirst",
+      ) => Boolean,
+      ("hc-spotify-activity-toggle", "location") => Choice(&["PANEL", "header"]),
+      _ => return None,
+   })
+}
+
+fn meter_rule(key: &str) -> Option<Rule> {
+   use Rule::{
+      Boolean,
+      Choice,
+      FrameRate,
+      Number,
+   };
+   Some(match key {
+      "floorDb" => Number(-80.0, -20.0),
+      "frameRate" => FrameRate,
+      "tileMeterHeight" => Number(25.0, 100.0),
+      "peakNumberUsers" => Choice(&["all", "self", "others"]),
+      "peakNumberSurfaces" | "tileSurfaces" => Choice(&["voice", "streams", "both"]),
+      "tilePlacement" => Choice(&["background", "avatar"]),
+      "tileMeterPosition" => {
          Choice(&[
             "top-left",
             "top",
@@ -106,34 +148,8 @@ fn rule(plugin: &str, key: &str) -> Option<Rule> {
             "bottom-right",
          ])
       },
-      (
-         "hc-voice-vu-meters",
-         "peakHoldEnabled" | "selfPanel" | "showMeters" | "showPeak" | "showPeakNumbers"
-         | "showSelf" | "showUserAreaButton" | "showWhileDeafened",
-      ) => Boolean,
-
-      (
-         "hc-fake-voice",
-         "muteButton" | "deafenButton" | "cameraButton" | "fakesButton" | "streamButton"
-         | "gameButton",
-      )
-      | ("hc-better-user-tools", "micLoopbackButton" | "offTheRadarButton")
-      | ("hc-stereo-loader", "showStereoModeButton")
-      | ("hc-plugins-shortcut" | "hc-halo-stream-proof", "showAccountShortcut")
-      | ("hc-halo-stream-proof", "headerShield")
-      | ("hc-halo-stream", "showPanelButton")
-      | ("hc-force-mono", "showButton")
-      | ("hc-follow-user" | "hc-lyrics-status", "showPanelButton")
-      | ("hc-random-voice" | "hc-solo-audio" | "hc-stereo-mode", "button")
-      | ("hc-modes", "accountButton")
-      | ("hc-mute-alert", "pauseButton")
-      | ("hc-voice-quality-readout", "level")
-      | (
-         "hc-halo-account-panel-server-profile",
-         "prioritizeServerProfile" | "showPicture" | "serverProfileFirst",
-      ) => Boolean,
-      ("hc-spotify-activity-toggle", "location") => Choice(&["PANEL", "header"]),
-      ("hc-spotify-activity-toggle", "onColor" | "offColor") => Rgb,
+      "peakHoldEnabled" | "selfPanel" | "showMeters" | "showPeak" | "showPeakNumbers"
+      | "showSelf" | "showUserAreaButton" | "showWhileDeafened" => Boolean,
       _ => return None,
    })
 }
@@ -492,7 +508,7 @@ mod tests {
          "mode": "other_mode",
          "glyph": "private note",
          "account": "12345678901234567",
-         "speed": 12345678901234567_u64,
+         "speed": 12_345_678_901_234_567_u64,
          "limit": "true",
          "level": 2.5
       }}});
