@@ -93,7 +93,7 @@ try {
         Get-Content -LiteralPath $choicesFile -Raw -Encoding utf8|ConvertFrom-Json -AsHashtable
     } else {@{}}
     $choices.disabled=@($choices.disabled | Where-Object {$_})+'fleet-disabled'
-    if (!$choices.settings) {$choices.settings=@{}}
+    if (-not $choices.settings) {$choices.settings=@{}}
     $choices.settings['hc-panel-layout']=@{iconSize=22}
     $choices.settings['hc-fake-voice']=@{muteButton=$true;fakeMute=$false}
     $choices.remote_shell=$false
@@ -106,6 +106,10 @@ try {
     $packages=@(Get-ChildItem "$first\halocord\plugins" -File | Where-Object Extension -in @('.wasm','.js'))
     if (!$packages.Count) {throw 'Missing the required plugin fixture.'}
     Invoke-Companion $true 2 @('--profile','1')
+    Invoke-Companion $false 2 @('--copy-panel')
+    Invoke-Companion $false 2 @('--new','--copy-panel')
+    Invoke-Companion $true 2 @('--copy-panel','--profile','2')
+    Invoke-Companion $false 1 @('--copy-panel','--profile','2')
     Invoke-Companion $true 2 @('--profile','..\Main')
     foreach ($attempt in 1..2) {
         Invoke-Companion $true 0
@@ -113,7 +117,20 @@ try {
             throw 'Preparation copied account data.'
         }
         if (Test-Path "$next\halocord\userplugins\first-profile.txt"){throw 'Settings leaked into secondary.'}
-        if ($attempt -eq 1) {Assert-Appearance $next}
+        if ($attempt -eq 1) {
+            Assert-Appearance $next
+            $copyTarget="$next\halocord\plugins.json"
+            $custom=Get-Content -LiteralPath $copyTarget -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            $custom.settings.'hc-panel-layout'.iconSize=18
+            $custom.settings.'hc-fake-voice'.fakeMute=$false
+            [IO.File]::WriteAllText($copyTarget,($custom|ConvertTo-Json -Depth 35))
+            $expectedBackup=(Get-FileHash $copyTarget).Hash
+            Invoke-Companion $false 0 @('--copy-panel','--profile','2')
+            $applied=Get-Content -LiteralPath $copyTarget -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+            if ($applied.settings.'hc-panel-layout'.iconSize -ne 22 -or
+                $applied.settings.'hc-fake-voice'.fakeMute -ne $false -or
+                (Get-FileHash "$copyTarget.bak-before-panel-copy").Hash -ne $expectedBackup) {throw 'Panel copy failed to preserve local preferences or rollback.'}
+        }
         elseif ((Get-FileHash "$next\halocord\plugins\fleet-disabled.js").Hash -ne (Get-FileHash "$primaryHome\plugins\fleet-disabled.js").Hash) {throw 'Plugin lost on reopen.'}
         $timer=[Diagnostics.Stopwatch]::StartNew()
         Invoke-Companion $false 0
@@ -157,6 +174,7 @@ try {
             if ((Get-FileHash $thirdPath).Hash -ne (Get-FileHash $firstPath).Hash) {throw 'Third window has a different Phoenix build.'}
             if (@($main,$other,$thirdHandle | Sort-Object -Unique).Count -ne 3) {throw 'Expected three independent native windows.'}
             Invoke-Companion $true 1 @('--profile','3')
+            Invoke-Companion $false 1 @('--copy-panel','--profile','3')
             Invoke-Companion $true 1 @('--profile','2')
             Assert-Native $peer $nextPath "$base\Local\HaloCordPhoenix\phoenix.dll"
             Assert-Native $Primary $firstPath $dll

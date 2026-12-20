@@ -287,6 +287,45 @@ fn check_data(data: &Path) -> Result<()> {
    Ok(())
 }
 
+/// Refresh appearance only on explicit request from the main client.
+/// A private profile must already exist, be closed and have finished migration.
+pub fn copy_panel(number: u32) -> Result<()> {
+   let (base, current) = profiles::context()?;
+   if current != 1 {
+      return Err("Copy a layout from the main HaloCord window.");
+   }
+   copy_panel_from(&base, number)
+}
+
+fn copy_panel_from(base: &Path, number: u32) -> Result<()> {
+   let (root, _guard) = profiles::existing(base, number)?;
+   let local = root.join("Local");
+   let data = local.join("DiscordPhoenix");
+   let source = base.join("DiscordPhoenix");
+   for dir in [
+      &local,
+      &source,
+      &data,
+      &local.join(HOME),
+      &data.join("client"),
+      &data.join(crate::DATA),
+   ] {
+      if !plain(dir, true)? {
+         return Err(PROFILE);
+      }
+   }
+   if windows::in_use(&local.join(HOME).join(LAUNCHER))?
+      || windows::in_use(&data.join("client").join(EXE))?
+   {
+      return Err(BUSY);
+   }
+   check_data(&data)?;
+   if crate::data_dir(&data) != data.join(crate::DATA) {
+      return Err("Open this profile once to finish its upgrade, then close it and try again.");
+   }
+   appearance::copy_panel(&source, &data.join(crate::DATA))
+}
+
 /// Keep the creation lock until the native client owns a window. The launcher
 /// itself normally returns before Phoenix has finished initialising.
 pub fn open(prepare_only: bool) -> Result<()> {

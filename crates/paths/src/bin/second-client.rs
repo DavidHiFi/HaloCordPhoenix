@@ -5,11 +5,13 @@
 fn main() -> std::process::ExitCode {
    let mut args = std::env::args_os().skip(1);
    let mut prepare_only = false;
+   let mut copy_panel = false;
    let mut number = Some(2);
    let mut selected = false;
    while let Some(arg) = args.next() {
       match arg.to_str() {
          Some("--prepare") if !prepare_only => prepare_only = true,
+         Some("--copy-panel") if !copy_panel => copy_panel = true,
          Some("--new") if !selected => {
             number = None;
             selected = true;
@@ -27,11 +29,19 @@ fn main() -> std::process::ExitCode {
          _ => return 2.into(),
       }
    }
-   match halocord_paths::second_client::open_profile(number, prepare_only) {
+   let result = if copy_panel {
+      let Some(n) = number.filter(|_| selected && !prepare_only) else {
+         return 2.into();
+      };
+      halocord_paths::second_client::copy_panel(n)
+   } else {
+      halocord_paths::second_client::open_profile(number, prepare_only)
+   };
+   match result {
       Ok(()) => std::process::ExitCode::SUCCESS,
       Err(why) => {
          eprintln!("{why}");
-         if !prepare_only {
+         if !prepare_only && !copy_panel {
             notify(why);
          }
          std::process::ExitCode::FAILURE

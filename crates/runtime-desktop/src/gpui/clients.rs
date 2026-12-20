@@ -116,6 +116,7 @@ enum Task {
    Refresh,
    Open(Option<u32>),
    Rename(u32, String),
+   CopyPanel(u32),
 }
 
 impl Task {
@@ -125,6 +126,7 @@ impl Task {
          Self::Open(None) => "Preparing a new profile with your plugins and theme…",
          Self::Open(Some(_)) => "Opening this client…",
          Self::Rename(..) => "Saving the name…",
+         Self::CopyPanel(_) => "Copying the main window’s panel layout…",
       }
    }
 
@@ -133,6 +135,7 @@ impl Task {
          Self::Refresh => Ok(()),
          Self::Open(n) => second_client::open_profile(*n, false),
          Self::Rename(n, label) => second_client::rename(*n, label),
+         Self::CopyPanel(n) => second_client::copy_panel(*n),
       }
    }
 }
@@ -173,7 +176,17 @@ fn start(id: u64, index: usize, task: Task, guard: Pending) {
                   } else {
                      index
                   };
-                  overview(id, index, &rows, error)
+                  let mut result = overview(id, index, &rows, error);
+                  if let (Task::CopyPanel(n), None) = (&task, error) {
+                     result.sections.insert(
+                        0,
+                        text(&format!(
+                           "Client {n} has the main window’s panel settings. Open it to see the \
+                            changes."
+                        )),
+                     );
+                  }
+                  result
                },
                Err(reason) => retry(id, error.unwrap_or(reason)),
             }
@@ -208,6 +221,7 @@ fn title(row: &Client) -> String {
 }
 
 fn overview(id: u64, requested: usize, rows: &[Client], error: Option<&str>) -> PageModalSpec {
+   let main = rows.iter().any(|row| row.current && row.number == 1);
    let last = rows.len().saturating_sub(1) / PER_PAGE;
    let index = requested.min(last);
    let mut sections = vec![
@@ -243,6 +257,13 @@ fn overview(id: u64, requested: usize, rows: &[Client], error: Option<&str>) -> 
          }
          let label = row.label.clone();
          buttons.push(button("Rename", false, move || edit(id, index, n, &label)));
+         if main && row.state == ClientState::Closed && !row.current {
+            buttons.push(button("Copy layout", false, move || {
+               if let Some(_guard) = Pending::take() {
+                  modal::replace_page(id, confirm_copy(id, index, n));
+               }
+            }));
+         }
       }
       if buttons.is_empty() {
          sections.push(text(&title(row)));
@@ -268,6 +289,24 @@ fn overview(id: u64, requested: usize, rows: &[Client], error: Option<&str>) -> 
       ));
    }
    page(sections)
+}
+
+fn confirm_copy(id: u64, index: usize, number: u32) -> PageModalSpec {
+   page(vec![
+      text(&format!(
+         "Copy the main window’s panel layout to client {number}?"
+      )),
+      text(
+         "This replaces matching layout and button settings. The client keeps its own sign-in, \
+          plugin choices, theme and voice state.",
+      ),
+      actions(None, vec![
+         button("Copy layout", true, move || {
+            run(id, index, Task::CopyPanel(number))
+         }),
+         button("Cancel", false, move || run(id, index, Task::Refresh)),
+      ]),
+   ])
 }
 
 fn edit(id: u64, index: usize, number: u32, initial: &str) {
@@ -380,6 +419,28 @@ mod tests {
          "Open",
          "Rename"
       ]);
+   }
+
+   #[test]
+   fn only_main_can_copy_to_a_closed_client_and_must_confirm() {
+      let mut rows = [
+         client(1, ClientState::Open),
+         client(2, ClientState::Closed),
+         client(3, ClientState::Hidden),
+      ];
+      assert!(!labels(&overview(1, 0, &rows, None)).contains(&"Copy layout"));
+      rows[0].current = true;
+      rows[1].current = false;
+      assert_eq!(labels(&overview(1, 0, &rows, None)), [
+         "New window",
+         "Refresh",
+         "Open",
+         "Rename",
+         "Copy layout",
+         "Show",
+         "Rename"
+      ]);
+      assert_eq!(labels(&confirm_copy(1, 0, 2)), ["Copy layout", "Cancel"]);
    }
 
    #[test]

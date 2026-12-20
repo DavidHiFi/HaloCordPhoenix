@@ -20,8 +20,7 @@ use phoenix_sigs::locate::{
 };
 
 mod account_fit;
-#[cfg(any(x86_desktop, arm64_desktop))]
-pub mod input;
+#[cfg(any(x86_desktop, arm64_desktop))] pub mod input;
 
 static GIFT: OnceLock<CodePatch> = OnceLock::new();
 /// Plugins holding the gift button hidden.
@@ -148,11 +147,19 @@ pub mod buttons {
    };
 
    use phoenix_hook::image::Image;
+   use phoenix_runtime::{
+      AccountLayoutSpec,
+      wasm::{
+         OWNED,
+         imports,
+      },
+   };
    use phoenix_sigs::locate::{
       clickable,
       composer,
    };
 
+   use super::account_fit::InlineSpace;
    use crate::{
       gpui,
       gpui::{
@@ -184,10 +191,10 @@ pub mod buttons {
    /// its `tint` while it has one.
    #[derive(PartialEq, Eq)]
    pub struct Button {
-      pub id:    u64,
+      pub id:         u64,
       /// The plugin that drew it, which places it in the account row.
-      pub owner: String,
-      pub label: String,
+      pub owner:      String,
+      pub label:      String,
       /// The plugin's ARGB tint.
       pub tint:       Option<u32>,
       /// An ARGB box behind the icon, like the account row's muted mic.
@@ -412,7 +419,11 @@ pub mod buttons {
          .lines()
          .find_map(|line| line.trim().strip_prefix(key))?;
       let mut owners = Vec::new();
-      for name in names.split(',').map(str::trim).filter(|name| !name.is_empty()) {
+      for name in names
+         .split(',')
+         .map(str::trim)
+         .filter(|name| !name.is_empty())
+      {
          let name = match name {
             "hc-stereo-mode" => "hc-stereo-loader",
             owner => owner,
@@ -441,8 +452,16 @@ pub mod buttons {
       drop(account);
       log::info!(
          "account buttons: {}{}",
-         if on { "in a row above the account row" } else { "in the account row" },
-         if chevrons { ", device chevrons hidden" } else { "" }
+         if on {
+            "in a row above the account row"
+         } else {
+            "in the account row"
+         },
+         if chevrons {
+            ", device chevrons hidden"
+         } else {
+            ""
+         }
       );
    }
 
@@ -538,8 +557,9 @@ pub mod buttons {
       };
       let _ = ORIG.set(orig);
       log::info!("composer buttons: hooked the button row @ {func:#x}");
-      let emoji =
-         crate::located::get("composer::composer_emoji", || composer::composer_emoji(ix, func));
+      let emoji = crate::located::get("composer::composer_emoji", || {
+         composer::composer_emoji(ix, func)
+      });
       match emoji {
          Ok(Some(emoji)) => install_emoji(image, emoji),
          Ok(None) => {},
@@ -894,7 +914,9 @@ pub mod buttons {
             icon,
             pad,
             gap: layout.gap.map_or(ACCOUNT_GAP_REMS, |px| px / PX_PER_REM),
-            radius: layout.radius.map_or(BUTTON_RADIUS_REMS, |px| px / PX_PER_REM),
+            radius: layout
+               .radius
+               .map_or(BUTTON_RADIUS_REMS, |px| px / PX_PER_REM),
          }
       }
 
@@ -940,7 +962,10 @@ pub mod buttons {
    fn push_cell(mut row: RawDiv, cell: RawDiv, button: &Button, prefix: &str) -> RawDiv {
       match CLICKABLE.get() {
          Some(found) => {
-            push_any(&mut row, &mut tooltipped(cell, button, found, prefix, TOOLTIP_ABOVE));
+            push_any(
+               &mut row,
+               &mut tooltipped(cell, button, found, prefix, TOOLTIP_ABOVE),
+            );
             row
          },
          None => push_div(row, cell),
@@ -1039,7 +1064,15 @@ pub mod buttons {
    pub fn element(button: &Button) -> Option<RawAnyElement> {
       let cell = icon_button(button, gpui_rems(ICON_REMS), gpui_rems(0.0))?;
       match CLICKABLE.get() {
-         Some(found) => Some(tooltipped(cell, button, found, "sunbird-gif", TOOLTIP_ABOVE)),
+         Some(found) => {
+            Some(tooltipped(
+               cell,
+               button,
+               found,
+               "sunbird-gif",
+               TOOLTIP_ABOVE,
+            ))
+         },
          None => gpui::div_any(cell),
       }
    }
@@ -1049,7 +1082,15 @@ pub mod buttons {
    pub fn title_cell(button: &Button, icon_px: f32, pad_px: f32) -> Option<RawAnyElement> {
       let cell = icon_button(button, gpui_px(icon_px), gpui_px(pad_px))?;
       match CLICKABLE.get() {
-         Some(found) => Some(tooltipped(cell, button, found, "sunbird-title-bar", TOOLTIP_BELOW)),
+         Some(found) => {
+            Some(tooltipped(
+               cell,
+               button,
+               found,
+               "sunbird-title-bar",
+               TOOLTIP_BELOW,
+            ))
+         },
          None => gpui::div_any(cell),
       }
    }
@@ -1061,12 +1102,7 @@ pub mod buttons {
 
    /// `cell` in a tooltip labeled `label`, where Mana's `Clickable` was
    /// found, for buttons other modules draw themselves.
-   pub fn wrap_tooltip(
-      cell: RawDiv,
-      id: u64,
-      label: &str,
-      prefix: &str,
-   ) -> Option<RawAnyElement> {
+   pub fn wrap_tooltip(cell: RawDiv, id: u64, label: &str, prefix: &str) -> Option<RawAnyElement> {
       let found = CLICKABLE.get()?;
       let button = Button {
          id,
@@ -1123,10 +1159,7 @@ pub mod buttons {
             ),
          );
       }
-      if let Some(mut icon) = button
-         .icon
-         .and_then(|path| svg_any(path, icon_size, color))
-      {
+      if let Some(mut icon) = button.icon.and_then(|path| svg_any(path, icon_size, color)) {
          push_any(&mut cell, &mut icon);
       } else {
          let mut label = raw_div()?;
@@ -1358,7 +1391,12 @@ pub mod buttons {
          assert_eq!(order, ["hc-random-voice", "hc-solo-audio"]);
          let mut row = ["other", "hc-solo-audio", "another", "hc-random-voice"];
          row.sort_by_key(|name| rank(&order, name));
-         assert_eq!(row, ["hc-random-voice", "hc-solo-audio", "other", "another"]);
+         assert_eq!(row, [
+            "hc-random-voice",
+            "hc-solo-audio",
+            "other",
+            "another"
+         ]);
       }
 
       #[test]
@@ -1372,7 +1410,12 @@ pub mod buttons {
             ..Default::default()
          };
          let sizes = AccountSizes::of(&layout);
-         assert_eq!(sizes, AccountSizes { icon: 1.375, pad: 0.375, gap: 0.625, radius: 0.5 });
+         assert_eq!(sizes, AccountSizes {
+            icon:   1.375,
+            pad:    0.375,
+            gap:    0.625,
+            radius: 0.5,
+         });
          // A box smaller than its icon gets no padding, never a negative one.
          let small = phoenix_runtime::AccountLayoutSpec {
             icon_size: Some(28.0),
@@ -1381,7 +1424,12 @@ pub mod buttons {
          };
          assert!(AccountSizes::of(&small).pad.abs() < f32::EPSILON);
          let plain = AccountSizes::of(&phoenix_runtime::AccountLayoutSpec::default());
-         assert_eq!(plain, AccountSizes { icon: 1.25, pad: 0.375, gap: 0.5, radius: 0.5 });
+         assert_eq!(plain, AccountSizes {
+            icon:   1.25,
+            pad:    0.375,
+            gap:    0.5,
+            radius: 0.5,
+         });
       }
 
       #[test]

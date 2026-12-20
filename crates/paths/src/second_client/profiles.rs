@@ -62,6 +62,16 @@ fn registered(root: &Path) -> Result<bool> {
    Ok(plain(root, true)? && plain(&root.join(MARK), false)?)
 }
 
+pub(super) fn existing(local: &Path, number: u32) -> Result<(PathBuf, File)> {
+   let parent = local.join(PROFILES);
+   let root = parent.join(folder(number)?);
+   if !plain(&parent, true)? || !registered(&root)? {
+      return Err(PROFILE);
+   }
+   let guard = lock(&root)?;
+   Ok((root, guard))
+}
+
 fn resolve(local: &Path, secondary: bool) -> Result<(PathBuf, u32)> {
    if !local.is_absolute() || !plain(local, true)? {
       return Err(PROFILE);

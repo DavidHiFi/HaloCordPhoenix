@@ -194,6 +194,127 @@ fn prepare_plugins(source: &Path, dest: &Path, packages: &[(PathBuf, PathBuf)]) 
    )
 }
 
+/// The manual command never installs code, enables plugins, or copies
+/// account-specific settings. It can safely be repeated after a layout edit.
+pub(super) fn copy_panel(original: &Path, dest: &Path) -> Result<()> {
+   for n in [crate::DATA, crate::LEGACY_DATA] {
+      plain(&original.join(n), true)?;
+   }
+   let home = crate::data_dir(original);
+   let mut changes = Vec::new();
+   let input = home.join("plugins.json");
+   if plain(&input, false)? {
+      let source = object(&fs::read(&input).map_err(|_| BAD_SETTINGS)?)?;
+      let incoming = plugin_settings(&source);
+      let output = dest.join("plugins.json");
+      let before = if plain(&output, false)? {
+         Some(fs::read(&output).map_err(|_| COPY)?)
+      } else {
+         None
+      };
+      let mut local = before
+         .as_deref()
+         .map(object)
+         .transpose()?
+         .unwrap_or_else(|| json!({}));
+      let saved = local.clone();
+      for (plugin, values) in incoming.as_object().into_iter().flatten() {
+         if matches!(
+            plugin.as_str(),
+            "hc-mocha-look" | "hc-voice-buttons" | "hc-voice-quality-readout"
+         ) {
+            continue;
+         }
+         let plugins = local
+            .as_object_mut()
+            .ok_or(BAD_SETTINGS)?
+            .entry("settings")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(BAD_SETTINGS)?;
+         let dict = plugins
+            .entry(plugin)
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or(BAD_SETTINGS)?;
+         for (key, value) in values.as_object().into_iter().flatten() {
+            if plugin == "hc-voice-vu-meters"
+               && !matches!(key.as_str(), "selfPanel" | "showUserAreaButton")
+            {
+               continue;
+            }
+            dict.insert(key.clone(), value.clone());
+         }
+      }
+      if local != saved {
+         changes.push((
+            output,
+            before,
+            serde_json::to_vec_pretty(&local).map_err(|_| COPY)?,
+         ));
+      }
+   }
+   let buttons = "account-buttons.conf";
+   let input = home.join(buttons);
+   if plain(&input, false)? {
+      let source = fs::read_to_string(&input).map_err(|_| BAD_SETTINGS)?;
+      let output = dest.join(buttons);
+      let before = if plain(&output, false)? {
+         Some(fs::read(&output).map_err(|_| COPY)?)
+      } else {
+         None
+      };
+      let additions: Vec<_> = source
+         .lines()
+         .filter(|line| allowed_line(true, line))
+         .collect();
+      if !additions.is_empty() {
+         let raw =
+            std::str::from_utf8(before.as_deref().unwrap_or_default()).map_err(|_| BAD_SETTINGS)?;
+         let mut updated = String::new();
+         for line in raw
+            .lines()
+            .filter(|line| !allowed_line(true, line))
+            .chain(additions)
+         {
+            updated.push_str(line);
+            updated.push('\n');
+         }
+         if updated != raw {
+            changes.push((output, before, updated.into_bytes()));
+         }
+      }
+   }
+   for (path, old, _) in &changes {
+      if let Some(bytes) = old {
+         let backup = path.with_added_extension("bak-before-panel-copy");
+         plain(&backup, false)?;
+         replace(&backup, bytes)?;
+      }
+   }
+   for (i, (path, _, bytes)) in changes.iter().enumerate() {
+      if let Err(error) = replace(path, bytes) {
+         for (done, before, _) in changes[..i].iter().rev() {
+            if let Some(raw) = before {
+               replace(done, raw)?;
+            } else {
+               fs::remove_file(done).map_err(|_| COPY)?;
+            }
+         }
+         return Err(error);
+      }
+   }
+   Ok(())
+}
+
+fn allowed_line(panel: bool, line: &str) -> bool {
+   line.len() <= 4096
+      && !line.contains(char::is_control)
+      && line
+         .split_once('=')
+         .is_some_and(|(key, value)| allow_setting(panel, key.trim(), value.trim()))
+}
+
 fn allow_setting(panel: bool, key: &str, value: &str) -> bool {
    if panel {
       return match key {
@@ -234,13 +355,7 @@ fn copy_preferences(source: &Path, dest: &Path) -> Result<()> {
          let raw = fs::read_to_string(input).map_err(|_| BAD_SETTINGS)?;
          let mut output = String::new();
          for line in raw.lines() {
-            let Some((key, value)) = line.split_once('=') else {
-               continue;
-            };
-            if line.len() <= 4096
-               && !line.contains(char::is_control)
-               && allow_setting(filename == "account-buttons.conf", key.trim(), value.trim())
-            {
+            if allowed_line(filename == "account-buttons.conf", line) {
                output.push_str(line);
                output.push('\n');
             }
@@ -353,6 +468,76 @@ mod tests {
          b"local settings"
       );
       assert!(!home.join("plugins/b.js").exists());
+   }
+
+   #[test]
+   fn manual_panel_copy_is_idempotent_and_never_transfers_activity_or_plugin_code() {
+      use crate::second_client::copy_panel_from;
+      let f = Fixture::new();
+      assert!(copy_panel_from(&f.0, 3).is_err());
+      let prep = prepare(&f.0).unwrap();
+      let home = prep.data.join("halocord");
+      let source = f.0.join("DiscordPhoenix/halocord");
+      fs::create_dir_all(source.join("plugins")).unwrap();
+      fs::write(source.join("plugins/extra.js"), b"// plugin").unwrap();
+      fs::write(
+         source.join("account-buttons.conf"),
+         "inline=\nabove=1\nprivate=hidden\n",
+      )
+      .unwrap();
+      fs::write(source.join("plugins.json"),br#"{"enabled":["new"],"settings":{"hc-panel-layout":{"iconSize":24},"hc-fake-voice":{"muteButton":false,"fakeMute":true},"hc-mocha-look":{"radius":2}}}"#).unwrap();
+      let local=br#"{"enabled":["mine"],"settings":{"hc-fake-voice":{"muteButton":true,"fakeMute":false},"other":{"foo":42}}}"#;
+      fs::write(home.join("plugins.json"), local).unwrap();
+      fs::write(
+         home.join("account-buttons.conf"),
+         "inline=one\nprivate=mine\n",
+      )
+      .unwrap();
+      assert_eq!(copy_panel_from(&f.0, 2).err(), Some(super::super::BUSY));
+      drop(prep);
+      for _ in 0..2 {
+         copy_panel_from(&f.0, 2).unwrap();
+      }
+      assert_eq!(
+         fs::read(home.join("plugins.json.bak-before-panel-copy")).unwrap(),
+         local
+      );
+      let after = object(&fs::read(home.join("plugins.json")).unwrap()).unwrap();
+      assert_eq!(
+         after,
+         json!({"enabled":["mine"],"settings":{"hc-panel-layout":{"iconSize":24},"hc-fake-voice":{"muteButton":false,"fakeMute":false},"other":{"foo":42}}})
+      );
+      assert_eq!(
+         fs::read_to_string(home.join("account-buttons.conf")).unwrap(),
+         "private=mine\ninline=\nabove=1\n"
+      );
+      assert!(!home.join("plugins/extra.js").exists());
+   }
+
+   #[test]
+   fn failed_second_panel_write_restores_the_first_file() {
+      let f = Fixture::new();
+      let prep = prepare(&f.0).unwrap();
+      let home = prep.data.join("halocord");
+      let source = f.0.join("DiscordPhoenix/halocord");
+      fs::create_dir_all(&source).unwrap();
+      fs::write(
+         source.join("plugins.json"),
+         br#"{"settings":{"hc-panel-layout":{"iconSize":24}}}"#,
+      )
+      .unwrap();
+      fs::write(source.join("account-buttons.conf"), "above=1\n").unwrap();
+      fs::write(home.join("plugins.json"), b"{}").unwrap();
+      fs::write(home.join("account-buttons.conf"), "above=0\n").unwrap();
+      fs::create_dir(home.join("account-buttons.conf.seed-next")).unwrap();
+      drop(prep);
+      assert!(super::super::copy_panel_from(&f.0, 2).is_err());
+      assert_eq!(fs::read(home.join("plugins.json")).unwrap(), b"{}");
+      assert_eq!(
+         fs::read(home.join("account-buttons.conf")).unwrap(),
+         b"above=0\n"
+      );
+      assert!(home.join("plugins.json.bak-before-panel-copy").is_file());
    }
 
    #[test]

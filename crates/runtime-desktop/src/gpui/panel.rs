@@ -31,11 +31,13 @@ const EDIT: &str = "editPanelLayout";
 // well, including user plugins, without guessing from titles or descriptions.
 const PROVIDERS: &[&str] = &[
    "game-activity-toggle",
+   "hc-anti-move",
    "hc-better-user-tools",
    "hc-bulk-friend-remove",
    "hc-custom-status-timeouts",
    "hc-direct-message-opener",
    "hc-fake-voice",
+   "hc-follow-user",
    "hc-force-mono",
    "hc-halo-account-panel-server-profile",
    "hc-halo-clips",
