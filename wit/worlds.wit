@@ -66,6 +66,14 @@ world with-global-shortcuts {
    import global-shortcuts;
 }
 
+world with-voice {
+   import voice;
+}
+
+world with-clipboard {
+   import clipboard;
+}
+
 /// Everything a plugin can import or export. A plugin's own world exports only the handlers it
 /// implements; the host takes each one but `lifecycle` as optional.
 world plugin {
@@ -77,10 +85,13 @@ world plugin {
    include with-native;
    include with-gateway-send;
    include with-global-shortcuts;
+   include with-voice;
+   include with-clipboard;
    export settings-handler;
    export ui-handler;
    export menu-handler;
    export click-handler;
+   export message-click-handler;
    export edited-handler;
    export lens-handler;
    export commands-handler;
@@ -93,6 +104,8 @@ world plugin {
    export discord-handler;
    export discord-write-handler;
    export messages-handler;
+   export composer-handler;
+   export notification-handler;
    export gif-handler;
    export role-handler;
    export decoration-handler;
@@ -101,4 +114,6 @@ world plugin {
    export account-handler;
    export gateway-send-handler;
    export dm-list-handler;
+   export voice-handler;
+   export place-handler;
 }

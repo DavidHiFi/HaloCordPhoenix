@@ -22,7 +22,9 @@ impl TryFrom<MountSlot> for MobileSlot {
          MountSlot::ComposerActions => Ok(Self::Composer),
          MountSlot::HeaderActions => Ok(Self::Header),
          MountSlot::GifPicker => Ok(Self::GifPicker),
-         MountSlot::ServerList | MountSlot::AccountActions => Err(UiRefusal::NotOnThisPlatform),
+         MountSlot::ServerList | MountSlot::AccountActions | MountSlot::TitleBar => {
+            Err(UiRefusal::NotOnThisPlatform)
+         },
       }
    }
 }
@@ -32,7 +34,7 @@ impl MenuTarget {
    pub const fn on_mobile(self) -> Result<(), UiRefusal> {
       match self {
          Self::Message | Self::Channel | Self::Guild => Ok(()),
-         Self::User | Self::MessageToolbar => Err(UiRefusal::NotOnThisPlatform),
+         Self::User | Self::SearchResult | Self::MessageToolbar => Err(UiRefusal::NotOnThisPlatform),
       }
    }
 }
@@ -106,8 +108,29 @@ impl TryFrom<Tweak> for MobileTweak {
          | Tweak::UnlockStreamQuality
          | Tweak::WheelLineHeight
          | Tweak::NoAnimationMessageFade
+         | Tweak::NoAnimationTypingDots
          | Tweak::CtrlEnterSend
          | Tweak::GifPaste
+         | Tweak::CommandsInRuntime
+         | Tweak::StreamerMode
+         | Tweak::AppLinks
+         | Tweak::VolumeBoost
+         | Tweak::AlwaysTrust
+         | Tweak::TrustDomains
+         | Tweak::TrustDownloads
+         | Tweak::OriginalImages
+         | Tweak::FullImages
+         | Tweak::GifFavoritesFirst
+         | Tweak::BlockKrisp
+         | Tweak::AdvancedPermissions
+         | Tweak::UploadButton
+         | Tweak::ViewerWheelZoom
+         | Tweak::NoMosaic
+         | Tweak::HideFromCapture
+         | Tweak::SearchMessageActions
+         | Tweak::GpuPreference(_)
+         | Tweak::ViewerZoomSpeed(_)
+         | Tweak::GifQuality(_)
          | Tweak::FolderColumn
          | Tweak::HorizontalServers(_)
          | Tweak::PlainFolderIcons

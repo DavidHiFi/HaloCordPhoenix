@@ -29,6 +29,8 @@
 //!   (`matcher.rs`).
 //! - `colors`: a mobile library's color tables for `scripts/mobile-colors.py`.
 //!   Its last line says whether the slot list Sunbird ships fits them.
+//! - `channel-rows`: Windows channel row renderers and their height state.
+//! - `views`: the named GPUI views and their renders.
 //!
 //! Addresses are hex at the file's preferred base. One below the base is an
 //! RVA. Every address printed carries its RVA too, for a live process's base.
@@ -168,6 +170,10 @@ enum Command {
    },
    /// print a mobile library's color tables
    Colors,
+   /// print Windows channel row renderers and their height state
+   ChannelRows,
+   /// list the named GPUI views and their renders
+   Views,
 }
 
 /// A hex address, either at the file's preferred base or an RVA below it.
@@ -293,6 +299,39 @@ fn scan(cli: Cli) -> misstep::Result<()> {
          new_check,
       } => match_builds(&index(), &new, &old_check, new_check.as_deref()),
       Command::Colors => colors(&index()),
+      Command::ChannelRows => {
+         let ix = index();
+         let heights = locate::channel::channel_list_heights(&ix).map_err(misstep::Report::msg)?;
+         println!(
+            "channel list layout at {}, calls {} and {}",
+            tools.at(heights.layout),
+            tools.at(heights.layout_sites[0]),
+            tools.at(heights.layout_sites[1])
+         );
+         let gpui = locate::gpui::gpui(&ix).map_err(misstep::Report::msg)?;
+         let row = locate::channel::channel_row(&ix).map_err(misstep::Report::msg)?;
+         let rows = locate::channel::channel_row_conversions(&ix, &row, gpui.div_into_any)
+            .map_err(misstep::Report::msg)?;
+         println!("row builder {}", tools.at(rows.render));
+         for (render, convert) in rows.sites {
+            println!("row call {}, conversion {}", tools.at(render), tools.at(convert));
+         }
+         Ok(())
+      },
+      Command::Views => {
+         let found = locate::views::views(&index()).map_err(misstep::Report::msg)?;
+         for entry in &found.entries {
+            let kind = if entry.entity { "entity" } else { "component" };
+            println!("{} {kind} {}", entry.name, tools.at(entry.render));
+         }
+         println!(
+            "{} named, {} checked, {} unnamed",
+            found.entries.len(),
+            found.checked,
+            found.unnamed.len()
+         );
+         Ok(())
+      },
       Command::Strings { text } => tools.strings(&text),
       Command::Scan { pattern } => tools.scan(&pattern.join(" ")),
       Command::Refs { addr, end } => {
@@ -507,6 +546,10 @@ fn check(
             .as_ref()
             .map(|registry| format!("{} events", registry.iter().count()))
             .map_err(Clone::clone)
+      });
+      checks.report("hidden-app video", || {
+         locate::video_policy::set_app_visible(ix)
+            .map(|found| format!("{} flag {:#x}", at(found.func), found.flag))
       });
       checks.report("handler ok word", || {
          ix.registry()

@@ -886,7 +886,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
       .into_iter()
       .map(|awaited| awaited.status)
       .collect::<Vec<_>>();
-   (!hooks.is_empty() || !awaited.is_empty()).then(|| {
+   (!hooks.is_empty() || !awaited.is_empty() || crate::overrides::wants(method, path)).then(|| {
       InFlight {
          method: method.to_owned(),
          path: path.to_owned(),
@@ -985,6 +985,7 @@ pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i
       SpotifyAnswer::Empty if status == 200 => return (204, Vec::new()),
       SpotifyAnswer::Empty | SpotifyAnswer::Untouched => {},
    }
+   let body = crate::overrides::response(&in_flight.method, &in_flight.path, body);
    if in_flight.hooks.is_empty() || private_edit(&in_flight.path, &body) {
       return (status, body);
    }

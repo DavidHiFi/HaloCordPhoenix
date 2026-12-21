@@ -76,6 +76,9 @@ mod gpui_theme;
 mod halocord_update;
 mod headers;
 mod health;
+mod here_guild;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod hidden_video;
 mod holds;
 mod icons;
 mod idle_timeout;
@@ -119,6 +122,8 @@ mod modal;
 mod mosaic;
 mod navigate;
 mod notices;
+#[cfg(windows)]
+mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
@@ -154,18 +159,24 @@ mod shortcuts;
 mod sidebar;
 mod slider;
 mod sound_volume;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod speech;
 mod spotify;
 mod staff;
 mod sticker;
 mod stream;
 #[cfg(all(windows, x86_desktop))]
 mod stream_source;
+#[cfg(all(target_os = "linux", x86_desktop))]
+mod streamer_mode;
 mod super_reactions;
 #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has the strip to draw in"))]
 mod title_bar;
 #[cfg(target_os = "linux")]
 mod titlebar;
 mod toolbar;
+#[cfg(all(windows, x86_desktop))]
+mod typing_dots;
 mod unread_badge;
 mod user_link;
 mod user_panel;
@@ -186,11 +197,14 @@ mod channel;
 #[path = "../../inject/src/version_info.rs"]
 mod version_info;
 mod views;
+#[cfg(all(windows, x86_desktop))]
+mod viewer_wheel;
 #[cfg(any(x86_desktop, target_os = "macos"))]
 mod voice;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod voice_join;
 #[cfg(all(target_os = "linux", x86_desktop))] mod wheel;
+mod window;
 #[cfg(all(target_os = "linux", x86_desktop))] mod window_track;
 
 use std::{
@@ -241,7 +255,9 @@ use phoenix_runtime::{
    Platform,
    Plugin,
    ShortcutSpec,
+   SidebarAnchor,
    SoundSource,
+   SpeechVoice,
    Started,
    ThemeInfo,
    Tweak,
@@ -640,7 +656,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("gif_menu", || gif_menu::install(&image, &ix));
    feature("completions", || completions::install(&image, &ix));
    feature("double_click", || double_click::pane::install(&ix));
-   feature("client_commands", || client_commands::install(&image, &ix));
    feature("video_source", || video_source::install(&image, &ix));
    feature("clients", || clients::install(&image, &ix));
    feature("user_settings", || user_settings::install(&ix));
@@ -711,6 +726,12 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("super_reactions", || super_reactions::install(&image, &ix));
    #[cfg(target_os = "linux")]
    feature("titlebar", || titlebar::install(&image, &ix));
+   #[cfg(windows)]
+   feature("window", || {
+      if X86_CODE {
+         window::install(&image, &ix);
+      }
+   });
    feature("toolbar", || toolbar::install(&image, &ix));
    feature("badges", || badges::install(&image, &ix));
    feature("emoji", || emoji::install(&image, &ix));
@@ -751,8 +772,16 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("role_click", || role_click::install(&image, &ix));
    feature("call_buttons", || call_buttons::install(&image, &ix));
    feature("call_idle_dm", || call_idle::install_dm(&image, &ix));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("hidden_video", || {
+      hidden_video::install(&image, &ix, hidden_video::wanted(home));
+   });
    feature("call_idle_afk", || call_idle::install_guild_afk(&image, &ix));
    feature("sound_volume", || sound_volume::install(&image, &ix));
+   // Stereo hooks belong to the hc-stereo-loader native plugin, not startup.
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   feature("streamer_mode", || streamer_mode::install(&ix, home));
+   feature("user_volume", || user_volume::install(&image, &ix, home));
    feature("custom_sounds", || custom_sounds::install(&image, &ix));
    #[cfg(windows)]
    feature("idle_timeout", idle_timeout::windows::install);
@@ -1074,6 +1103,25 @@ impl Platform for Desktop {
 
    fn authorize(&self, request: &Authorization) -> Result<String, DiscordError> {
       discord::authorize(request)
+   }
+
+   fn command(&self, name: &str, request: &str) -> Result<String, DiscordError> {
+      client_commands::run(request).map_err(|err| command_error(name, &err))
+   }
+
+   fn command_as(&self, account: &str, name: &str, request: &str) -> Result<String, DiscordError> {
+      client_commands::run_as(account, request).map_err(|err| command_error(name, &err))
+   }
+
+   fn discord_as(
+      &self,
+      account: &str,
+      method: &str,
+      path: &str,
+      headers: Vec<(String, String)>,
+      body: Vec<u8>,
+   ) -> Result<Response, DiscordError> {
+      discord::send_as(account, method, path, headers, body)
    }
 
    #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -1522,6 +1570,7 @@ impl Platform for Desktop {
          Tweak::WheelLineHeight => Hold::WheelLineHeight,
          Tweak::NativeTitlebar => Hold::NativeTitlebar,
          Tweak::NoAnimationMessageFade => Hold::NoMessageFade,
+         Tweak::NoAnimationTypingDots if cfg!(all(windows, x86_desktop)) => Hold::NoTypingDots,
          Tweak::CtrlEnterSend => Hold::CtrlEnterSend,
          Tweak::GifPaste => Hold::GifPaste,
          Tweak::PlainFolderIcons => Hold::PlainFolders,
@@ -1604,6 +1653,17 @@ impl Platform for Desktop {
    }
 
    fn hide(&self, plugin: &str, id: &str) -> Result<Holding, UiRefusal> {
+      if let Some(name) = id.strip_prefix("view:") {
+         let spec = views::Spec {
+            before: Vec::new(),
+            after:  Vec::new(),
+            hidden: true,
+         };
+         return views::add(plugin, name, spec).map(Holding::View).map_err(|err| {
+            log::warn!("[{plugin}] hides no view {name}: {err}");
+            UiRefusal::NotFoundInThisBuild
+         });
+      }
       let hold = match id {
          "composer.gift" => Hold::HiddenGift,
          "dm.call" => Hold::HiddenCalls,
@@ -1621,6 +1681,7 @@ impl Platform for Desktop {
       match holding {
          Holding::StreamCodecs(id) => phoenix_runtime::codecs::release(id),
          Holding::Tweak(id) | Holding::Hidden(id) => holds::release(id),
+         Holding::View(id) => views::remove(Some(id), ""),
       }
    }
 
@@ -1669,13 +1730,19 @@ impl Platform for Desktop {
       #[cfg(not(any(x86_desktop, arm64_desktop)))]
       let drawn = None::<u64>;
       let meta = |key| store::meta(&database, key).ok().flatten();
+      let channel = drawn.map(|channel| channel.to_string()).or_else(|| {
+         meta("selected")
+            .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
+            .map(|selected| selected.channel_id)
+      });
+      let guild = channel
+         .as_deref()
+         .and_then(|channel| channel.parse::<u64>().ok())
+         .and_then(|channel| here_guild::guild(&database, channel))
+         .map(|guild| guild.to_string());
       Here {
-         channel: drawn.map(|channel| channel.to_string()).or_else(|| {
-            meta("selected")
-               .and_then(|raw| serde_json::from_str::<Selected>(&raw).ok())
-               .map(|selected| selected.channel_id)
-         }),
-         guild:   None,
+         channel,
+         guild,
          me:      meta("me")
             .and_then(|raw| serde_json::from_str::<Me>(&raw).ok())
             .map(|me| me.id),
@@ -1685,6 +1752,20 @@ impl Platform for Desktop {
    #[cfg(any(x86_desktop, arm64_desktop))]
    fn insert_composer(&self, text: &str) -> Result<(), UiRefusal> {
       composer::input::insert(self, text)
+   }
+
+   #[cfg(any(x86_desktop, arm64_desktop))]
+   fn composer_text(&self) -> Option<phoenix_runtime::ComposerText> {
+      composer::input::text()
+   }
+
+   #[cfg(windows)]
+   fn hook_notifications(&self) {
+      notification_text::install();
+   }
+
+   fn settings_page_name(&self, page: u8) -> Option<String> {
+      settings::page_name(page)
    }
 
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
@@ -1741,6 +1822,10 @@ impl Platform for Desktop {
    fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
       double_click::set_wasm_clicks(on);
       Ok(())
+   }
+
+   fn pointer_held(&self) -> Option<bool> {
+      Os::primary_held()
    }
 
    fn keys_held(&self) -> Option<HeldKeys> {
@@ -1844,6 +1929,22 @@ impl Platform for Desktop {
          log::warn!("copy: {err}");
          UiRefusal::Failed
       })
+   }
+
+   fn paste(&self) -> Result<String, UiRefusal> {
+      phoenix_ui_desktop::paste().map_err(|err| {
+         match err {
+            phoenix_ui_desktop::Error::Unsupported => UiRefusal::NotOnThisPlatform,
+            phoenix_ui_desktop::Error::Platform { .. } => {
+               log::warn!("paste: {err}");
+               UiRefusal::Failed
+            },
+         }
+      })
+   }
+
+   fn pick_files(&self) -> Option<Vec<phoenix_runtime::arguments::Attachment>> {
+      builtins::pick_files()
    }
 
    fn open_url(&self, url: &str) -> Result<(), UiRefusal> {
@@ -1988,12 +2089,15 @@ impl Platform for Desktop {
       let Some(state) = phoenix_runtime::state() else {
          return;
       };
+      window::start();
       let _ = std::fs::create_dir_all(state.plugins_dir());
       // Any local process could reach the shell's `/eval` and the session, so
       // it only listens once DevTools is opened, and only for holders of this
-      // start's token. `SUNBIRD_DEVTOOLS` starts it at launch, for `dev.ps1`.
+      // start's token. `SUNBIRD_DEVTOOLS` starts it at launch, for `dev.ps1`,
+      // and so does `debug_shell` in launcher.conf, for tools that read the
+      // token file.
       remote::require_token(&state.plugins_dir().with_file_name("debug-shell-token"));
-      if std::env::var_os("SUNBIRD_DEVTOOLS").is_some() {
+      if std::env::var_os("SUNBIRD_DEVTOOLS").is_some() || config::load().debug_shell {
          start_shell();
       }
       phoenix_ui_desktop::start_tray(phoenix_ui_desktop::TrayConfig {
@@ -2517,6 +2621,11 @@ impl Platform for Desktop {
       context_menu::tab_removed(tab.id);
    }
 
+   #[cfg(windows)]
+   fn set_channel_sidebar_rows(&self, plugin: &str, anchors: &[SidebarAnchor]) {
+      channel_sidebar_rows::publish(plugin, anchors);
+   }
+
    fn show_tab(
       &self,
       _tab: &WasmTab,
@@ -2973,6 +3082,19 @@ fn install_update(
          failed_plugins.join("; ")
       )
    })
+}
+
+/// A command's failure as plugins see it.
+fn command_error(name: &str, err: &client_commands::Error) -> DiscordError {
+   match err {
+      client_commands::Error::Unavailable => DiscordError::NoCommands,
+      client_commands::Error::NoAccount => {
+         DiscordError::Command {
+            name:    name.to_owned(),
+            message: "that account is not signed in here".to_owned(),
+         }
+      },
+   }
 }
 
 fn open_url(url: &str) -> Result<(), UiRefusal> {

@@ -93,7 +93,7 @@ pub fn submenu(ix: &Index<'_>) -> Found<SubmenuLayout> {
       .heads(HEAD, |head| shape(head, sp, |_| Some(0)).is_some())
       .iter()
       .filter_map(|func| {
-         shape(&func.head(HEAD), sp, |target| {
+         let (layout, vtable) = shape(&func.head(HEAD), sp, |target| {
             // The length goes to memcpy's third argument.
             ix.outlined(target, 4)?.iter().find_map(|step| {
                match step.op {
@@ -101,25 +101,44 @@ pub fn submenu(ix: &Index<'_>) -> Found<SubmenuLayout> {
                   _ => None,
                }
             })
-         })
+         })?;
+         Some((func.start, layout, vtable))
       })
       .collect::<Vec<_>>();
    let builders = shapes
       .into_iter()
-      .filter_map(|(layout, vtable)| Some((layout, takes_context(ix, vtable)?)))
+      .filter_map(|(start, layout, vtable)| Some((start, layout, takes_context(ix, vtable)?)))
       .collect::<Vec<_>>();
    let contextual = builders
       .iter()
-      .filter(|(_, context)| *context)
-      .map(|(layout, _)| *layout)
+      .filter(|(_, _, context)| *context)
+      .map(|(_, layout, _)| *layout)
       .collect::<Vec<_>>();
-   let mut found = builders
+   let ctors = builders
       .into_iter()
-      .map(|(layout, _)| layout)
-      .filter(|layout| !contextual.contains(layout))
+      .filter(|(_, layout, _)| !contextual.contains(layout))
+      .map(|(start, layout, _)| (start, layout))
       .collect::<Vec<_>>();
-   found.sort_unstable();
-   found.dedup();
+   let distinct = |ctors: &[(usize, SubmenuLayout)]| {
+      let mut layouts = ctors.iter().map(|&(_, layout)| layout).collect::<Vec<_>>();
+      layouts.sort_unstable();
+      layouts.dedup();
+      layouts
+   };
+   let mut found = distinct(&ctors);
+   if found.len() > 1 {
+      // 2.0.101368 has a second variant shaped the same under another tag.
+      // The message menu's own "Apps" and "Create Reminder" are submenus.
+      let called = message_menu_calls(ix);
+      let used = ctors
+         .iter()
+         .filter(|(start, _)| called.binary_search(start).is_ok())
+         .copied()
+         .collect::<Vec<_>>();
+      if !used.is_empty() {
+         found = distinct(&used);
+      }
+   }
    match found.as_slice() {
       [layout] => Ok(*layout),
       [] => Err("no MenuItem::submenu constructor".to_owned()),
@@ -129,6 +148,28 @@ pub fn submenu(ix: &Index<'_>) -> Found<SubmenuLayout> {
          ))
       },
    }
+}
+
+/// What the functions that load the bare `MessageContextMenu` name call,
+/// sorted.
+fn message_menu_calls(ix: &Index<'_>) -> Vec<usize> {
+   let mut builders = ix
+      .text(b"MessageContextMenu")
+      .into_iter()
+      .flat_map(|hit| ix.loads_of(hit..hit + 1))
+      .filter_map(|(site, _)| ix.function(site))
+      .map(|func| func.start)
+      .collect::<Vec<_>>();
+   builders.sort_unstable();
+   builders.dedup();
+   let mut called = builders
+      .into_iter()
+      .filter_map(|start| ix.func(start).ok())
+      .flat_map(|func| func.calls())
+      .collect::<Vec<_>>();
+   called.sort_unstable();
+   called.dedup();
+   called
 }
 
 /// `Fn::call` in an `Rc<dyn Fn>` vtable.

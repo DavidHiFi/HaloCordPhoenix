@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod appearance;
 pub mod completions;
+pub mod composer;
 pub mod folds;
 mod bindings;
 pub mod commands;
@@ -25,11 +26,13 @@ pub mod imports;
 mod pace;
 mod probe;
 pub mod json;
+pub mod notifications;
 pub mod pages;
 pub mod picks;
 pub mod regex;
 pub mod session;
 pub mod tabs;
+pub mod voice;
 
 use std::{
    borrow::Cow,
@@ -147,9 +150,12 @@ pub enum WasmError {
 struct Manifest {
    #[serde(default)]
    platform:    PluginPlatform,
+   title:       Option<String>,
    description: Option<String>,
    version:     Option<String>,
    author:      Option<String>,
+   source:      Option<String>,
+   developer:   Option<String>,
    #[serde(default)]
    enabled:     Option<bool>,
    min_sunbird: Option<String>,
@@ -166,7 +172,7 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 25] = [
+const GRANTED: [(&str, Option<Permission>); 27] = [
    ("types", None),
    ("entities", None),
    ("host", None),
@@ -190,6 +196,8 @@ const GRANTED: [(&str, Option<Permission>); 25] = [
    ("native", Some(Permission::Native)),
    ("gateway-send", Some(Permission::GatewaySend)),
    ("global-shortcuts", Some(Permission::GlobalShortcuts)),
+   ("voice", Some(Permission::Voice)),
+   ("clipboard", Some(Permission::Clipboard)),
    ("lifecycle", None),
    ("settings-handler", None),
 ];
@@ -282,6 +290,7 @@ pub struct Exports {
    ui:            Option<handlers::ui_handler::Guest>,
    menu:          Option<handlers::menu_handler::Guest>,
    click:         Option<handlers::click_handler::Guest>,
+   message_click: Option<handlers::message_click_handler::Guest>,
    lens:          Option<handlers::lens_handler::Guest>,
    edited:        Option<handlers::edited_handler::Guest>,
    gateway:       Option<handlers::gateway_handler::Guest>,
@@ -289,6 +298,8 @@ pub struct Exports {
    discord:       Option<handlers::discord_handler::Guest>,
    discord_write: Option<handlers::discord_write_handler::Guest>,
    messages:      Option<handlers::messages_handler::Guest>,
+   composer:      Option<handlers::composer_handler::Guest>,
+   notifications: Option<handlers::notification_handler::Guest>,
    commands:      Option<handlers::commands_handler::Guest>,
    arguments:     Option<handlers::arguments_handler::Guest>,
    suggestions:   Option<handlers::suggestions_handler::Guest>,
@@ -298,10 +309,12 @@ pub struct Exports {
    role:          Option<handlers::role_handler::Guest>,
    decoration:    Option<handlers::decoration_handler::Guest>,
    shortcut:      Option<handlers::shortcut_handler::Guest>,
-   voice:         Option<handlers::voice_join_handler::Guest>,
+   voice_join:    Option<handlers::voice_join_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
    dm_list:       Option<handlers::dm_list_handler::Guest>,
+   voice:         Option<handlers::voice_handler::Guest>,
+   place:         Option<handlers::place_handler::Guest>,
 }
 
 use bindings::exports::sunbird::plugin as handlers;
@@ -326,6 +339,7 @@ impl Exports {
          ui:            optional!(ui_handler),
          menu:          optional!(menu_handler),
          click:         optional!(click_handler),
+         message_click: optional!(message_click_handler),
          lens:          optional!(lens_handler),
          edited:        optional!(edited_handler),
          gateway:       optional!(gateway_handler),
@@ -333,6 +347,8 @@ impl Exports {
          discord:       optional!(discord_handler),
          discord_write: optional!(discord_write_handler),
          messages:      optional!(messages_handler),
+         composer:      optional!(composer_handler),
+         notifications: optional!(notification_handler),
          commands:      optional!(commands_handler),
          arguments:     optional!(arguments_handler),
          suggestions:   optional!(suggestions_handler),
@@ -342,10 +358,12 @@ impl Exports {
          role:          optional!(role_handler),
          decoration:    optional!(decoration_handler),
          shortcut:      optional!(shortcut_handler),
-         voice:         optional!(voice_join_handler),
+         voice_join:    optional!(voice_join_handler),
          account:       optional!(account_handler),
          gateway_send:  optional!(gateway_send_handler),
          dm_list:       optional!(dm_list_handler),
+         voice:         optional!(voice_handler),
+         place:         optional!(place_handler),
       })
    }
 }
@@ -831,9 +849,12 @@ impl Host {
       let requested = manifest.starts(enabled);
       let header = Header {
          platform:    manifest.platform,
+         title:       manifest.title,
          description: manifest.description,
          version:     manifest.version,
          author:      manifest.author,
+         source:      manifest.source,
+         developer:   manifest.developer,
          default_off: manifest.enabled == Some(false),
          min_sunbird: manifest.min_sunbird,
          min_discord: manifest.min_discord,
@@ -927,7 +948,7 @@ impl Host {
          store.data_mut().role_handler = instance.role.is_some();
          store.data_mut().decoration_handler = instance.decoration.is_some();
          store.data_mut().shortcut_handler = instance.shortcut.is_some();
-         store.data_mut().voice_handler = instance.voice.is_some();
+         store.data_mut().voice_handler = instance.voice_join.is_some();
          session.start(Live { store, instance });
          *state = Lifecycle::Running {
             session: Arc::clone(&session),
@@ -1265,6 +1286,28 @@ impl Host {
       }
    }
 
+   /// Tells every running plugin that exports `place-handler` that the chat
+   /// on screen is now `channel`'s.
+   pub fn place_changed(&self, channel: u64) {
+      let plugins = lock(&self.plugins).values().cloned().collect::<Vec<_>>();
+      for session in plugins.iter().filter_map(|plugin| plugin.session()) {
+         session.run(Box::new(move |accessor, instance| {
+            Box::pin(async move {
+               match instance.place.as_ref() {
+                  Some(handler) => {
+                     let place = bindings::sunbird::plugin::types::Place {
+                        channel: Some(channel),
+                        guild:   None,
+                     };
+                     handler.call_changed(accessor, place).await
+                  },
+                  None => Ok(()),
+               }
+            })
+         }));
+      }
+   }
+
    /// Each running plugin's settings choices, for `plugins.json`.
    #[must_use]
    pub fn chosen(&self) -> BTreeMap<String, BTreeMap<String, Chosen>> {
@@ -1299,6 +1342,9 @@ impl Plugin {
          session.close();
       }
       crate::native::unload(&self.shared.name);
+      if let Some(platform) = crate::platform() {
+         platform.set_channel_sidebar_rows(&self.shared.name, &[]);
+      }
    }
 
    /// Marks a start under `token` failed, unless something overtook it.

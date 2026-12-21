@@ -1465,6 +1465,12 @@ pub trait Platform: Sync {
       Err(DiscordError::NotOnThisPlatform)
    }
 
+   /// Runs libdiscord's command `request` (`{"type": name, ...args}`) and
+   /// returns its JSON reply, on clients that have the command layer.
+   fn command(&self, _name: &str, _request: &str) -> Result<String, DiscordError> {
+      Err(DiscordError::NoCommands)
+   }
+
    /// [`Self::discord`] as the signed-in account `account` (a user id), and
    /// never as another.
    fn discord_as(
@@ -1937,6 +1943,11 @@ pub trait Platform: Sync {
    /// [`crate::wasm_double_tap`], and on Desktop each left press [`crate::wasm_click`].
    fn double_taps(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whether the left mouse button is down right now, where the system can say.
+   fn pointer_held(&self) -> Option<bool> {
+      None
    }
 
    /// Turns left clicks on profile roles and the member list's role headings on or off. On, each

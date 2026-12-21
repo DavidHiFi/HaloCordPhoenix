@@ -260,6 +260,11 @@ impl<T: Serialize + DeserializeOwned> Prefetch for Locator<T> {
 pub static ACCESS_GATE: Locator<usize> = Locator::new("locate::access_gate", |ix| {
    locate::access_gate(ix).map(|func| func.start)
 });
+#[cfg(all(target_os = "linux", x86_desktop))]
+pub static APP_VISIBLE: Locator<phoenix_sigs::locate::video_policy::AppVisible> =
+   Locator::new("video_policy::set_app_visible", |ix| {
+      phoenix_sigs::locate::video_policy::set_app_visible(ix)
+   });
 pub static BUILD_DATE: Locator<String> =
    Locator::new("locate::build_date", |ix| locate::build_date(ix.image));
 pub static BUILD_EXPIRY: Locator<Vec<BuildExpiry>> =
@@ -268,6 +273,9 @@ pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::g
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub static COMPOSER_INPUT: Locator<gpui::composer_input::ComposerInput> =
    Locator::new("gpui::composer_input", |ix| gpui::composer_input::locate(ix));
+#[cfg(any(x86_desktop, arm64_desktop))]
+pub static COMPOSER_TEXT: Locator<gpui::composer_input::ComposerText> =
+   Locator::new("gpui::composer_input::text", |ix| gpui::composer_input::text(ix));
 #[cfg(any(x86_desktop, target_os = "macos"))]
 pub static RICH_TEXT_FOCUS: Locator<gpui::composer_input::RichTextFocus> =
    Locator::new("gpui::composer_input::focus", |ix| gpui::composer_input::focus(ix));
@@ -306,6 +314,9 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
    // located and cached already.
    let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
    menu::target_menus(ix, item)
+});
+pub static SEARCH_MENU: Locator<usize> = Locator::new("menu::search_menu", |ix| {
+   menu::search_menu(ix, MESSAGE_CONTEXT_MENU.get(ix)?.message_channel_offset)
 });
 #[cfg(x86_desktop)]
 pub static SERVER_DROPDOWN: Locator<menu::ServerDropdown> =
@@ -602,6 +613,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ACCESS_GATE,
       #[cfg(any(x86_desktop, arm64_desktop))]
       &COMPOSER_INPUT,
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      &COMPOSER_TEXT,
       &TEXT_FIELDS,
       &ANIMATION_FRAME,
       #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -626,6 +639,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
       &PICTURE,
       &TARGET_MENUS,
+      &SEARCH_MENU,
       #[cfg(x86_desktop)]
       &SERVER_DROPDOWN,
       &DM_ROW,

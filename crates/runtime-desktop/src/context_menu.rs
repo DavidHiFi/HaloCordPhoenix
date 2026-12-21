@@ -12,6 +12,10 @@
 //! by value, so there is no input struct to read. Since 101056 the server
 //! menu is built from items of another type, whose rows get their click
 //! handlers by string id ([`ItemMenu`]).
+//!
+//! The menu on a search result is built from the message itself with the
+//! message menu's items. It gets the rows plugins add for it, and the message
+//! menu's plugin rows while a plugin holds `search-message-actions`.
 
 use std::{
    collections::{
@@ -27,6 +31,7 @@ use std::{
       PoisonError,
       RwLock,
       atomic::{
+         AtomicBool,
          AtomicU64,
          AtomicUsize,
          Ordering,
@@ -192,6 +197,10 @@ unsafe impl Send for MenuSymbols {}
 unsafe impl Sync for MenuSymbols {}
 
 static MENU_SYMS: OnceLock<MenuSymbols> = OnceLock::new();
+/// [`BuildMenuFn`] too, but its input is the `&Message` itself.
+static SEARCH_ORIG: OnceLock<BuildMenuFn> = OnceLock::new();
+/// Whether a plugin holds `search-message-actions`.
+static SEARCH_MESSAGE_ROWS: AtomicBool = AtomicBool::new(false);
 
 /// Each detour's own original, stored right after the hook that made it: a
 /// detour without one has nowhere to send the call.
@@ -249,7 +258,18 @@ pub fn supports(target: MenuTarget) -> bool {
       MenuTarget::MessageToolbar => crate::message_toolbar::ready(),
       #[cfg(not(x86_desktop))]
       MenuTarget::MessageToolbar => false,
+      MenuTarget::SearchResult => supports_search(),
    }
+}
+
+/// Whether the menu on a search result was hooked.
+pub fn supports_search() -> bool {
+   SEARCH_ORIG.get().is_some()
+}
+
+/// Shows the message menu's plugin rows on search results too.
+pub fn search_message_rows(on: bool) {
+   SEARCH_MESSAGE_ROWS.store(on, Ordering::Release);
 }
 
 /// Whether at least one of the non-message context menus was hooked.
@@ -284,7 +304,7 @@ impl Target {
 }
 
 /// One slot per [`MenuTarget`].
-const KINDS: usize = 5;
+const KINDS: usize = 6;
 
 const fn slot(kind: MenuTarget) -> usize {
    match kind {
@@ -293,6 +313,7 @@ const fn slot(kind: MenuTarget) -> usize {
       MenuTarget::Channel => 2,
       MenuTarget::Guild => 3,
       MenuTarget::MessageToolbar => 4,
+      MenuTarget::SearchResult => 5,
    }
 }
 
@@ -890,8 +911,77 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       menu.layout,
    );
    install_target_menus(image, ix);
+   install_search_menu(image, ix);
    #[cfg(x86_desktop)]
    install_dropdown(image, ix);
+}
+
+fn install_search_menu(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let build = match crate::located::SEARCH_MENU.get(ix) {
+      Ok(build) => build,
+      Err(err) => {
+         log::warn!("desktop context menu: {err}, no rows on search results");
+         return;
+      },
+   };
+   // SAFETY: runs from `prepare` before Discord threads execute; the detour
+   // matches the builder's sret ABI and forwards all eight arguments, the
+   // most `menu::search_menu` lets it take.
+   if let Some(orig) = unsafe {
+      crate::hook::<BuildMenuFn>(
+         image,
+         build,
+         search_menu_detour as *const () as usize,
+         "desktop context menu: search result menu hook failed",
+      )
+   } {
+      let _ = SEARCH_ORIG.set(orig);
+      log::info!("desktop context menu: hooked the search result menu @ {build:#x}");
+   }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn search_menu_detour(
+   sret: *mut RawMenuVec,
+   message: *const c_void,
+   a2: usize,
+   a3: usize,
+   s0: u64,
+   s1: u64,
+   s2: u64,
+   s3: u64,
+) -> *mut RawMenuVec {
+   let Some(&build) = SEARCH_ORIG.get() else {
+      return sret;
+   };
+   let menus: &[MenuTarget] = if SEARCH_MESSAGE_ROWS.load(Ordering::Acquire) {
+      &[MenuTarget::SearchResult, MenuTarget::Message]
+   } else {
+      &[MenuTarget::SearchResult]
+   };
+   let wanted = !message.is_null() && menus.iter().any(|&menu| active(menu) > 0);
+   let found = MENU_SYMS.get().filter(|_| wanted).map(|syms| {
+      let bytes = message.cast::<u8>();
+      // SAFETY: the builder's second argument is a live `&Message`, whose id
+      // `menu::search_menu` checked sits right before its channel's.
+      unsafe {
+         let word = |offset| bytes.add(offset).cast::<u64>().read_unaligned();
+         let id = word(syms.channel_id_offset - 8);
+         remember_message(bytes, id);
+         (syms, Target::Message {
+            id,
+            channel: word(syms.channel_id_offset),
+         })
+      }
+   });
+   // SAFETY: forwards all arguments verbatim to the original builder.
+   let out = unsafe { build(sret, message, a2, a3, s0, s1, s2, s3) };
+   if let Some((syms, target)) = found
+      && !sret.is_null()
+   {
+      let _ = std::panic::catch_unwind(|| add_rows_for(syms, sret, target, menus));
+   }
+   out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1445,16 +1535,15 @@ fn is_action_visible(action: &ActionMeta, target: Target) -> bool {
    }
 }
 
-/// The actions registered for `target`'s menu, and the top-level ones it
-/// shows.
-fn menu_actions(target: Target) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
-   let kind = target.kind();
+/// The actions registered for `menus`, and the top-level ones a menu on
+/// `target` shows.
+fn menu_actions(target: Target, menus: &[MenuTarget]) -> (Vec<ActionMeta>, Vec<ActionMeta>) {
    let actions: Vec<ActionMeta> = ACTIONS.read().map_or_else(
       |_| Vec::new(),
       |guard| {
          guard
             .iter()
-            .filter(|action| action.kind == kind)
+            .filter(|action| menus.contains(&action.kind))
             .cloned()
             .collect()
       },
@@ -1574,7 +1663,13 @@ const LABEL_MAX: usize = 256;
 /// Adds `target`'s plugin rows to the menu `vec`, each where it asked to be.
 /// The rest go last, under a separator of their own.
 fn add_rows(menu: &impl Rows, vec: *mut RawMenuVec, target: Target) {
-   let (actions, visible) = menu_actions(target);
+   add_rows_for(menu, vec, target, &[target.kind()]);
+}
+
+/// [`add_rows`] with the rows plugins added for any of `menus`, as a search
+/// result shows the message menu's beside its own.
+fn add_rows_for(menu: &impl Rows, vec: *mut RawMenuVec, target: Target, menus: &[MenuTarget]) {
+   let (actions, visible) = menu_actions(target, menus);
    if visible.is_empty() {
       return;
    }

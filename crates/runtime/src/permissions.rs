@@ -31,7 +31,7 @@ use crate::banner;
 pub enum PermissionError {
    #[error(
       "@permissions: {0} is not one of gateway, rewrite, gateway-send, discord, discord-read, \
-       discord-write, http, messages, global-shortcuts, hooks, native"
+       discord-write, http, messages, global-shortcuts, voice, clipboard, hooks, native"
    )]
    Unknown(String),
 }
@@ -58,6 +58,13 @@ pub enum Permission {
    /// Shortcuts pressed in any app, and recording one, which takes the next key
    /// pressed anywhere.
    GlobalShortcuts,
+   /// Reading and driving the account's own voice connection: who is in the
+   /// channel and how loud, per-person volume and mute on this device, and
+   /// joining, leaving, muting and deafening.
+   Voice,
+   /// Reading the device clipboard's text, which can hold anything the user
+   /// copied anywhere.
+   Clipboard,
    /// Host modules and the raw view tree. Implies the rest but `Native`.
    Hooks,
    /// `phoenix.native` and the plugin's own native library, which reaches
@@ -77,6 +84,8 @@ impl Permission {
          Self::Http => "Web requests",
          Self::Messages => "Messages",
          Self::GlobalShortcuts => "Global shortcuts",
+         Self::Voice => "Voice",
+         Self::Clipboard => "Clipboard",
          Self::Hooks => "Hooks",
          Self::Native => "Native code",
       }
@@ -93,6 +102,8 @@ impl Permission {
          Self::Http => "any host",
          Self::Messages => "read and rewrite",
          Self::GlobalShortcuts => "keys pressed in any app",
+         Self::Voice => "your calls: who talks, volumes, join, leave, mute",
+         Self::Clipboard => "read what you copied",
          Self::Hooks => "full access",
          Self::Native => "runs its own code, unchecked",
       }
@@ -110,6 +121,8 @@ impl fmt::Display for Permission {
          Self::Http => "http",
          Self::Messages => "messages",
          Self::GlobalShortcuts => "global-shortcuts",
+         Self::Voice => "voice",
+         Self::Clipboard => "clipboard",
          Self::Hooks => "hooks",
          Self::Native => "native",
       })
@@ -129,6 +142,8 @@ impl FromStr for Permission {
          "http" => Ok(Self::Http),
          "messages" => Ok(Self::Messages),
          "global-shortcuts" => Ok(Self::GlobalShortcuts),
+         "voice" => Ok(Self::Voice),
+         "clipboard" => Ok(Self::Clipboard),
          "hooks" => Ok(Self::Hooks),
          "native" => Ok(Self::Native),
          _ => Err(PermissionError::Unknown(name.to_owned())),
@@ -718,6 +733,40 @@ mod tests {
          );
       }
       assert!(Permissions::Console.points_anywhere());
+   }
+
+   #[test]
+   fn gateway_sends_come_with_hooks_and_reach_nothing_else() {
+      let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
+      assert!(hooks.allows(Permission::GatewaySend));
+      let sends: Permissions = "// @permissions gateway-send".parse().unwrap();
+      assert!(sends.allows(Permission::GatewaySend));
+      assert!(!sends.allows(Permission::Http));
+      assert!(!sends.allows(Permission::Hooks));
+      let legacy: Permissions = "// @permissions gateway".parse().unwrap();
+      assert!(!legacy.allows(Permission::GatewaySend));
+   }
+
+   #[test]
+   fn voice_comes_with_hooks_and_reaches_nothing_else() {
+      let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
+      assert!(hooks.allows(Permission::Voice));
+      assert!(hooks.allows(Permission::Clipboard));
+      let voice: Permissions = "// @permissions voice".parse().unwrap();
+      assert!(voice.allows(Permission::Voice));
+      assert!(!voice.allows(Permission::DiscordWrite));
+      assert!(!voice.allows(Permission::GatewaySend));
+      assert!(!voice.allows(Permission::Hooks));
+      assert_eq!(
+         Permission::Voice.to_string().parse::<Permission>().unwrap(),
+         Permission::Voice
+      );
+      assert_eq!(
+         Permission::Clipboard.to_string().parse::<Permission>().unwrap(),
+         Permission::Clipboard
+      );
+      let writes: Permissions = "// @permissions discord-write".parse().unwrap();
+      assert!(!writes.allows(Permission::Voice));
    }
 
    #[test]

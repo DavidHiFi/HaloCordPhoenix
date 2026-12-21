@@ -79,6 +79,7 @@ pub enum Hold {
    WheelLineHeight,
    NativeTitlebar,
    NoMessageFade,
+   NoTypingDots,
    CtrlEnterSend,
    GifPaste,
    CommandsInRuntime,
@@ -141,6 +142,7 @@ impl Hold {
          Self::WheelLineHeight => "scroll wheel",
          Self::NativeTitlebar => "titlebar",
          Self::NoMessageFade => "message fade",
+         Self::NoTypingDots => "typing dots",
          Self::CtrlEnterSend => "message box keys",
          Self::GifPaste => "GIF picker",
          Self::CommandsInRuntime => "command runner",
@@ -231,6 +233,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::NoMessageFade => crate::message_fade::ready(),
       #[cfg(not(x86_desktop))]
       Hold::NoMessageFade => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::NoTypingDots => crate::typing_dots::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::NoTypingDots => false,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       Hold::CtrlEnterSend => crate::ctrl_enter::ready(),
       #[cfg(not(any(x86_desktop, target_os = "macos")))]
@@ -372,6 +378,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::FolderColumn
          | Hold::HorizontalServers(_)
          | Hold::NoMessageFade
+         | Hold::NoTypingDots
          | Hold::NoDeleteConfirm
          | Hold::NativeTitlebar
          | Hold::CtrlEnterSend
@@ -465,6 +472,10 @@ fn apply(held: &[Held]) {
    crate::delete_confirm::skip(held.iter().any(|entry| entry.hold == Hold::NoDeleteConfirm));
    #[cfg(x86_desktop)]
    crate::message_fade::enable(held.iter().any(|entry| entry.hold == Hold::NoMessageFade));
+   #[cfg(all(windows, x86_desktop))]
+   crate::typing_dots::enable(held.iter().any(|entry| entry.hold == Hold::NoTypingDots));
+   #[cfg(all(target_os = "linux", x86_desktop))]
+   crate::streamer_mode::hold(held.iter().any(|entry| entry.hold == Hold::StreamerMode));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    crate::ctrl_enter::enable(held.iter().any(|entry| entry.hold == Hold::CtrlEnterSend));
    #[cfg(any(x86_desktop, arm64_desktop))]

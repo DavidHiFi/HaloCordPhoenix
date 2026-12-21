@@ -237,6 +237,12 @@ pub fn front_account(files: &Path) -> Option<String> {
    kept(&KEPT, files, PREFS_FRESH, Instant::now(), || read_front_account(files))
 }
 
+/// [`front_account`] under the name HaloCord's client commands call it by.
+#[must_use]
+pub fn main_account(files: &Path) -> Option<String> {
+   front_account(files)
+}
+
 /// [`front_account`], read from disk.
 fn read_front_account(files: &Path) -> Option<String> {
    let explicit = env::var_os("LIBDISCORD_ROAMING_DIR")

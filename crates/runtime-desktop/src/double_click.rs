@@ -166,12 +166,33 @@ fn clicked(message: u64, held: Option<HeldKeys>) -> bool {
    js || wasm
 }
 
-/// The menu item a wasm plugin picks for a double click on `message`.
-fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<String> {
+/// The menu item a wasm plugin picks for press `count` of a run of clicks on
+/// `message`: an `add-click` plugin hears every press of the run, and a double
+/// click falls back to `add-double-tap`.
+fn wasm_item(
+   message: u64,
+   count: u64,
+   modifiers: phoenix_runtime::TapModifiers,
+) -> Option<String> {
    if !WASM_ACTIVE.load(Ordering::Acquire) {
       return None;
    }
-   let item = match phoenix_runtime::wasm_double_tap(&row_json(message), Some(modifiers))? {
+   let clicks = phoenix_runtime::wasm_watches_clicks();
+   if count != 2 && !clicks {
+      return None;
+   }
+   let json = row_json(message);
+   let clicked = clicks
+      .then(|| {
+         phoenix_runtime::wasm_click(&json, u32::try_from(count).unwrap_or(u32::MAX), modifiers)
+      })
+      .flatten();
+   let doubled = || {
+      (count == 2)
+         .then(|| phoenix_runtime::wasm_double_tap(&json, Some(modifiers)))
+         .flatten()
+   };
+   let item = match clicked.or_else(doubled)? {
       Gesture::Reply => "reply",
       Gesture::Edit => "edit",
    };
@@ -391,7 +412,6 @@ unsafe fn row_press(
       if count == 1 && phase == modal::PHASE_CAPTURE {
          // Capture reaches every row, including when the user clicked outside.
          PRESSED_ROW.set(None);
-         return;
       }
       if !modal::hovered(hitbox, window) {
          return;
@@ -406,15 +426,25 @@ unsafe fn row_press(
          }
          return;
       }
-      if count != 2 || phase != modal::PHASE_CAPTURE || PRESSED_ROW.take() != Some(row) {
+      if phase != modal::PHASE_CAPTURE {
          return;
       }
-      let held = Os::keys_held();
       let modifiers = Os::tap_modifiers();
-      let Some(item) = phoenix_runtime::engine()
-         .and_then(|engine| crate::js::ui::double_tap(&engine, message, held))
-         .or_else(|| wasm_item(message, modifiers))
-      else {
+      let item = if count == 2 {
+         // A child such as the edit box can keep the first press from the row.
+         if PRESSED_ROW.take() != Some(row) {
+            return;
+         }
+         let held = Os::keys_held();
+         phoenix_runtime::engine()
+            .and_then(|engine| crate::js::ui::double_tap(&engine, message, held))
+            .or_else(|| wasm_item(message, count, modifiers))
+      } else {
+         // The other presses of a run go only to `add-click` plugins, which
+         // hear each one from the capture phase.
+         wasm_item(message, count, modifiers)
+      };
+      let Some(item) = item else {
          return;
       };
       if pane::run(&item, message, window, app) {

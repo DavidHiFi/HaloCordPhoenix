@@ -848,7 +848,20 @@ pub fn wasm_dm_section(owner: Option<u64>, event: DmSectionEvent) {
 /// message's JSON. Blocks on each plugin in turn, and each one hears it.
 #[must_use]
 pub fn wasm_message_click(message: &str) -> bool {
-   wasm::actions::clicked(message)
+   wasm::actions::message_clicked(message)
+}
+
+/// Whether a wasm plugin asked about every left press on a message.
+#[must_use]
+pub fn wasm_watches_clicks() -> bool {
+   wasm::actions::watches_clicks()
+}
+
+/// Asks the wasm plugins holding a click what a left press on `message` (the
+/// message's JSON) starts, `count` presses in and with `held` down.
+#[must_use]
+pub fn wasm_click(message: &str, count: u32, held: TapModifiers) -> Option<Gesture> {
+   wasm::actions::clicked(message, count, held)
 }
 
 /// Tells the wasm plugin behind image lens `id` what zoom and size a press

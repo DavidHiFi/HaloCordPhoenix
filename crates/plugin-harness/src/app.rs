@@ -1829,6 +1829,13 @@ impl App {
       phoenix_runtime::wasm_double_tap(&message.json(), None)
    }
 
+   /// What press `count` of a run of clicks on `message` starts, with the
+   /// keys in `held` down.
+   #[must_use]
+   pub fn click_run(&self, message: &Message, count: u32, held: TapModifiers) -> Option<Gesture> {
+      phoenix_runtime::wasm_click(&message.json(), count, held)
+   }
+
    /// Clicks `message` holding `held`, and whether a plugin took the click
    /// from Discord, once what the plugin started from it has settled.
    pub fn click(&self, message: &Message, held: HeldKeys) -> bool {

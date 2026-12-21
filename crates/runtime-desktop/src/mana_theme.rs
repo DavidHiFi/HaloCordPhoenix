@@ -164,7 +164,7 @@ fn argb(color: Color, alpha: u8) -> u32 {
 /// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
 /// `active_colors` changes so GPUI render passes never lock `STATE` or call
 /// `SemanticColors::get_mut`.
-static PALETTE_CACHE: [AtomicU32; 9] = {
+static PALETTE_CACHE: [AtomicU32; 11] = {
    let d = SunbirdPalette::DEFAULT.to_rgba_words();
    [
       AtomicU32::new(d[0]),
@@ -176,6 +176,8 @@ static PALETTE_CACHE: [AtomicU32; 9] = {
       AtomicU32::new(d[6]),
       AtomicU32::new(d[7]),
       AtomicU32::new(d[8]),
+      AtomicU32::new(d[9]),
+      AtomicU32::new(d[10]),
    ]
 };
 
@@ -1055,7 +1057,7 @@ pub fn set_quick_css_on(on: bool) -> Result<(), String> {
          None
       } else {
          let gen_id = commit_generation(&mut state);
-         sync_radius_scale_for_state(&state, cached.as_ref());
+         publish_for_state(&state, cached.as_ref());
          state.active_spec = cached;
          let watch = cfg
             .active
@@ -1299,6 +1301,9 @@ pub struct SunbirdPalette {
    pub positive:   Color,
    /// Discord's own interactive icons, like the chat bar's.
    pub icon:       Color,
+   pub row_hover:  Color,
+   /// Channel names and the members listed under a voice channel.
+   pub channel_text: Color,
 }
 
 impl SunbirdPalette {
@@ -1312,9 +1317,11 @@ impl SunbirdPalette {
       danger:     Color::rgb(0xFF, 0x7B, 0x72),
       positive:   Color::rgb(0x7E, 0xE7, 0x87),
       icon:       Color::rgb(0xB5, 0xBA, 0xC1),
+      row_hover:  Color::rgb(0x12, 0x12, 0x13),
+      channel_text: Color::rgb(0x94, 0x9B, 0xA4),
    };
 
-   const fn to_rgba_words(self) -> [u32; 9] {
+   const fn to_rgba_words(self) -> [u32; 11] {
       [
          self.bg_surface.to_rgba_u32(),
          self.bg_code.to_rgba_u32(),
@@ -1325,6 +1332,8 @@ impl SunbirdPalette {
          self.danger.to_rgba_u32(),
          self.positive.to_rgba_u32(),
          self.icon.to_rgba_u32(),
+         self.row_hover.to_rgba_u32(),
+         self.channel_text.to_rgba_u32(),
       ]
    }
 }
@@ -1366,6 +1375,8 @@ pub fn sunbird_palette() -> SunbirdPalette {
       danger:     Color::from_rgba_u32(PALETTE_CACHE[6].load(Ordering::Relaxed)),
       positive:   Color::from_rgba_u32(PALETTE_CACHE[7].load(Ordering::Relaxed)),
       icon:       Color::from_rgba_u32(PALETTE_CACHE[8].load(Ordering::Relaxed)),
+      row_hover:  Color::from_rgba_u32(PALETTE_CACHE[9].load(Ordering::Relaxed)),
+      channel_text: Color::from_rgba_u32(PALETTE_CACHE[10].load(Ordering::Relaxed)),
    }
 }
 
@@ -1496,6 +1507,8 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
          &["interactive-icon-default", "interactive-normal"],
          fallback.icon,
       ),
+      row_hover:  pick(&["background-mod-subtle", "background-modifier-hover"], fallback.row_hover),
+      channel_text: pick(&["channels-default", "interactive-normal"], fallback.channel_text),
    });
 }
 
@@ -1607,6 +1620,37 @@ pub fn backdrop_changed() {
    }
 }
 
+/// What one flush attempt did with the pending apply request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flush {
+   /// The active theme reached the screen, or nothing needed installing.
+   Applied,
+   /// Discord has not installed its base `ManaTheme` yet, so the request is
+   /// kept pending and retried on the next frame.
+   WaitingForBase,
+}
+
+/// Takes the pending apply request and runs `attempt`, putting the request
+/// back when the attempt could not apply it yet. A request raised again while
+/// `attempt` runs stays set either way.
+fn apply_pending(attempt: impl FnOnce() -> Flush) -> Option<Flush> {
+   if !PENDING_APPLY.swap(false, Ordering::AcqRel) {
+      return None;
+   }
+   let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(attempt)) {
+      Ok(outcome) => outcome,
+      Err(payload) => {
+         // A panic must not lose the request: the next frame retries.
+         PENDING_APPLY.store(true, Ordering::Release);
+         std::panic::resume_unwind(payload);
+      },
+   };
+   if outcome == Flush::WaitingForBase {
+      PENDING_APPLY.store(true, Ordering::Release);
+   }
+   Some(outcome)
+}
+
 /// Drains any pending off-thread theme change on the GPUI UI thread with live
 /// `&mut App` (`app`). Called from `overlay_render_detour` and `section_detour`.
 ///
@@ -1620,23 +1664,20 @@ pub unsafe fn flush_pending(app: *mut c_void) {
    let Some(hooks) = HOOKS.get() else {
       return;
    };
-   if !PENDING_APPLY.swap(false, Ordering::AcqRel) {
-      return;
-   }
 
    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-      flush_pending_inner(hooks, app);
+      apply_pending(|| flush_pending_inner(hooks, app))
    }));
    if result.is_err() {
       log::error!("mana theme: panic inside flush_pending");
    }
 }
 
-fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
+fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) -> Flush {
    let built = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       let Some(base) = &state.base else {
-         return;
+         return Flush::WaitingForBase;
       };
       let base_mode = base.base_mode;
       let (colors, mode, hits, radius) =
@@ -1652,7 +1693,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          state.flushed_radius_bits = radius_bits;
          state.active_colors = Some(colors);
          state.active_mode = base_mode;
-         return;
+         return Flush::Applied;
       }
       let base_raw = base.raw.clone();
       if repaint {
@@ -1672,7 +1713,8 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          SUNBIRD_THEMED.store(state.patched_installed, Ordering::Relaxed);
          drop(state);
          PENDING_APPLY.store(true, Ordering::Release);
-         return install_theme(hooks, app, theme);
+         install_theme(hooks, app, theme);
+         return Flush::Applied;
       }
       let patched = if hits > 0 {
          make_patched_theme(hooks, &mut state, &base_raw, &colors)
@@ -1691,6 +1733,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
       patched
    };
    install_theme(hooks, app, built);
+   Flush::Applied
 }
 
 /// Installs `theme` as the `ManaTheme` global on the UI thread's `app`.
@@ -2192,12 +2235,21 @@ fn build_active_colors(
          }
       }
    }
-   let mut hits = 0usize;
-   for (name, color) in &resolved.tokens {
+   // Menus, pop-ups and cards draw over other content inside the window, so a
+   // see-through one is laid on the menu backing. Only a real change counts,
+   // so an untouched theme stays Discord's own.
+   let backing = crate::window::menu_backing();
+   for name in phoenix_themes::glass::floating() {
       if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {
          // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
-         unsafe { ptr.write(color.to_rgba_u32()) };
-         hits += 1;
+         unsafe {
+            let color = Color::from_rgba_u32(ptr.read());
+            let laid = phoenix_themes::glass::solid(color, backing);
+            if laid != color {
+               ptr.write(laid.to_rgba_u32());
+               hits += 1;
+            }
+         }
       }
    }
    let main = lookup_token_mut(hooks.get_mut, &mut table, "background-base-low")
@@ -2209,10 +2261,13 @@ fn build_active_colors(
 }
 
 /// Mirrors the lightness of every color in a `SemanticColors` table, which is
-/// a flat run of packed `0xRRGGBBAA` words. Returns how many words changed.
+/// a flat run of packed `0xRRGGBBAA` words ending in the `f32` saturation no
+/// token names. That last word is left as Discord's. Returns how many words
+/// changed.
 fn flip_table_to_dark(bytes: &mut [u8]) -> usize {
+   let colors = bytes.len().saturating_sub(4);
    let mut changed = 0;
-   for word in bytes.as_chunks_mut::<4>().0 {
+   for word in bytes[..colors].as_chunks_mut::<4>().0 {
       let packed = u32::from_ne_bytes(*word);
       let flipped = Color::from_rgba_u32(packed).flip_lightness().to_rgba_u32();
       if flipped != packed {
@@ -2251,6 +2306,7 @@ fn write_usize(buf: &mut [u8], at: usize, value: usize) {
 #[cfg(test)]
 pub(crate) mod tests {
    use std::{
+      cell::Cell,
       ffi::c_void,
       sync::{
          Mutex,
@@ -2271,18 +2327,20 @@ pub(crate) mod tests {
 
    use super::{
       AlignedBuf,
+      Flush,
       Hooks,
       ManaThemeLayout,
       PENDING_APPLY,
-      backing_for,
-      glass_for,
       STATE,
       ThemeMode,
       WATCH_STATE,
       apply_file,
+      apply_pending,
+      backing_for,
       commit_generation,
       flip_table_to_dark,
       flush_pending_inner,
+      glass_for,
       handle_set_global,
       layout_within_bounds,
       load_persisted,
@@ -2321,16 +2379,19 @@ pub(crate) mod tests {
    }
 
    #[test]
-   fn flip_table_to_dark_mirrors_every_word() {
+   fn flip_table_to_dark_mirrors_every_color_word() {
       let white = phoenix_themes::Color::rgb(255, 255, 255).to_rgba_u32();
       let grey = phoenix_themes::Color::rgb(128, 128, 128).to_rgba_u32();
+      let saturation = 1.0_f32.to_bits();
       let mut bytes = Vec::new();
-      for word in [white, white, grey] {
+      for word in [white, white, grey, saturation] {
          bytes.extend_from_slice(&word.to_ne_bytes());
       }
       assert_eq!(flip_table_to_dark(&mut bytes), 3);
       let first = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
       assert_eq!(first, phoenix_themes::Color::rgb(0, 0, 0).to_rgba_u32());
+      let tail = u32::from_ne_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+      assert_eq!(tail, saturation, "the unnamed saturation stays Discord's");
    }
 
    pub fn reset_for_test() {
@@ -2786,5 +2847,56 @@ pub(crate) mod tests {
 
       reset_for_test();
       let _ = std::fs::remove_dir_all(&tmp);
+   }
+
+   #[test]
+   fn early_apply_waits_for_the_base_snapshot() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      PENDING_APPLY.store(false, Ordering::Release);
+      let base = Cell::new(None::<u8>);
+      let installs = Cell::new(0);
+      let attempt = || {
+         if base.get().is_none() {
+            Flush::WaitingForBase
+         } else {
+            installs.set(installs.get() + 1);
+            Flush::Applied
+         }
+      };
+
+      // A theme applied before Discord installed its base `ManaTheme` cannot
+      // be installed yet, so the request must stay pending.
+      PENDING_APPLY.store(true, Ordering::Release);
+      assert_eq!(apply_pending(attempt), Some(Flush::WaitingForBase));
+      assert!(
+         PENDING_APPLY.load(Ordering::Acquire),
+         "a flush with no base snapshot dropped the pending apply"
+      );
+      assert_eq!(installs.get(), 0);
+
+      // The snapshot arrives: the retried flush applies it exactly once.
+      base.set(Some(1));
+      assert_eq!(apply_pending(attempt), Some(Flush::Applied));
+      assert!(!PENDING_APPLY.load(Ordering::Acquire));
+      assert_eq!(installs.get(), 1);
+
+      // And nothing is retried again.
+      assert_eq!(apply_pending(attempt), None);
+      assert_eq!(installs.get(), 1);
+   }
+
+   #[test]
+   fn a_panic_keeps_the_apply_pending() {
+      let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+      PENDING_APPLY.store(true, Ordering::Release);
+      let panicked = std::panic::catch_unwind(|| {
+         apply_pending(|| panic!("an attempt that panics"));
+      });
+      assert!(panicked.is_err());
+      assert!(
+         PENDING_APPLY.load(Ordering::Acquire),
+         "a flush that panicked dropped the pending apply"
+      );
+      PENDING_APPLY.store(false, Ordering::Release);
    }
 }

@@ -2747,7 +2747,11 @@ impl From<crate::store::Cell> for stores::Cell {
 }
 
 impl stores::Host for Guest {
-   fn drawn_message(&mut self, id: u64) -> Option<Resource<Entity>> {
+   fn drawn_message(&mut self, id: u64) -> Option<stores::Drawn> {
+      drawn_of(&crate::platform()?.drawn_message(id)?)
+   }
+
+   fn drawn_entity(&mut self, id: u64) -> Option<Resource<Entity>> {
       let drawn = crate::platform()?.drawn_message(id)?;
       let message = serde_json::from_str::<Json>(&drawn).ok()?;
       self
@@ -2755,6 +2759,27 @@ impl stores::Host for Guest {
          .push(Lease::new(&Doc::shared(message), false).root())
          .ok()
    }
+}
+
+/// A snowflake Discord wrote as a string or a number, never 0.
+fn any_snowflake(value: Option<&Json>) -> Option<u64> {
+   match value? {
+      Json::String(text) => text.parse().ok(),
+      Json::Number(number) => number.as_u64(),
+      _ => None,
+   }
+   .filter(|&id| id != 0)
+}
+
+/// What a decorator needs of a drawn message's JSON.
+fn drawn_of(json: &str) -> Option<stores::Drawn> {
+   let message: Json = serde_json::from_str(json).ok()?;
+   Some(stores::Drawn {
+      channel: any_snowflake(message.get("channel_id"))?,
+      guild:   any_snowflake(message.get("guild_id")),
+      author:  any_snowflake(message.get("author").and_then(|author| author.get("id"))),
+      content: message.get("content").and_then(Json::as_str).unwrap_or_default().to_owned(),
+   })
 }
 
 impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
@@ -2782,7 +2807,7 @@ impl<T: Send> stores::HostWithStore<T> for HasSelf<Guest> {
    }
 
    async fn find_message(accessor: &Accessor<T, Self>, id: u64) -> Option<Resource<Entity>> {
-      if let Some(drawn) = accessor.with(|mut access| stores::Host::drawn_message(access.get(), id))
+      if let Some(drawn) = accessor.with(|mut access| stores::Host::drawn_entity(access.get(), id))
       {
          return Some(drawn);
       }
@@ -4173,6 +4198,19 @@ impl ui::Host for Guest {
          .map_err(|_| ui::UiError::Failed)
    }
 
+   fn add_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      actions::add_tap(id, self.session.clone(), tag, actions::TapOn::Every)?;
+      self
+         .table
+         .push(Mounted::DoubleTap(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn pointer_held(&mut self) -> Option<bool> {
+      crate::platform()?.pointer_held()
+   }
+
    fn hook_voice_join_requests(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
       if !self.voice_handler {
          return Err(ui::UiError::Invalid);
@@ -4845,6 +4883,7 @@ mod tests {
       WasmSend,
       Weak,
       button_ids,
+      drawn_of,
       expand,
       remember,
       thread_send,
@@ -4880,6 +4919,20 @@ mod tests {
       assert!(expand("*", true, None, &all).is_err());
       assert!(expand("*", false, None, &[]).is_err());
       assert!(expand("NOPE", false, None, &all).is_err());
+   }
+
+   #[test]
+   fn drawn_messages_give_their_place_and_text() {
+      let drawn = drawn_of(
+         r#"{"id":"5","channel_id":"7","guild_id":"9","author":{"id":"11"},"content":"hi"}"#,
+      )
+      .unwrap();
+      assert_eq!((drawn.channel, drawn.guild, drawn.author), (7, Some(9), Some(11)));
+      assert_eq!(drawn.content, "hi");
+      let dm = drawn_of(r#"{"channel_id":7,"content":null}"#).unwrap();
+      assert_eq!((dm.guild, dm.author, dm.content.as_str()), (None, None, ""));
+      assert!(drawn_of(r#"{"content":"no channel"}"#).is_none());
+      assert!(drawn_of("not json").is_none());
    }
 
    #[test]

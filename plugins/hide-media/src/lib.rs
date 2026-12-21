@@ -56,7 +56,7 @@ use sunbird::plugin::{
    storage,
    stores::{
       self,
-      drawn_message,
+      drawn_entity,
       held,
       sql,
    },
@@ -938,7 +938,7 @@ fn stage(id: u64, json: &Value, options: &Options, hidden: Kinds) -> Option<Stag
 }
 
 fn drawn(id: u64) -> Option<Value> {
-   Some(drawn_message(id)?.detach().ok()?.json())
+   Some(drawn_entity(id)?.detach().ok()?.json())
 }
 
 /// A desktop row can be newer than SQLite, or may never reach it.

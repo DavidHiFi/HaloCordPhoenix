@@ -183,6 +183,8 @@ names! {
       /// New and deleted messages appear and disappear without fading.
       /// x86-64 only.
       NoAnimationMessageFade = "no-animation-message-fade",
+      /// The typing indicator's dots stay still instead of bouncing. Windows x86-64 only.
+      NoAnimationTypingDots = "no-animation-typing-dots",
       /// In a message box Enter starts a new line and Ctrl+Enter (Command+Enter on macOS)
       /// sends. x86-64 and macOS.
       CtrlEnterSend = "ctrl-enter-send",
@@ -297,6 +299,14 @@ pub fn quick_reactions(count: u8) -> String {
 #[must_use]
 pub fn sound_volume(percent: u8) -> String {
    format!("sound-volume-{percent}")
+}
+
+/// The `tweaks.take` name that has the GIF picker ask Discord for smaller GIFs
+/// on Windows: Discord's `tiny` size at `level` 1, `nano` at 2. Uses less data
+/// and memory. The smallest any plugin holds wins.
+#[must_use]
+pub fn gif_quality(level: u8) -> String {
+   format!("gif-quality-{level}")
 }
 
 /// Preferences for the next stream. The host validates the codec names.

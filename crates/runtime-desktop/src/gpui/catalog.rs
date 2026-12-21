@@ -138,6 +138,7 @@ pub(super) fn render_tab(
          "Plugin Catalog",
          cards,
          "No plugins match the current filters.",
+         total,
          None,
       ),
    )

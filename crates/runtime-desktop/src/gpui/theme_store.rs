@@ -936,7 +936,7 @@ pub(super) fn render(
       .collect();
    root = b.push_div(
       root,
-      grid(b, "Marketplace Themes", cards, "No themes found.", total),
+      grid(b, "Marketplace Themes", cards, "No themes found.", total, None),
    );
    if shown < total {
       let mut row = b.h_row(6.0, false);

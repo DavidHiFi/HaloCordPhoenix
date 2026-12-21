@@ -737,8 +737,8 @@ mod windows {
          .collect();
       let picked = command_links(
          "Which Discord should HaloCord start?",
-         "Sunbird found more than one Discord Phoenix install and starts the one you pick from \
-          now on. Run the Sunbird installer again to switch.",
+         "HaloCord found more than one Discord Phoenix install and starts the one you pick from \
+          now on. Run the HaloCord installer again to switch.",
          &labels,
       );
       match picked {
@@ -1169,8 +1169,8 @@ mod windows {
       let builds = crate::install::builds(pins.as_deref(), PLATFORM);
       let Some(first) = builds.first() else {
          misstep::bail!(
-            "Sunbird couldn't list Discord's builds, so Discord wasn't installed.\n\nCheck your \
-             internet connection, then open Sunbird again."
+            "HaloCord couldn't list Discord's builds, so Discord wasn't installed.\n\nCheck your \
+             internet connection, then open HaloCord again."
          );
       };
       let labels: Vec<String> = builds
@@ -1180,7 +1180,7 @@ mod windows {
       let content = installed.as_ref().map_or_else(
          || {
             format!(
-               "Discord Phoenix isn't installed. Sunbird downloads the build you pick from \
+               "Discord Phoenix isn't installed. HaloCord downloads the build you pick from \
                 Discord's servers into {}.",
                app.display()
             )
@@ -1218,8 +1218,8 @@ mod windows {
          None => Ok(false),
          Some(Err(err)) => {
             Err(err.context(format!(
-               "Sunbird couldn't download Discord {version}.\n\nCheck your internet connection, \
-                then open Sunbird again."
+               "HaloCord couldn't download Discord {version}.\n\nCheck your internet connection, \
+                then open HaloCord again."
             )))
          },
          Some(Ok(staged)) => {

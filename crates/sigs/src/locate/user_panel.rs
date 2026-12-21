@@ -15,6 +15,7 @@
 use crate::{
    Found,
    index::{
+      Func,
       Index,
       Isa,
       Op,
@@ -64,18 +65,68 @@ pub struct UserPanel {
 }
 
 /// The user panel render: the one function naming the `user-panels-host` div,
-/// else the one naming the `user-panels` stack, with one caller (the user
+/// else a function naming the `user-panels` stack, with one caller (the user
 /// panel view), so a shared helper is never taken.
+///
+/// Stable builds load the stack name from more than one function, so the
+/// stack candidates are first narrowed to the ones that also name the
+/// `user-panel-avatar` when any do, and the wrap call then decides between
+/// what is left: exactly one candidate may have one caller and a wrap call.
 pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
-   let (render, anchor) = match ix.literal(Anchor::Host.id()).one("user panel host") {
-      Ok(render) => (render, Anchor::Host),
-      Err(_) => {
-         (
-            ix.literal(Anchor::Stack.id()).one("user panel render")?,
-            Anchor::Stack,
-         )
-      },
+   if let Ok(render) = ix.literal(Anchor::Host.id()).one("user panel host") {
+      return panel(ix, &render, Anchor::Host);
+   }
+   let named = ix.literal(Anchor::Stack.id());
+   let named_starts = named
+      .iter()
+      .map(|render| render.start)
+      .collect::<Vec<_>>();
+   let avatar = ix.literal(b"user-panel-avatar");
+   let both = named_starts
+      .iter()
+      .copied()
+      .filter(|start| avatar.iter().any(|render| render.start == *start))
+      .collect::<Vec<_>>();
+   // The one candidate with one caller whose wrap call resolves, or why
+   // this candidate was turned away.
+   let attempt = |start: usize| -> Result<UserPanel, String> {
+      let render = ix.func(start)?;
+      panel(ix, &render, Anchor::Stack).map_err(|err| format!("{start:#x} {err}"))
    };
+   let try_pool = |starts: &[usize]| -> (Vec<UserPanel>, Vec<String>) {
+      let mut found = Vec::new();
+      let mut rejected = Vec::new();
+      for &start in starts {
+         match attempt(start) {
+            Ok(panel) => found.push(panel),
+            Err(reason) => rejected.push(reason),
+         }
+      }
+      (found, rejected)
+   };
+   let preferred = if both.is_empty() {
+      &named_starts
+   } else {
+      &both
+   };
+   let (mut found, mut rejected) = try_pool(preferred);
+   if found.is_empty() && preferred.len() < named_starts.len() {
+      (found, rejected) = try_pool(&named_starts);
+   }
+   match found[..] {
+      [only] => Ok(only),
+      _ => Err(format!(
+         "user panel render matched {} times, {} with one caller and a wrap call ({})",
+         named_starts.len(),
+         found.len(),
+         rejected.join("; ")
+      )),
+   }
+}
+
+/// The [`UserPanel`] for `render`, named by `anchor`'s div: one caller, a
+/// wrap call and no more arguments than the detour forwards.
+fn panel(ix: &Index<'_>, render: &Func<'_>, anchor: Anchor) -> Found<UserPanel> {
    let callers = render.callers();
    let count = callers.iter().count();
    if count != 1 {
@@ -89,7 +140,7 @@ pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
       .through_outlined(target)
       .ok_or_else(|| format!("the wrap call at {wrap:#x} reaches no function"))?;
    // arm64 passes every argument in registers, where no stack read counts them.
-   let args = crate::locate::stack_arity(ix, &render).unwrap_or(match anchor {
+   let args = crate::locate::stack_arity(ix, render).unwrap_or(match anchor {
       Anchor::Stack => 5,
       Anchor::Host => 7,
    });

@@ -215,6 +215,18 @@ interface ui {
       edit,
    }
 
+   /// A left press on a message. `count` is 1 for a single click, 2 for the second press of a
+   /// double click, 3 for the third of a triple one. The rest are the keys held with it; macOS
+   /// answers Command for `ctrl`, and Linux never sets `backspace` or `delete`.
+   record click {
+      count: u32,
+      ctrl: bool,
+      shift: bool,
+      alt: bool,
+      backspace: bool,
+      delete: bool,
+   }
+
    /// A node stays on screen while it is in a mounted tree, whether or not the plugin keeps its
    /// handle. Changes made during one guest call reach the screen together when it returns.
    resource node {
@@ -650,6 +662,12 @@ interface ui {
    enum tap-modifier { ctrl, shift }
    /// Requires this key on desktop (Ctrl means Command on macOS). Touch gestures ignore it.
    add-double-tap-with-modifier: func(tag: u32, modifier: option<tap-modifier>) -> result<mounted, ui-error>;
+   /// Asks `click-handler.clicked` on each left press on a message. Desktop only: a phone takes
+   /// it and never asks.
+   add-click: func(tag: u32) -> result<mounted, ui-error>;
+   /// Whether the left mouse button is down right now, so a plugin can tell a click from the
+   /// start of a text selection. `none` where the system cannot say.
+   pointer-held: func() -> option<bool>;
    /// Asks `voice-join-handler.on-voice-join-request` each time the user picks a voice channel
    /// to join on desktop, before Discord connects. Desktop only.
    hook-voice-join-requests: func(tag: u32) -> result<mounted, ui-error>;
@@ -755,7 +773,8 @@ interface ui {
    /// section until the result is dropped. One plugin may own it at a time; returns `refused` if
    /// already claimed. Desktop only.
    set-dm-list: func(layout: dm-list-layout) -> result<dm-list, ui-error>;
-   /// Asks `click-handler.message-clicked` on each single left click on a message. Desktop only.
+   /// Asks `message-click-handler.message-clicked` on each single left click on a message.
+   /// Desktop only.
    add-message-click: func(tag: u32) -> result<mounted, ui-error>;
    /// What `add-image-lens` starts each press with.
    record image-lens {
@@ -931,8 +950,20 @@ interface ui-handler {
    double-tapped: func(tag: u32, message: borrow<message>) -> option<gesture>;
 }
 
-/// Apart from `ui-handler` so components built before it keep their UI callbacks.
+/// Apart from `ui-handler` so a plugin built before it existed still loads.
 interface click-handler {
+   use entities.{message};
+   use ui.{click, gesture};
+
+   /// A left press on `message`, while a click from `ui.add-click` is held. The first plugin to
+   /// name a gesture has it run. Asked on Discord's UI thread, so anything slow belongs in
+   /// `lifecycle.deferred`.
+   clicked: func(tag: u32, message: borrow<message>, click: click) -> option<gesture>;
+}
+
+/// Apart from `ui-handler` so components built before it keep their UI callbacks. Named apart
+/// from `click-handler`, which HaloCord plugins export with `clicked`.
+interface message-click-handler {
    use entities.{message};
 
    /// Whether this plugin takes a click on `message` from Discord. Every plugin asking hears each

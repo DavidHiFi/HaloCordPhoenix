@@ -136,6 +136,32 @@ pub fn credentials_of(user: &str) -> Vec<Vec<u8>> {
       .collect()
 }
 
+/// The credentials of `user`'s newest login Discord still holds, and none
+/// when that account has none signed in: for acting as a chosen account,
+/// where a login signed out must never lend its credential.
+pub fn signed_in_credentials_of(user: &str) -> Vec<Vec<u8>> {
+   let Ok(user) = user.parse::<u64>() else {
+      return Vec::new();
+   };
+   let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+   kept.into_iter()
+      .rev()
+      .filter(|&arc| held_by_discord(arc))
+      .map(|arc| credentials_in(arc, user))
+      .find(|found| !found.is_empty())
+      .unwrap_or_default()
+}
+
+/// Whether Discord itself still holds the client `arc`: its strong count is
+/// above the one [`keep`] added. A login signed out is dropped by Discord, and
+/// only that count is left.
+fn held_by_discord(arc: usize) -> bool {
+   // SAFETY: `arc` is in `KEPT`, whose strong count keeps its `ArcInner`
+   // alive; the strong count is its first word.
+   let strong = unsafe { (*(arc as *const AtomicUsize)).load(Ordering::Acquire) };
+   strong > 1
+}
+
 /// Only a single verified client lets an HTTP response name a gateway store.
 pub fn only(user: u64) -> bool {
    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);

@@ -48,10 +48,12 @@ use crate::{
          Lease,
       },
       imports::{
+         SAVE_MOST,
          icon_uri,
          next_id,
          owner,
          refusal,
+         save_name,
       },
       lock,
       session::{
@@ -133,6 +135,30 @@ impl ui::HostGifAction for Guest {
    }
 }
 
+static ROLE_HOOKS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
+
+/// A plugin's calls on each press of a profile role, until dropped.
+pub struct RoleHook(u64);
+
+impl Drop for RoleHook {
+   fn drop(&mut self) {
+      let mut hooks = lock(&ROLE_HOOKS);
+      hooks.retain(|hook| hook.id != self.0);
+      if hooks.is_empty()
+         && let Some(platform) = crate::platform()
+      {
+         let _ = platform.role_presses(false);
+      }
+   }
+}
+
+impl ui::HostRoleHook for Guest {
+   fn drop(&mut self, hook: Resource<RoleHook>) -> wasmtime::Result<()> {
+      self.table.delete(hook)?;
+      Ok(())
+   }
+}
+
 impl Guest {
    /// `choice` for the platform, refused when its icon is on a host the
    /// plugin has no grant for.
@@ -200,6 +226,16 @@ impl Guest {
       self.register_action(tag, MenuTarget::MessageToolbar, action)
    }
 
+   /// A row in the menu on a message search result, asked and pressed like a
+   /// message row.
+   pub(crate) fn add_search_row(
+      &mut self,
+      tag: u32,
+      action: ui::MessageAction,
+   ) -> Result<Resource<Action>, ui::UiError> {
+      self.register_action(tag, MenuTarget::SearchResult, action)
+   }
+
    /// A row in one of the menus about a single thing, which only Desktop
    /// draws. It shares the message row's registry and `Action` resource.
    pub(crate) fn add_menu_row(
@@ -234,6 +270,30 @@ impl Guest {
       self
          .table
          .push(GifAction(action))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   /// Holds the list while it turns the platform's role presses on, so a last
+   /// removal racing a first hook can't leave them off.
+   pub(crate) fn add_role_hook(&mut self, tag: u32) -> Result<Resource<RoleHook>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if !self.role_handler {
+         return Err(ui::UiError::Refused);
+      }
+      let id = next_id();
+      let mut hooks = lock(&ROLE_HOOKS);
+      if hooks.is_empty() {
+         platform.role_presses(true).map_err(refusal)?;
+      }
+      hooks.push(Registration {
+         id,
+         session: self.session.clone(),
+         tag,
+      });
+      drop(hooks);
+      self
+         .table
+         .push(RoleHook(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
@@ -303,6 +363,31 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
          .ok()?;
       rx.await.ok().flatten()
    }
+
+   async fn save_file(
+      accessor: &Accessor<T, Self>,
+      name: String,
+      bytes: Vec<u8>,
+   ) -> Result<bool, ui::UiError> {
+      // As with `choose`, a blocking hook can't wait on the user.
+      if accessor.with(|mut access| access.get().blocking) {
+         return Err(ui::UiError::Failed);
+      }
+      let name = save_name(&name).ok_or(ui::UiError::Invalid)?;
+      if bytes.len() > SAVE_MOST {
+         return Err(ui::UiError::Invalid);
+      }
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      let (tx, rx) = oneshot::channel();
+      // The dialog waits on the user, so it waits on its own thread.
+      std::thread::Builder::new()
+         .name("sunbird-wasm-save".to_owned())
+         .spawn(move || {
+            let _ = tx.send(platform.save_file(&name, &bytes).map_err(refusal));
+         })
+         .map_err(|_| ui::UiError::Failed)?;
+      rx.await.unwrap_or(Err(ui::UiError::Failed))
+   }
 }
 
 /// The session and `tag` of action `id`.
@@ -325,6 +410,8 @@ struct Tap {
 #[derive(Clone, Copy)]
 pub(crate) enum TapOn {
    Double(Option<ui::TapModifier>),
+   /// Every left press, through `click-handler.clicked`.
+   Every,
 }
 
 static TAPS: Mutex<Vec<Tap>> = Mutex::new(Vec::new());
@@ -454,7 +541,7 @@ pub fn voice_join(channel: u64) -> bool {
       };
       let allowed = session
          .blocking(async |accessor, exports| {
-            let Some(handler) = exports.voice.as_ref() else {
+            let Some(handler) = exports.voice_join.as_ref() else {
                return Ok(true);
             };
             let verdict = handler
@@ -537,10 +624,57 @@ pub fn edited_clicked(message: u64) {
    }
 }
 
+/// Whether a plugin holds a click from `ui.add-click`.
+#[must_use]
+pub fn watches_clicks() -> bool {
+   lock(&TAPS)
+      .iter()
+      .any(|tap| matches!(tap.on, TapOn::Every))
+}
+
+/// Asks each plugin holding a click from `ui.add-click` about a left press on
+/// `message`, the first to name a gesture having it run.
+#[must_use]
+pub fn clicked(message: &str, count: u32, held: TapModifiers) -> Option<Gesture> {
+   let taps = lock(&TAPS).clone();
+   let lease = lease_of(message);
+   let click = ui::Click {
+      count,
+      ctrl: held.ctrl,
+      shift: held.shift,
+      alt: held.alt,
+      backspace: held.backspace,
+      delete: held.delete,
+   };
+   let gesture = taps
+      .into_iter()
+      .filter(|tap| matches!(tap.on, TapOn::Every))
+      .find_map(|tap| {
+         let session = tap.session.upgrade()?;
+         let root = lease.root();
+         session
+            .blocking(async |accessor, exports| {
+               let Some(handler) = exports.click.as_ref() else {
+                  return Ok(None);
+               };
+               let message = accessor.with(|mut access| access.get().table.push(root))?;
+               let borrowed = Resource::new_borrow(message.rep());
+               let gesture = handler
+                  .call_clicked(accessor, tap.tag, borrowed, click)
+                  .await;
+               accessor.with(|mut access| access.get().table.delete(message))?;
+               gesture
+            })
+            .flatten()
+      });
+   lease.end();
+   gesture.map(named)
+}
+
 /// Asks every plugin, so one that only watches still hears a click another
 /// takes.
 #[must_use]
-pub fn clicked(message: &str) -> bool {
+pub fn message_clicked(message: &str) -> bool {
    let clicks = lock(&CLICKS).clone();
    let lease = lease_of(message);
    let mut taken = false;
@@ -550,7 +684,7 @@ pub fn clicked(message: &str) -> bool {
       };
       let root = lease.root();
       let took = session.blocking(async |accessor, exports| {
-         let Some(handler) = exports.click.as_ref() else {
+         let Some(handler) = exports.message_click.as_ref() else {
             return Ok(false);
          };
          let message = accessor.with(|mut access| access.get().table.push(root))?;
@@ -655,7 +789,7 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
       MenuTarget::User => Some(ui::MenuTarget::User),
       MenuTarget::Channel => Some(ui::MenuTarget::Channel),
       MenuTarget::Guild => Some(ui::MenuTarget::Guild),
-      MenuTarget::Message | MenuTarget::MessageToolbar => None,
+      MenuTarget::Message | MenuTarget::MessageToolbar | MenuTarget::SearchResult => None,
    }
 }
 
@@ -872,4 +1006,21 @@ pub fn dm_section(expected_owner: Option<u64>, event: DmSectionEvent) {
          }
       })
    }));
+}
+
+pub fn role_press(role: u64) {
+   let hooked = lock(&ROLE_HOOKS)
+      .iter()
+      .filter_map(|hook| Some((hook.session.upgrade()?, hook.tag)))
+      .collect::<Vec<_>>();
+   for (session, tag) in hooked {
+      session.run(Box::new(move |accessor, instance| {
+         Box::pin(async move {
+            match instance.role.as_ref() {
+               Some(handler) => handler.call_on_role_press(accessor, tag, role).await,
+               None => Ok(()),
+            }
+         })
+      }));
+   }
 }
