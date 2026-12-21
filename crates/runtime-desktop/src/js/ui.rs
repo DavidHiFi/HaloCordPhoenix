@@ -3529,6 +3529,7 @@ pub(crate) unsafe fn ctrl_click(message: u64, event: *const u8, exact: bool) -> 
          }
       })
    }))
+}
 
 const fn row_handlers<'a, 'js>(
    registry: &'a Desktop<'js>,
