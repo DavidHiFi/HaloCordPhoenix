@@ -55,8 +55,8 @@ interface discord {
       endpoint: endpoint,
    }
 
-   /// Dropping it stops the calls. No interceptor sees `/auth/*` or `/oauth2/*`, whose bodies carry
-   /// passwords, MFA codes and tokens.
+   /// Dropping it stops the calls. No interceptor sees requests or replies that carry passwords,
+   /// MFA codes or login tokens, like `/auth/*`, `/mfa/*` and a password change.
    resource interceptor;
 
    get: async func(path: string) -> result<response, request-error>;
@@ -98,6 +98,7 @@ interface discord-write {
    use discord.{interceptor, request-error, response, route};
 
    enum write-method { post, put, patch, delete }
+   enum voice-action { toggle-mute, toggle-deafen, leave }
 
    record write {
       method: write-method,
@@ -106,41 +107,29 @@ interface discord-write {
       body: option<string>,
    }
 
-   /// A file `send-multipart` attaches.
-   record upload {
-      /// The name Discord shows, without folders, quotes or line breaks.
-      filename: string,
-      /// Like `image/png`.
-      content-type: string,
-      bytes: list<u8>,
-   }
-
    send: async func(request: write) -> result<response, request-error>;
-   /// `send` as `multipart/form-data`, the way Discord's message endpoints take
-   /// attachments: `request.body` as the `payload_json` part, then each upload as
-   /// `files[0]`, `files[1]` and on. At most 10 uploads and 256 MiB in all; a bad
-   /// name or type is `bad-path`.
-   send-multipart: async func(request: write, files: list<upload>) -> result<response, request-error>;
-   /// Runs one of the client's own named commands, like `list_guilds`, with a JSON object of
-   /// arguments, and returns its JSON result. Desktop only. Many act as the account.
+   /// Always an error: Discord 2.0.101321 removed the client's named commands. Kept so plugins
+   /// built with it still load.
    command: async func(name: string, args: string) -> result<string, string>;
-   /// `send` as the signed-in account `account` (a user id) instead of the one in front, and
-   /// never as another: `no-session-yet` when that account isn't signed in here. Desktop only.
-   send-as: async func(account: snowflake, request: write) -> result<response, request-error>;
-   /// `command` on the client of the signed-in account `account`, and never another's. Desktop
+   /// Marks each server in `guilds` read through the server menu's own Mark As Read. Desktop
    /// only.
-   command-as: async func(account: snowflake, name: string, args: string) -> result<string, string>;
+   mark-read: async func(guilds: list<snowflake>) -> result<_, string>;
+   /// Changes whether Discord shares the games the account plays, through Discord's own user
+   /// settings update. Desktop only.
+   set-game-activity: async func(shown: bool) -> result<_, string>;
+   /// Turns the account's switch `key` on or off through Discord's own user settings update, as
+   /// its own toggles do. `key` is the switch's dotted name in Discord's settings, like
+   /// `status.show_current_game`, which the SDK's `AccountSwitch` names. Names stay strings so a
+   /// new one never changes this interface, and one the running build refuses is an error.
+   /// Desktop only.
+   set-account-switch: async func(key: string, on: bool) -> result<_, string>;
+   /// Toggles mute or deafen, or leaves the voice channel, the way Discord's own buttons do.
+   /// Desktop only.
+   voice: async func(action: voice-action) -> result<_, string>;
    /// Opens Discord's own authorize screen for OAuth2 application `client-id` and returns the
    /// redirect URL (`redirect-uri?code=...`) once the user approves, within 10 minutes. The URL
    /// holds a credential.
    authorize: async func(client-id: snowflake, redirect-uri: string, scopes: list<string>) -> result<string, string>;
-   /// Keeps an activity `show-activity` showed up while it lives.
-   resource activity;
-   /// Shows `activity`, an RPC `SET_ACTIVITY` activity object or null for none, as the account's
-   /// activity under OAuth2 application `client-id`, through the client's own local RPC socket.
-   /// It stays while any handle for that application lives, so drop the old handle after showing
-   /// the next. Desktop only. Everyone who can see the account's activity sees it.
-   show-activity: async func(client-id: snowflake, activity: string) -> result<activity, string>;
    intercept-requests: func(tag: u32, route: route) -> interceptor;
    intercept-responses: func(tag: u32, route: route) -> interceptor;
 }

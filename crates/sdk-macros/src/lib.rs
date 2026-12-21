@@ -53,7 +53,6 @@ enum Grant {
    Messages,
    Native,
    GatewaySend,
-   Voice,
 }
 
 impl Grant {
@@ -67,12 +66,11 @@ impl Grant {
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
          "gateway_send" => Ok(Self::GatewaySend),
-         "voice" => Ok(Self::Voice),
          _ => {
             Err(syn::Error::new(
                ident.span(),
                "not a grant: gateway, rewrite, discord_read, discord_write, http, messages, \
-                native, gateway_send, voice",
+                native, gateway_send",
             ))
          },
       }
@@ -88,7 +86,6 @@ impl Grant {
          Self::Messages => "with-messages",
          Self::Native => "with-native",
          Self::GatewaySend => "with-gateway-send",
-         Self::Voice => "with-voice",
       }
    }
 }
@@ -98,17 +95,11 @@ impl Grant {
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
    #[serde(skip_serializing_if = "Option::is_none")]
-   title:       Option<String>,
-   #[serde(skip_serializing_if = "Option::is_none")]
    description: Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    version:     Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    author:      Option<String>,
-   #[serde(skip_serializing_if = "Option::is_none")]
-   source:      Option<String>,
-   #[serde(skip_serializing_if = "Option::is_none")]
-   developer:   Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
    platform:    Option<Vec<String>>,
    #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +112,13 @@ struct Manifest {
    unlisted:    bool,
    #[serde(skip_serializing_if = "Option::is_none")]
    min_sunbird: Option<String>,
+   /// The oldest Discord build it runs on, by the UTC day its source was
+   /// committed.
+   #[serde(skip_serializing_if = "Option::is_none")]
+   min_discord: Option<String>,
+   /// Offers a restart after its switch or settings change.
+   #[serde(skip_serializing_if = "std::ops::Not::not")]
+   restart:     bool,
 }
 
 struct Plugin {
@@ -149,12 +147,9 @@ impl Parse for Plugin {
                   grants.push(Grant::parse(&ident)?);
                }
             },
-            "title" => manifest.title = Some(input.parse::<LitStr>()?.value()),
             "description" => manifest.description = Some(input.parse::<LitStr>()?.value()),
             "version" => manifest.version = Some(input.parse::<LitStr>()?.value()),
             "author" => manifest.author = Some(input.parse::<LitStr>()?.value()),
-            "source" => manifest.source = Some(input.parse::<LitStr>()?.value()),
-            "developer" => manifest.developer = Some(input.parse::<LitStr>()?.value()),
             "platform" => {
                let values = if input.peek(syn::token::Bracket) {
                   let content;
@@ -168,16 +163,27 @@ impl Parse for Plugin {
                manifest.platform = Some(values.iter().map(LitStr::value).collect());
             },
             "min_sunbird" => manifest.min_sunbird = Some(input.parse::<LitStr>()?.value()),
+            "min_discord" => {
+               let date = input.parse::<LitStr>()?;
+               if !is_day(&date.value()) {
+                  return Err(syn::Error::new(
+                     date.span(),
+                     "min_discord is the UTC day Discord's source was committed, \"YYYY-MM-DD\"",
+                  ));
+               }
+               manifest.min_discord = Some(date.value());
+            },
             "warning" => manifest.warning = Some(input.parse::<LitStr>()?.value()),
             "enabled" => manifest.enabled = Some(input.parse::<LitBool>()?.value),
             "unlisted" => manifest.unlisted = input.parse::<LitBool>()?.value,
+            "restart" => manifest.restart = input.parse::<LitBool>()?.value,
             "tags" => tags = Some(input.parse::<syn::Path>()?),
             "settings" => settings = Some(input.parse::<Ident>()?),
             _ => {
                return Err(syn::Error::new(
                   key.span(),
-                  "expected tags, settings, grants, title, description, version, author, \
-                   source, developer, enabled, platform, warning, unlisted or min_sunbird",
+                  "expected tags, settings, grants, description, version, author, enabled, \
+                   platform, warning, unlisted, restart, min_sunbird or min_discord",
                ));
             },
          }
@@ -192,6 +198,23 @@ impl Parse for Plugin {
          tags,
          settings,
       })
+   }
+}
+
+/// Whether `date` is a `YYYY-MM-DD` day, which the runtime compares as text.
+fn is_day(date: &str) -> bool {
+   let number = |part: &str, len: usize| {
+      (part.len() == len && part.bytes().all(|b| b.is_ascii_digit()))
+         .then(|| part.parse::<u16>().ok())
+         .flatten()
+   };
+   match date.split('-').collect::<Vec<_>>()[..] {
+      [year, month, day] => {
+         number(year, 4).is_some()
+            && number(month, 2).is_some_and(|month| (1..=12).contains(&month))
+            && number(day, 2).is_some_and(|day| (1..=31).contains(&day))
+      },
+      _ => false,
    }
 }
 
@@ -256,7 +279,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let write = has(|grant| matches!(grant, Grant::DiscordWrite));
    let messages = has(|grant| matches!(grant, Grant::Messages));
    let gateway_send = has(|grant| matches!(grant, Grant::GatewaySend));
-   let voice = has(|grant| matches!(grant, Grant::Voice));
 
    let handlers = quote!(exports::sunbird::plugin);
    let imports = quote!(sunbird::plugin);
@@ -399,6 +421,25 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "click-handler",
+         grant:   None,
+         methods: &["message_clicked"],
+         items:   quote! {
+            /// Whether this plugin takes a click on `message` from Discord.
+            fn message_clicked(_tag: Tag, _message: &#imports::entities::Message) -> bool {
+               false
+            }
+         },
+         forward: quote! {
+            impl #handlers::click_handler::Guest for SunbirdExports {
+               fn message_clicked(tag: u32, message: &#imports::entities::Message) -> bool {
+                  Tag::try_from(tag)
+                     .is_ok_and(|tag| <#ty as Plugin>::message_clicked(tag, message))
+               }
+            }
+         },
+      },
+      Handler {
          export:  "menu-handler",
          grant:   None,
          methods: &["menu_action_visible", "menu_children", "menu_action"],
@@ -471,33 +512,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
-         export:  "click-handler",
-         grant:   None,
-         methods: &["clicked"],
-         items:   quote! {
-            /// A left press on `message`, while a click from `add_click` is
-            /// held, and what it starts, if this plugin decides it.
-            fn clicked(
-               _tag: Tag,
-               _message: &#imports::entities::Message,
-               _click: #imports::ui::Click,
-            ) -> Option<#imports::ui::Gesture> {
-               None
-            }
-         },
-         forward: quote! {
-            impl #handlers::click_handler::Guest for SunbirdExports {
-               fn clicked(
-                  tag: u32,
-                  message: &#imports::entities::Message,
-                  click: #imports::ui::Click,
-               ) -> Option<#imports::ui::Gesture> {
-                  <#ty as Plugin>::clicked(Tag::try_from(tag).ok()?, message, click)
-               }
-            }
-         },
-      },
-      Handler {
          export:  "gif-handler",
          grant:   None,
          methods: &["gif_action"],
@@ -517,21 +531,29 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
-         export:  "role-handler",
+         export:  "voice-join-handler",
          grant:   None,
-         methods: &["role_press"],
+         methods: &["voice_join_requested"],
          items:   quote! {
-            /// A left click on a role in someone's profile or on its heading in
-            /// the member list, while a hook from `hook_role_presses` is held.
-            async fn role_press(_tag: Tag, _role: u64) {}
+            /// The user picked voice channel `channel` to join, before Discord
+            /// connects. `Drop` cancels the join.
+            fn voice_join_requested(
+               _tag: Tag,
+               _channel: u64,
+            ) -> #handlers::voice_join_handler::Verdict {
+               #handlers::voice_join_handler::Verdict::Keep
+            }
          },
          forward: quote! {
-            impl #handlers::role_handler::Guest for SunbirdExports {
-               async fn on_role_press(tag: u32, role: u64) {
+            impl #handlers::voice_join_handler::Guest for SunbirdExports {
+               fn on_voice_join_request(
+                  tag: u32,
+                  channel: u64,
+               ) -> #handlers::voice_join_handler::Verdict {
                   let Ok(tag) = Tag::try_from(tag) else {
-                     return;
+                     return #handlers::voice_join_handler::Verdict::Keep;
                   };
-                  <#ty as Plugin>::role_press(tag, role).await;
+                  <#ty as Plugin>::voice_join_requested(tag, channel)
                }
             }
          },
@@ -595,19 +617,18 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
-         export:  "place-handler",
+         export:  "dm-list-handler",
          grant:   None,
-         methods: &["place_changed"],
+         methods: &["dm_section"],
          items:   quote! {
-            /// The message box on screen moved to `place`'s channel. Told
-            /// once it has stayed there for a moment, at most once a second.
-            /// Desktop only.
-            async fn place_changed(_place: #imports::types::Place) {}
+            /// A click or right click on a DM section header set with `ui::set_dm_list`, or a
+            /// section or DM dragged to a new place in the list.
+            async fn dm_section(_event: #imports::ui::DmSectionEvent) {}
          },
          forward: quote! {
-            impl #handlers::place_handler::Guest for SunbirdExports {
-               async fn changed(place: #imports::types::Place) {
-                  <#ty as Plugin>::place_changed(place).await;
+            impl #handlers::dm_list_handler::Guest for SunbirdExports {
+               async fn on_dm_section(event: #imports::ui::DmSectionEvent) {
+                  <#ty as Plugin>::dm_section(event).await;
                }
             }
          },
@@ -851,26 +872,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
-         export:  "voice-handler",
-         grant:   Some(("voice", voice)),
-         methods: &["voice_levels"],
-         items:   quote! {
-            /// Everyone's levels in the account's call, from a
-            /// `voice::watch_levels` with `tag`. Empty when the account left.
-            async fn voice_levels(_tag: Tag, _levels: Vec<#imports::voice::Level>) {}
-         },
-         forward: quote! {
-            impl #handlers::voice_handler::Guest for SunbirdExports {
-               async fn on_levels(tag: u32, levels: Vec<#imports::voice::Level>) {
-                  let Ok(tag) = Tag::try_from(tag) else {
-                     return;
-                  };
-                  <#ty as Plugin>::voice_levels(tag, levels).await;
-               }
-            }
-         },
-      },
-      Handler {
          export:  "discord-handler",
          grant:   Some(("discord_read", discord)),
          methods: &["discord_response"],
@@ -1007,87 +1008,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             }
          },
       },
-      Handler {
-         export:  "composer-handler",
-         grant:   Some(("messages", messages)),
-         methods: &["pasted", "composer_changed"],
-         items:   quote! {
-            /// Text to paste in place of `text`, from a
-            /// `messages::hook_pastes` with `tag`, or `None` to let Discord
-            /// paste it.
-            fn pasted(_tag: Tag, _text: String, _place: #imports::types::Place) -> Option<String> {
-               None
-            }
-
-            /// The message box's text and selection, from a
-            /// `messages::hook_composer_changes` with `tag`.
-            async fn composer_changed(
-               _tag: Tag,
-               _composer: #imports::types::ComposerText,
-               _place: #imports::types::Place,
-            ) {
-            }
-         },
-         forward: quote! {
-            impl #handlers::composer_handler::Guest for SunbirdExports {
-               fn on_paste(
-                  tag: u32,
-                  text: String,
-                  place: #imports::types::Place,
-               ) -> Option<String> {
-                  <#ty as Plugin>::pasted(Tag::try_from(tag).ok()?, text, place)
-               }
-
-               async fn on_composer_change(
-                  tag: u32,
-                  composer: #imports::types::ComposerText,
-                  place: #imports::types::Place,
-               ) {
-                  let Ok(tag) = Tag::try_from(tag) else {
-                     return;
-                  };
-                  <#ty as Plugin>::composer_changed(tag, composer, place).await;
-               }
-            }
-         },
-      },
-      Handler {
-         export:  "notification-handler",
-         grant:   Some(("messages", messages)),
-         methods: &["notification"],
-         items:   quote! {
-            /// The title and body to show in place of a desktop
-            /// notification's, from a `messages::hook_notifications` with
-            /// `tag`, or `None` to keep Discord's. `ids` are the ids Discord
-            /// put in it, for its clicks and buttons.
-            async fn notification(
-               _tag: Tag,
-               _title: String,
-               _body: String,
-               _ids: Vec<u64>,
-            ) -> Option<(String, String)> {
-               None
-            }
-         },
-         forward: quote! {
-            impl #handlers::notification_handler::Guest for SunbirdExports {
-               async fn on_notification(
-                  tag: u32,
-                  text: #handlers::notification_handler::NotificationText,
-                  ids: Vec<u64>,
-               ) -> Option<#handlers::notification_handler::NotificationText> {
-                  let (title, body) = <#ty as Plugin>::notification(
-                     Tag::try_from(tag).ok()?,
-                     text.title,
-                     text.body,
-                     ids,
-                  )
-                  .await?;
-                  Some(#handlers::notification_handler::NotificationText { title, body })
-               }
-            }
-         },
-      },
    ];
    let known = ["init", "deferred"]
       .into_iter()
@@ -1162,9 +1082,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    }
    if gateway_send {
       errors.push(quote!(#imports::gateway_send::SendError));
-   }
-   if voice {
-      errors.push(quote!(#imports::voice::VoiceError));
    }
    let require_http = has(|grant| matches!(grant, Grant::Http)).then(|| {
       quote!(#imports::http::require_grant();)
