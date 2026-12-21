@@ -192,6 +192,8 @@ fn square(div: &mut RawDiv, tune: &Tune, moved: bool) {
       s.float(s.at.flex_shrink, 0.0);
       if moved {
          shift(s, tune);
+      } else {
+         round_both_ends(s);
       }
    });
    TOLD.call_once(|| {
@@ -200,6 +202,40 @@ fn square(div: &mut RawDiv, tune: &Tune, moved: bool) {
          lead(tune) + tune.account_own_gap
       );
    });
+}
+
+/// Discord rounds only the left of the mic and headset buttons, since the
+/// arrow beside each carries the right. With the arrows hidden the red
+/// muted bubble looked cut off, so the right corners take the left's.
+fn round_both_ends(s: &gpui::Style) {
+   let corners = s.at.corner_radii;
+   let mut raw = [None; 4];
+   for (slot, &field) in raw.iter_mut().zip(&corners) {
+      *slot = length_bits(s, field);
+   }
+   if let Some(mirrored) = mirrored(raw) {
+      for (&field, bits) in corners.iter().zip(mirrored) {
+         s.length(field, bits);
+      }
+   }
+}
+
+/// A length field's 8 bytes as they stand, None past the refinement.
+fn length_bits(s: &gpui::Style, field: usize) -> Option<u64> {
+   let mut bits = 0u64;
+   for i in 0..8 {
+      bits |= u64::from(s.byte(field + i)?) << (8 * i);
+   }
+   Some(bits)
+}
+
+/// Corners in GPUI's order (top left, top right, bottom right, bottom left)
+/// with the left pair copied to the right, None when any is unreadable.
+fn mirrored(corners: [Option<u64>; 4]) -> Option<[u64; 4]> {
+   let [Some(top_left), Some(_), Some(_), Some(bottom_left)] = corners else {
+      return None;
+   };
+   Some([top_left, top_left, bottom_left, bottom_left])
 }
 
 /// Puts the ping first on the line under the account name, in the user
@@ -285,6 +321,18 @@ mod tests {
       assert_eq!(fit_for(b"account-subtext", false), Some(Fit::Subtext));
       assert_eq!(fit_for(b"account-subtext", true), Some(Fit::Subtext));
       assert_eq!(fit_for(b"account-name", true), None);
+   }
+
+   #[test]
+   fn the_mic_and_headset_bubbles_round_both_ends() {
+      use super::mirrored;
+      let r = crate::gpui::gpui_rems(0.5);
+      let none = 0;
+      assert_eq!(mirrored([Some(r), Some(none), Some(none), Some(r)]), Some([r, r, r, r]));
+      // Already even, as the gear is: unchanged.
+      assert_eq!(mirrored([Some(r), Some(r), Some(r), Some(r)]), Some([r, r, r, r]));
+      // A refinement too short to hold the corners is left alone.
+      assert_eq!(mirrored([Some(r), None, Some(none), Some(r)]), None);
    }
 
    #[test]

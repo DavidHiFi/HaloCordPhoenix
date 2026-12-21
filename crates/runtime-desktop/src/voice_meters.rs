@@ -760,6 +760,9 @@ pub enum Part {
    Glow(u8),
    /// The line around a speaker's tile.
    Ring,
+   /// One of the layers of a glow that follows a picture's own outline: the
+   /// one reaching [`SHELLS`]`[n]` pixels past it, over the one before.
+   Shell(u8),
 }
 
 /// How far a glow reaches past its picture, in pixels.
@@ -768,6 +771,14 @@ pub const GLOW_REACH: u8 = 13;
 /// [`Part::Ring`].
 const GLOW_KIND: u8 = 8;
 const RING_KIND: u8 = 31;
+/// What a marker's kind holds for [`Part::Shell`], before its index.
+const SHELL_KIND: u8 = 32;
+/// The kinds a marker can hold.
+const KINDS: f32 = 64.0;
+/// How far each layer of an outline's glow reaches past the picture, in
+/// pixels, nearest first. Fewer than [`GLOW_REACH`]'s one a pixel, since each
+/// is many pieces, but closest where the glow changes most.
+pub const SHELLS: [u8; 8] = [1, 2, 3, 4, 6, 8, 10, GLOW_REACH];
 
 /// The saturation only markers have, about `0.0031`.
 const MAGIC: f32 = f32::from_bits(0x3B4D_5631);
@@ -789,6 +800,7 @@ impl Marker {
          Part::Peak => 3,
          Part::Glow(reach) => GLOW_KIND + reach,
          Part::Ring => RING_KIND,
+         Part::Shell(index) => SHELL_KIND + index,
       };
       let kind = if self.tile && part < 4 {
          part + 4
@@ -818,7 +830,7 @@ impl Marker {
       )]
       let (slot, kind) = (
          whole(h * HUES, HUES)? as u16,
-         whole(l * LIGHTS, 32.0)? as u8,
+         whole(l * LIGHTS, KINDS)? as u8,
       );
       let part = match kind {
          0 | 4 => Part::Low,
@@ -826,6 +838,10 @@ impl Marker {
          2 | 6 => Part::High,
          3 | 7 => Part::Peak,
          RING_KIND => Part::Ring,
+         SHELL_KIND.. => {
+            let index = kind - SHELL_KIND;
+            (usize::from(index) < SHELLS.len()).then_some(Part::Shell(index))?
+         },
          _ => {
             Part::Glow(
                kind
@@ -846,7 +862,7 @@ impl Part {
    /// The opacity of its marker.
    pub const fn alpha(self) -> f32 {
       match self {
-         Self::Glow(_) | Self::Ring => GLOW_ALPHA,
+         Self::Glow(_) | Self::Ring | Self::Shell(_) => GLOW_ALPHA,
          _ => MARKER_ALPHA,
       }
    }
@@ -1242,7 +1258,8 @@ mod tests {
                assert_eq!(Marker::of(marker.color()), Some(marker));
             }
          }
-         for part in (1..=GLOW_REACH).map(Part::Glow).chain([Part::Ring]) {
+         let shells = (0..SHELLS.len()).map(|index| Part::Shell(u8::try_from(index).unwrap()));
+         for part in (1..=GLOW_REACH).map(Part::Glow).chain([Part::Ring]).chain(shells) {
             let marker = Marker {
                slot,
                part,
@@ -1254,6 +1271,9 @@ mod tests {
       // Between the last layer of the glow and the ring.
       assert_eq!(Marker::of([0.0, MAGIC, 25.0 / LIGHTS, 1.0]), None);
       assert_eq!(Marker::of([0.0, MAGIC, 8.0 / LIGHTS, 1.0]), None);
+      // Past the outline's last layer.
+      assert_eq!(Marker::of([0.0, MAGIC, 40.0 / LIGHTS, 1.0]), None);
+      assert_eq!(Marker::of([0.0, MAGIC, 64.0 / LIGHTS, 1.0]), None);
    }
 
    #[test]

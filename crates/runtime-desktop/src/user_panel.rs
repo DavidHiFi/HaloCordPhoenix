@@ -727,7 +727,8 @@ unsafe fn wrap_collapsed_quest(out: *mut RawAnyElement) {
    style_div(&mut holder, |s| {
       s.length(s.at.size[0], W_FULL);
       s.solid_background(fill);
-      s.lengths(&s.at.corner_radii, zoomed(tune.quest_radius));
+      // In the stack's flow, inside its border: square, flush with it.
+      s.lengths(&s.at.corner_radii, gpui_px(0.0));
    });
    // SAFETY: move the element once and replace its slot with the new parent.
    // Both construction and conversion use the same immutable GPUI symbols.
@@ -804,6 +805,12 @@ unsafe fn fit_finished_quest(parts: QuestParts) {
    TOLD.call_once(|| {});
 }
 
+/// Whether a native Quest part takes the opaque fill. Only the outer
+/// container: it is behind everything the card draws, its art included.
+fn quest_filled(part: crate::panel_fit::Quest) -> bool {
+   part == crate::panel_fit::Quest::Container
+}
+
 /// Record the native parts without painting over the label or progress ring.
 pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate::panel_tune::Tune) {
    use crate::panel_fit::Quest;
@@ -838,20 +845,15 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate:
          s.length(s.at.min_size[1], zoomed(room));
          s.length(s.at.padding[0], zoomed(header));
       }
-      // Opaque, so the channel list never reads through the Quest: the card
-      // a step lighter, its container the panel's own colour so the card's
-      // rounded corners still show.
-      if tune.panel_fill {
+      // Opaque, so the channel list never reads through the Quest. Only the
+      // outer container is filled: the card's art and animation sit above
+      // it, and a fill on the card or its body covered them.
+      if tune.panel_fill && quest_filled(part) {
          let palette = mana_theme::sunbird_palette();
-         let fill = match part {
-            Quest::Open | Quest::Shut | Quest::Card => Some(palette.bg_surface.mix(palette.text, 0.04)),
-            Quest::Container => Some(palette.bg_surface),
-            _ => None,
-         };
-         if let Some(fill) = fill {
-            s.solid_background(mana_theme::color_to_hsla(fill, Some(1.0)));
-         }
+         s.solid_background(mana_theme::color_to_hsla(palette.bg_surface, Some(1.0)));
       }
+      // Every part sits inside the panel's border, so its corners are square.
+      s.lengths(&s.at.corner_radii, gpui_px(0.0));
    });
    #[cfg(x86_desktop)]
    if !IN_PANEL.get() && tune.quest_card {
@@ -1617,6 +1619,15 @@ mod tests {
       assert_eq!(super::quest_insets(Quest::Shut, &tune), Some((64.0, 4.0)));
       tune.quest_card = false;
       assert_eq!(super::quest_insets(Quest::Shut, &tune), None);
+   }
+
+   #[test]
+   fn only_the_quest_container_is_filled_so_the_card_art_shows() {
+      use crate::panel_fit::Quest;
+      assert!(super::quest_filled(Quest::Container));
+      for part in [Quest::Open, Quest::Shut, Quest::Card, Quest::Bar] {
+         assert!(!super::quest_filled(part), "{part:?} would cover the card's art");
+      }
    }
 
    #[test]

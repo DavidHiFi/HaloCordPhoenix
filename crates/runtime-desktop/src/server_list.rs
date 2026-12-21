@@ -25,6 +25,8 @@ use std::{
    },
 };
 
+mod home_icon;
+
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::rail;
 
@@ -329,6 +331,7 @@ extern "C" fn item(
    // SAFETY: the trampoline runs the original with Phoenix's arguments.
    let returned = unsafe { original(out, rail, index, a3, a4, a5, a6, a7) };
    if index == HOME && !returned.is_null() {
+      let _ = panic::catch_unwind(AssertUnwindSafe(|| home_icon::wear(returned)));
       let _ = panic::catch_unwind(AssertUnwindSafe(|| decorate(returned)));
    }
    returned

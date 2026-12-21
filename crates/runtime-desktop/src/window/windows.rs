@@ -53,6 +53,7 @@ use crate::gpui::{
 };
 
 mod links;
+mod relaunch;
 
 /// The strip's builder, which writes its `AnyElement` to the slot in `rcx`.
 type StripFn =
@@ -584,18 +585,11 @@ unsafe extern "C" fn row(
    if hide_under_caption() && HIDE_ROW.load(Ordering::Acquire) && !out.is_null() {
       let _ = panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: the render wrote a whole `Div` to `out`.
+         // The whole row hides: keeping back and forward out of it also
+         // kept Discord Development's app icon and a clipped "..." above
+         // the DM button (owner, 22 Dec). Only plugin buttons draw here.
          unsafe {
-            crate::title_bar::retain_arrows(&mut *out);
-            crate::gpui::style_div(&mut *out, |s| {
-               const OVERFLOW_HIDDEN: u8 = 2;
-               s.length(s.at.size[0], crate::gpui::gpui_px(crate::title_bar::NAV_PX));
-               s.length(s.at.max_size[0], crate::gpui::gpui_px(crate::title_bar::NAV_PX));
-               s.length(s.at.size[1], crate::gpui::gpui_px(crate::title_bar::STRIP_PX));
-               s.length(s.at.max_size[1], crate::gpui::gpui_px(crate::title_bar::STRIP_PX));
-               s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
-               s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
-               s.float(s.at.flex_shrink, 0.0);
-            });
+            crate::gpui::style_div(&mut *out, |s| s.set(s.at.display, DISPLAY_NONE));
             ptr::write(out, crate::title_bar::place(ptr::read(out)));
          }
       }));
@@ -1169,7 +1163,7 @@ fn body_point(hwnd: isize, lparam: isize) -> bool {
 
 /// What a point in the client area that is not plain content is: one in the
 /// title strip asks Discord, but a drag only counts over the strip's empty
-/// part, never over the plugin buttons or the back and forward arrows.
+/// part, never over the plugin buttons.
 fn client_hit(hwnd: isize, lparam: isize, forward: impl FnOnce() -> isize) -> isize {
    let mut point = screen_point(lparam);
    let mut client = Rect::default();
@@ -1585,6 +1579,7 @@ fn set_window_icons(config: &WindowConfig) {
    load_icons(config);
    let file = ICONS.lock().unwrap_or_else(PoisonError::into_inner).file.clone();
    for hwnd in windows() {
+      relaunch::mark(hwnd, file.as_deref());
       let Some(file) = &file else {
          set_icons_on(hwnd, 0, 0);
          continue;
