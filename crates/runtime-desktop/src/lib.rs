@@ -130,6 +130,7 @@ mod safe_mode;
 mod selectable;
 mod server_list;
 mod server_tooltip;
+mod session_guard;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -512,6 +513,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   // Before Discord reads its sign-in pointers, so a torn write from a crash
+   // can't start it signed out.
+   session_guard::install(home);
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
