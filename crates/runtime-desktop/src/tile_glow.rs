@@ -679,10 +679,24 @@ mod tests {
 
    #[test]
    fn a_reuleaux_triangle_glows_along_its_sides() {
-      let outline = shape(&reuleaux(128), 120.0, 6.0).unwrap();
-      // The triangle's points sit at 6 and 108 px down; above the top point and
-      // at the square's empty top corners there is no near glow.
-      assert!(covers(&outline, 0, 60.0, 8.0));
+      let alpha = reuleaux(128);
+      let outline = shape(&alpha, 120.0, 6.0).unwrap();
+      // The triangle's topmost pixel, moved into the drawn size: just above
+      // it the nearest layer covers, and well above it no layer does.
+      let (mut top, mut top_x) = (usize::MAX, 0);
+      for y in 0..alpha.height {
+         for x in 0..alpha.width {
+            if alpha.data[y * alpha.width + x] >= SOLID && y < top {
+               top = y;
+               top_x = x;
+            }
+         }
+      }
+      let scale = 120.0 / 128.0;
+      let (x, y) = ((top_x as f32 + 0.5) * scale, top as f32 * scale - 0.25);
+      assert!(covers(&outline, 0, x, y));
+      assert!(!covers(&outline, SHELLS.len() - 1, x, y - 15.0));
+      // At the square's empty top corners there is no near glow.
       assert!(!covers(&outline, 2, 10.0, 10.0) && !covers(&outline, 2, 110.0, 10.0));
       // Each layer holds the one inside it.
       for layer in 1..SHELLS.len() {
