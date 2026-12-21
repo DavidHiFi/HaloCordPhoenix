@@ -447,9 +447,6 @@ pub mod buttons {
    }
 
    pub(super) fn invalidate_composers() {
-      #[cfg(any(x86_desktop, target_os = "macos"))]
-      crate::redraw::invalidate_composers_or_fallback();
-      #[cfg(not(any(x86_desktop, target_os = "macos")))]
       crate::accessories::invalidate_discord_windows();
    }
 

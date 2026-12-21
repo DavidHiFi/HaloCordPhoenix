@@ -77,17 +77,6 @@ pub fn sapi_rate(rate: f32) -> i32 {
    value
 }
 
-/// Words per minute for a speed multiplier, for espeak and `say`.
-#[must_use]
-pub fn words_per_minute(rate: f32) -> u32 {
-   if !rate.is_finite() || rate <= 0.0 {
-      return 175;
-   }
-   #[expect(clippy::cast_possible_truncation, reason = "clamped to 80..=450")]
-   let value = (175.0 * rate).round().clamp(80.0, 450.0) as u32;
-   value
-}
-
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -99,15 +88,6 @@ mod tests {
       assert_eq!(sapi_rate(0.5), -5);
       assert_eq!(sapi_rate(100.0), 10);
       assert_eq!(sapi_rate(0.0), 0);
-   }
-
-   #[test]
-   fn words_scale_and_clamp() {
-      assert_eq!(words_per_minute(1.0), 175);
-      assert_eq!(words_per_minute(2.0), 350);
-      assert_eq!(words_per_minute(20.0), 450);
-      assert_eq!(words_per_minute(0.01), 80);
-      assert_eq!(words_per_minute(f32::NAN), 175);
    }
 }
 

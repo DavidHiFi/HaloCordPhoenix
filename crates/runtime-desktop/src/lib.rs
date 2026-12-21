@@ -255,7 +255,6 @@ use phoenix_runtime::{
    Platform,
    Plugin,
    ShortcutSpec,
-   SidebarAnchor,
    SoundSource,
    SpeechVoice,
    Started,
@@ -658,6 +657,7 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("double_click", || double_click::pane::install(&ix));
    feature("video_source", || video_source::install(&image, &ix));
    feature("clients", || clients::install(&image, &ix));
+   feature("client_commands", || client_commands::install(&image, &ix));
    feature("user_settings", || user_settings::install(&ix));
    #[cfg(any(x86_desktop, target_os = "macos"))]
    feature("voice", || voice::install(&ix));
@@ -1625,11 +1625,7 @@ impl Platform for Desktop {
          },
          Tweak::ViewerZoomSpeed(_) => return Err(UiRefusal::Failed),
          Tweak::NoHaptics
-         | Tweak::WheelLineHeight
-         | Tweak::NativeTitlebar
-         | Tweak::NoAnimationMessageFade
          | Tweak::NoAnimationTypingDots
-         | Tweak::CtrlEnterSend
          | Tweak::StreamerMode
          | Tweak::AlwaysTrust
          | Tweak::TrustDomains
@@ -2622,7 +2618,7 @@ impl Platform for Desktop {
    }
 
    #[cfg(windows)]
-   fn set_channel_sidebar_rows(&self, plugin: &str, anchors: &[SidebarAnchor]) {
+   fn set_channel_sidebar_rows(&self, plugin: &str, anchors: &[phoenix_runtime::SidebarAnchor]) {
       channel_sidebar_rows::publish(plugin, anchors);
    }
 
@@ -3088,6 +3084,29 @@ fn install_update(
 fn command_error(name: &str, err: &client_commands::Error) -> DiscordError {
    match err {
       client_commands::Error::Unavailable => DiscordError::NoCommands,
+      client_commands::Error::Pending => {
+         DiscordError::CommandPending {
+            name: name.to_owned(),
+         }
+      },
+      // A blocking hook's commands get far less than the usual timeout.
+      client_commands::Error::Timeout if phoenix_runtime::discord::command_deadline().is_some() => {
+         DiscordError::Command {
+            name:    name.to_owned(),
+            message: "no answer in the time a blocking hook allows".to_owned(),
+         }
+      },
+      client_commands::Error::Timeout => {
+         DiscordError::Timeout {
+            path: name.to_owned(),
+         }
+      },
+      client_commands::Error::Reply => {
+         DiscordError::Command {
+            name:    name.to_owned(),
+            message: "the reply is not UTF-8".to_owned(),
+         }
+      },
       client_commands::Error::NoAccount => {
          DiscordError::Command {
             name:    name.to_owned(),

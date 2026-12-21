@@ -9,7 +9,7 @@ use phoenix_sigs::{
    locate::reactions,
 };
 
-const MOST: u8 = Tweak::MAX_QUICK_REACTIONS;
+pub(crate) const MOST: u8 = Tweak::MAX_QUICK_REACTIONS;
 
 static TAKE: OnceLock<usize> = OnceLock::new();
 

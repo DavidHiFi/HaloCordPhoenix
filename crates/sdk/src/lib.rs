@@ -315,16 +315,19 @@ pub fn stream_codecs(video: &str, fallback: &str, audio: &str, force: bool) -> S
    format!("stream-codecs:{video}:{fallback}:{audio}:{force}")
 }
 
-/// The `tweaks.take` name that has Windows run Discord on a chosen graphics
-/// processor from its next start: `level` 0 lets Windows decide, 1 saves
-/// power, 2 is the fastest. The choice stays after the plugin lets go.
+/// The `tweaks.take` name for Discord's graphics processor.
+///
+/// Windows runs Discord on it from its next start: `level` 0 lets Windows
+/// decide, 1 saves power, 2 is the fastest. The choice stays after the plugin lets go.
 #[must_use]
 pub fn gpu_preference(level: u8) -> String {
    format!("gpu-preference-{level}")
 }
 
-/// The `tweaks.take` name that has the wheel zoom the media viewer at `percent` (-1000 to 1000,
-/// not 0) of Discord's speed on Windows. Below zero the wheel zooms the other way round. It
+/// The `tweaks.take` name for the media viewer's wheel zoom speed.
+///
+/// The wheel zooms at `percent` (-1000 to 1000, not 0) of Discord's speed on
+/// Windows. Below zero the wheel zooms the other way round. It
 /// covers Ctrl with the wheel, and the wheel alone while `viewer-wheel-zoom` is held. The last
 /// one taken wins.
 #[must_use]

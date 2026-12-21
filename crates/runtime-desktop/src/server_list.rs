@@ -128,7 +128,6 @@ const LABELLED_ICON_PX: f32 = 12.0;
 const ICON_GAP_PX: f32 = 4.0;
 /// Room kept between a pill's content and its left and right edges.
 const PAD_X_PX: f32 = 2.0;
-const PAD_Y_PX: f32 = 4.0;
 const LINE_PX: f32 = FONT_PX + 3.0;
 /// One line of label sits in a box as tall as an icon alone, so a row of
 /// pills lines up.

@@ -40,8 +40,6 @@ const CELL_PX: f32 = 24.0;
 const GAP_PX: f32 = 8.0;
 /// Between the last button and the window's edge.
 const EDGE_PX: f32 = 8.0;
-/// `JustifyContent::FlexEnd`.
-const JUSTIFY_END: u8 = 3;
 
 struct Entry {
    button: buttons::Button,
@@ -188,38 +186,6 @@ pub fn place(nav: RawDiv) -> RawDiv {
       push_any(&mut row, cell);
    }
    row
-}
-
-/// The strip's row with the buttons at its right end, or None while there are
-/// none to draw.
-pub fn bar() -> Option<RawDiv> {
-   let mut cells = ENTRIES
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .iter()
-      .filter_map(|entry| buttons::title_cell(&entry.button, ICON_PX, (CELL_PX - ICON_PX) / 2.0))
-      .collect::<Vec<_>>();
-   DRAWN.store(cells.len(), Ordering::Release);
-   if cells.is_empty() {
-      return None;
-   }
-   let mut bar = h_row(GAP_PX, false)?;
-   style_div(&mut bar, |s| {
-      s.length(s.at.size[0], W_FULL);
-      s.length(s.at.size[1], gpui_px(STRIP_PX));
-      s.length(s.at.padding[1], gpui_px(EDGE_PX));
-      s.set(s.at.justify_content, JUSTIFY_END);
-      s.float(s.at.flex_shrink, 0.0);
-   });
-   for cell in &mut cells {
-      push_any(&mut bar, cell);
-   }
-   Some(bar)
-}
-
-/// Nothing draws in the strip any more.
-pub fn cleared() {
-   DRAWN.store(0, Ordering::Release);
 }
 
 /// Whether a press at `(x, y)` in a client area `width` wide drags the window:

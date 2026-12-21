@@ -56,6 +56,8 @@ use serde_json::Value;
 
 use super::{
    Action,
+   BtnSize,
+   BtnVariant,
    Builder,
    RawDiv,
    plugins::{
@@ -210,6 +212,8 @@ pub(super) fn confirm_delete(file: String) {
          ModalSection::Footer(vec![
             ModalButton {
                label:    "Cancel".to_owned(),
+               icon:     None,
+               size:     None,
                danger:   false,
                primary:  false,
                on_press: Arc::new(move || {
@@ -220,6 +224,8 @@ pub(super) fn confirm_delete(file: String) {
             },
             ModalButton {
                label:    "Delete".to_owned(),
+               icon:     None,
+               size:     None,
                danger:   true,
                primary:  false,
                on_press: Arc::new(move || {
@@ -231,6 +237,7 @@ pub(super) fn confirm_delete(file: String) {
             },
          ]),
       ],
+      frames:   Vec::new(),
    });
    let _ = page_id.set(id);
 }
@@ -375,43 +382,6 @@ const TRASH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0
                          d=\"M9 2 H15 V4 H20 V6 H4 V4 H9Z M5.5 7.5 H18.5 L17.4 20.2 A2 2 0 0 1 \
                          15.4 22 H8.6 A2 2 0 0 1 6.6 20.2Z\"/></svg>";
 
-/// Asks before deleting `file`: only importing it again brings it back.
-pub(super) fn confirm_delete(file: String) {
-   use crate::modal::{
-      ModalButton,
-      ModalSection,
-      PageModalSpec,
-   };
-
-   let page_id = Arc::new(OnceLock::<u64>::new());
-   let close_id = Arc::clone(&page_id);
-   let id = crate::modal::open_page(PageModalSpec {
-      title:    format!("Delete {file}?"),
-      sections: vec![
-         ModalSection::Text {
-            title: None,
-            text:  "The file is removed from the themes folder. Import it again to get it back."
-               .to_owned(),
-         },
-         ModalSection::Footer(vec![ModalButton {
-            label:    "Delete".to_owned(),
-            icon:     None,
-            size:     None,
-            danger:   true,
-            primary:  false,
-            on_press: Arc::new(move || {
-               if let Some(&id) = close_id.get() {
-                  crate::modal::close_page(id);
-               }
-               delete(file.clone());
-            }),
-         }]),
-      ],
-      frames:   Vec::new(),
-   });
-   let _ = page_id.set(id);
-}
-
 /// The theme watcher applies what the editor saves to the theme in effect.
 pub(super) fn edit(file: String) {
    if !phoenix_themes::valid_theme_file(&file) {
@@ -506,7 +476,7 @@ fn open_editor(kind: EditorKind) {
          title,
          text: initial,
       };
-      crate::modal::refill_page_fields();
+      crate::modal::refill_page_fields("");
       let closed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || close_editor(tree));
       editor.shown = crate::modal::open_page_closing(editor_dialog(&editor), Some(closed));
       let older = EDITOR
@@ -632,7 +602,7 @@ fn editor_clear(tree: u64) {
       editor.text.clear();
       (editor.shown, editor_dialog(editor))
    };
-   crate::modal::refill_page_fields();
+   crate::modal::refill_page_fields("");
    crate::modal::replace_page(shown, page);
    std::thread::spawn(|| {
       if let Err(err) = mana_theme::set_quick_css("") {
@@ -659,7 +629,7 @@ fn editor_reset(tree: u64) {
          Err(err) => return report(Err(format!("Reading {file}: {err}"))),
       }
    };
-   crate::modal::refill_page_fields();
+   crate::modal::refill_page_fields("");
    crate::modal::replace_page(shown, page);
 }
 
@@ -734,6 +704,8 @@ fn editor_dialog(editor: &Editor) -> crate::modal::PageModalSpec {
    match &editor.kind {
       EditorKind::QuickCss => buttons.push(crate::modal::ModalButton {
          label:    "Clear".to_owned(),
+         icon:     None,
+         size:     None,
          danger:   false,
          primary:  false,
          on_press: Arc::new(move || editor_clear(tree)),
@@ -741,12 +713,16 @@ fn editor_dialog(editor: &Editor) -> crate::modal::PageModalSpec {
       EditorKind::ThemeCode(_) => {
          buttons.push(crate::modal::ModalButton {
             label:    "Reset".to_owned(),
+            icon:     None,
+            size:     None,
             danger:   false,
             primary:  false,
             on_press: Arc::new(move || editor_reset(tree)),
          });
          buttons.push(crate::modal::ModalButton {
             label:    "Save".to_owned(),
+            icon:     None,
+            size:     None,
             danger:   false,
             primary:  true,
             on_press: Arc::new(move || editor_save(tree)),
@@ -755,6 +731,8 @@ fn editor_dialog(editor: &Editor) -> crate::modal::PageModalSpec {
    }
    buttons.push(crate::modal::ModalButton {
       label:    "Done".to_owned(),
+      icon:     None,
+      size:     None,
       danger:   false,
       primary:  matches!(editor.kind, EditorKind::QuickCss),
       on_press: Arc::new(move || editor_done(done_tree)),
@@ -773,6 +751,7 @@ fn editor_dialog(editor: &Editor) -> crate::modal::PageModalSpec {
          },
          crate::modal::ModalSection::Footer(buttons),
       ],
+      frames:   Vec::new(),
    }
 }
 
@@ -1421,8 +1400,8 @@ fn toolbar(b: &Builder, supported: bool, count: usize, on: usize) -> RawDiv {
       ),
       (
          "sunbird-theme-reload",
-         "Reload",
-         BtnVariant::Secondary,
+         "Refresh",
+         "Reload Themes",
          Action::ReloadThemes,
       ),
    ] {

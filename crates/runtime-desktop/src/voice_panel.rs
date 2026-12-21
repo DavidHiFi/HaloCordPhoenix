@@ -423,7 +423,7 @@ fn apply(settings: &Settings, noted: &[(Part, Styled)]) {
       // SAFETY: the render that named these divs just returned them into the
       // panel it draws on this thread, and nothing touches them until it does.
       unsafe {
-         gpui::restyle(
+         gpui::restyle_hover(
             styled,
             |style| {
                ring(style);

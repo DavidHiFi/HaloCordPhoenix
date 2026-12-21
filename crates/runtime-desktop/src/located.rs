@@ -77,6 +77,7 @@ use phoenix_sigs::{
          BuiltinSections,
          BuiltinTable,
          Callee,
+         Commands,
          OptionLayout,
       },
       counts::{
@@ -407,6 +408,8 @@ pub static USER_SETTINGS_SET: Locator<usize> =
    Locator::new("settings::user_settings_set", |ix| {
       phoenix_sigs::locate::settings::user_settings_set(ix)
    });
+pub static COMMANDS: Locator<Commands> =
+   Locator::new("commands::commands", |ix| commands::commands(ix));
 pub static BUILTIN_TABLE: Locator<BuiltinTable> =
    Locator::new("commands::builtin_table", |ix| commands::builtin_table(ix));
 pub static BUILTIN_CODE: Locator<BuiltinCode> = Locator::new("commands::builtin_code", |ix| {
@@ -661,6 +664,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &VOICE_CONTROLS,
       #[cfg(all(windows, x86_desktop))]
       &GO_LIVE_CONTROLS,
+      &COMMANDS,
       &BUILTIN_TABLE,
       &BUILTIN_CODE,
       &SUBMIT,

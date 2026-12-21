@@ -94,9 +94,7 @@ impl Queue {
    fn register(&mut self, key: Target, entity: EntityId) {
       self.watch(key);
       if let Some((current, _)) = self.registrations.iter_mut().find(|(target, id)| {
-         *id == entity
-            && (*target == key
-               || matches!((*target, key), (Target::Composer { .. }, Target::Composer { .. })))
+         *id == entity && *target == key
       }) {
          *current = key;
          return;
@@ -476,21 +474,20 @@ impl AppGuard {
    /// the update.
    fn notify(&self, mut entities: HashSet<EntityId>) -> bool {
       let layout = self.layout;
-      let dead = remove_dead(&mut entities, |id| {
+      remove_dead(&mut entities, |id| {
          // SAFETY: the guard keeps App alive and exclusively borrowed on the UI
          // thread, with the entity slot layout verified in GPUI.
          unsafe { is_live(self.app, &layout.app.entities, id) }
       });
       if entities.is_empty() {
-         return (dead, false);
+         return true;
       }
-      let notified = self.update(|app| {
+      self.update(|app| {
          for id in entities {
             // SAFETY: `app` is this guard's App, inside its update.
             unsafe { (layout.notify)(app, id.generation, id.idx) };
          }
-      });
-      (dead, notified)
+      })
    }
 
    /// Runs `body` inside an App update and flushes its effects the way
@@ -500,10 +497,6 @@ impl AppGuard {
       // SAFETY: the guard keeps App alive and exclusively borrowed on the UI
       // thread, with the exact update-depth field and calls verified in GPUI.
       unsafe {
-         remove_dead(&mut entities, |id| is_live(self.app, &layout.app.entities, id));
-         if entities.is_empty() {
-            return true;
-         }
          let depth = self.app.cast::<usize>().byte_add(layout.app.update_depth);
          let Some(next) = depth.read().checked_add(1) else {
             return false;
@@ -524,7 +517,6 @@ impl AppGuard {
          (layout.post_update)(arg);
          true
       }
-      true
    }
 }
 

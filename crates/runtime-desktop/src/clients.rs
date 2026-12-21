@@ -82,6 +82,11 @@ fn keep(arc: usize) {
    }
 }
 
+/// Every client kept, oldest first.
+pub fn all() -> Vec<usize> {
+   KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
 /// Whether Discord's clients are kept as they come up, so their own memory
 /// can say which credential each account signs in with.
 pub fn kept() -> bool {

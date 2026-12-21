@@ -2251,7 +2251,7 @@ pub unsafe fn restyle_base(styled: Styled, base: impl FnOnce(&Style)) {
 /// The `Div` behind `styled` is still alive, not dropped, and no one else
 /// touches it during the call.
 #[cfg(x86_desktop)]
-pub unsafe fn restyle(styled: Styled, base: impl FnOnce(&Style), hover: impl FnOnce(&Style)) {
+pub unsafe fn restyle_hover(styled: Styled, base: impl FnOnce(&Style), hover: impl FnOnce(&Style)) {
    let Some(sym) = SYMBOLS.get() else { return };
    base(&Style {
       ptr: styled.base,

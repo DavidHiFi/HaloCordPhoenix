@@ -94,6 +94,7 @@ pub trait DesktopOs {
 
    /// Takes `shortcut` from every program for wasm shortcut `id`, whose
    /// presses reach [`phoenix_runtime::wasm_button_pressed`].
+   #[expect(dead_code, reason = "key-down shortcuts go through shortcuts::global; only key-up still uses this")]
    fn hold_global_key(
       _id: u64,
       _shortcut: &phoenix_runtime::ShortcutSpec,
@@ -102,6 +103,7 @@ pub trait DesktopOs {
    }
 
    /// Gives global shortcut `id` back.
+   #[expect(dead_code, reason = "key-down shortcuts go through shortcuts::global; only key-up still uses this")]
    fn release_global_key(_id: u64) {}
 
    /// Takes `shortcut`'s release from every program for wasm shortcut `id`,
@@ -715,12 +717,14 @@ mod windows {
       }
 
       enum Ask {
+         #[expect(dead_code, reason = "key-down shortcuts go through shortcuts::global; only key-up still uses this")]
          Hold {
             id:   u64,
             mods: u32,
             vk:   u32,
             done: mpsc::SyncSender<bool>,
          },
+         #[expect(dead_code, reason = "key-down shortcuts go through shortcuts::global; only key-up still uses this")]
          Release(u64),
          HoldUp {
             id:   u64,
@@ -954,6 +958,7 @@ mod windows {
          mods
       }
 
+      #[expect(dead_code, reason = "key-down shortcuts go through shortcuts::global; only key-up still uses this")]
       pub fn hold(id: u64, shortcut: &ShortcutSpec) -> Result<(), UiRefusal> {
          let vk = virtual_key(&shortcut.key).ok_or(UiRefusal::NotFoundInThisBuild)?;
          let thread = thread().ok_or(UiRefusal::Failed)?;
@@ -973,6 +978,7 @@ mod windows {
          }
       }
 
+      #[expect(dead_code, reason = "key-down shortcuts go through shortcuts::global; only key-up still uses this")]
       pub fn release(id: u64) {
          if let Some(thread) = THREAD.get().and_then(Option::as_ref) {
             send(thread, Ask::Release(id));

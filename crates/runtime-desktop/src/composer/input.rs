@@ -32,6 +32,7 @@ use phoenix_runtime::{
 use phoenix_sigs::locate::gpui::composer_input::{
    self,
    ComposerInput,
+   Insert,
 };
 
 use crate::{
