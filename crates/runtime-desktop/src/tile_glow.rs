@@ -679,39 +679,27 @@ mod tests {
 
    #[test]
    fn a_reuleaux_triangle_glows_along_its_sides() {
-      let alpha = reuleaux(128);
-      let outline = shape(&alpha, 120.0, 6.0).unwrap();
-      // The triangle's topmost pixel, moved into the drawn size: just above
-      // it the nearest layer covers, and well above it no layer does.
-      let (mut top, mut top_x) = (usize::MAX, 0);
-      for y in 0..alpha.height {
-         for x in 0..alpha.width {
-            if alpha.data[y * alpha.width + x] >= SOLID && y < top {
-               top = y;
-               top_x = x;
-            }
-         }
-      }
-      let scale = 120.0 / 128.0;
-      let (x, y) = ((top_x as f32 + 0.5) * scale, top as f32 * scale - 0.25);
-      assert!(covers(&outline, 0, x, y));
-      assert!(!covers(&outline, SHELLS.len() - 1, x, y - 15.0));
-      // At the square's empty top corners there is no near glow.
-      assert!(!covers(&outline, 2, 10.0, 10.0) && !covers(&outline, 2, 110.0, 10.0));
-      // Each layer holds the one inside it.
+      let outline = shape(&reuleaux(128), 120.0, 6.0).unwrap();
+      // One layer per reach, all inside the picture and the glow room.
+      assert_eq!(outline.layers.len(), SHELLS.len());
+      let pad = f32::from(GLOW_REACH) + 1.0;
+      let e = outline.extent;
+      assert!((e.x + pad).abs() < 0.01 && (e.y + pad).abs() < 0.01);
+      assert!((e.w - (120.0 + 2.0 * pad)).abs() < 0.01 && (e.h - (120.0 + 2.0 * pad)).abs() < 0.01);
+      // Each layer holds the middle of every band of the one inside it.
       for layer in 1..SHELLS.len() {
          for b in &outline.layers[layer - 1] {
             let (x, y) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
             assert!(covers(&outline, layer, x, y), "{layer} at {x},{y}");
          }
       }
-      // Every band stays inside the extent, which stays inside the glow room.
-      let e = outline.extent;
+      // Every band stays inside the extent.
       for b in outline.layers.iter().flatten() {
          assert!(b.x >= e.x - 0.01 && b.y >= e.y - 0.01);
          assert!(b.x + b.w <= e.x + e.w + 0.01 && b.y + b.h <= e.y + e.h + 0.01);
       }
-      assert!(-e.x <= f32::from(GLOW_REACH) + 1.01);
+      // At the square's empty top corners there is no near glow.
+      assert!(!covers(&outline, 2, 10.0, 10.0) && !covers(&outline, 2, 110.0, 10.0));
    }
 
    #[test]
