@@ -81,6 +81,9 @@ pub struct Tune {
    pub rail_icon:      f32,
    /// A plugin's counts, like online friends and servers, share one button.
    pub rail_stack:     bool,
+   /// Settings sits on the window's own blur, with the chat under it hidden
+   /// while it is open. Off lays it on the theme's main colour made solid.
+   pub settings_glass: bool,
    /// Milliseconds the pointer rests on an account button before its
    /// tooltip shows, up to 5000.
    pub tooltip_delay:  u16,
@@ -115,6 +118,7 @@ const DEFAULT: Tune = Tune {
    rail_radius:   16.0,
    rail_icon:     22.0,
    rail_stack:    true,
+   settings_glass: true,
    tooltip_delay: 250,
 };
 
@@ -182,6 +186,7 @@ impl Tune {
             "rail_radius" => set_px(&mut tune.rail_radius),
             "rail_icon" => set_px(&mut tune.rail_icon),
             "rail_stack" => set_on(&mut tune.rail_stack),
+            "settings_glass" => set_on(&mut tune.settings_glass),
             "tooltip_delay" => {
                if let Ok(ms) = value.parse::<u16>() {
                   tune.tooltip_delay = ms.min(5000);
@@ -277,6 +282,12 @@ mod tests {
       assert!(!tune.footer_memory);
       assert!((tune.rail_blob - 48.0).abs() < f32::EPSILON);
       assert!(tune.footer_ping);
+   }
+
+   #[test]
+   fn settings_glass_is_on_by_default_and_can_be_turned_off() {
+      assert!(Tune::default().settings_glass);
+      assert!(!Tune::parse("settings_glass=off").settings_glass);
    }
 
    #[test]

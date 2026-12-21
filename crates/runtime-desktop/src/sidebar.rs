@@ -266,10 +266,9 @@ unsafe extern "C" fn publish_detour(root: *const c_void, target: *const c_void, 
 }
 
 unsafe extern "C" fn covered_detour(root: *const c_void, extra: *const c_void) -> bool {
-   if COLLAPSED.load(Ordering::Acquire) {
-      return true;
-   }
    let covered = *COVERED.wait();
    // SAFETY: forwards the predicate's own arguments.
-   unsafe { covered(root, extra) }
+   let covered = unsafe { covered(root, extra) };
+   crate::modal::note_covered(covered);
+   covered || COLLAPSED.load(Ordering::Acquire)
 }

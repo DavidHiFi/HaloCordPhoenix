@@ -106,6 +106,11 @@ static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 /// reach behind it: a see-through main surface would leave the chat's text
 /// readable through every Settings page.
 static SETTINGS_BACKING: AtomicU32 = AtomicU32::new(0);
+/// The glass `0xAARRGGBB` colour Settings is laid on instead while the chat
+/// under it is hidden (`modal::body_hidden`), so the window's own blur shows
+/// with nothing readable behind it: the main colour at the panels' `shade`.
+/// `0` without DWM glass, where nothing blurs.
+static SETTINGS_GLASS: AtomicU32 = AtomicU32::new(0);
 
 /// What Settings is laid on, see [`SETTINGS_BACKING`].
 #[must_use]
@@ -113,11 +118,33 @@ pub fn settings_backing() -> Option<u32> {
    Some(SETTINGS_BACKING.load(Ordering::Acquire)).filter(|&argb| argb != 0)
 }
 
-/// The main surface's colour made solid, or `0` when it already is.
+/// What Settings is laid on while the chat under it is hidden, see
+/// [`SETTINGS_GLASS`].
+#[must_use]
+pub fn settings_glass() -> Option<u32> {
+   Some(SETTINGS_GLASS.load(Ordering::Acquire)).filter(|&argb| argb != 0)
+}
+
+/// The main surface's colour made solid for Settings, or `0` when it is
+/// already solid.
 fn backing_for(main: Option<Color>) -> u32 {
-   main.filter(|color| color.a < u8::MAX).map_or(0, |color| {
-      0xFF00_0000 | (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)
-   })
+   see_through(main).map_or(0, |color| argb(color, u8::MAX))
+}
+
+/// The main surface's colour at the glass `shade`, or `0` without glass or
+/// when the main surface is solid.
+fn glass_for(main: Option<Color>, glass: Option<u8>) -> u32 {
+   see_through(main)
+      .zip(glass)
+      .map_or(0, |(color, shade)| argb(color, shade.max(1)))
+}
+
+fn see_through(main: Option<Color>) -> Option<Color> {
+   main.filter(|color| color.a < u8::MAX)
+}
+
+fn argb(color: Color, alpha: u8) -> u32 {
+   (u32::from(alpha) << 24) | (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)
 }
 
 /// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
@@ -2029,6 +2056,7 @@ fn build_active_colors(
       // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
       .map(|ptr| Color::from_rgba_u32(unsafe { ptr.read() }));
    SETTINGS_BACKING.store(backing_for(main), Ordering::Release);
+   SETTINGS_GLASS.store(glass_for(main, glass), Ordering::Release);
    (table, mode, hits, radius)
 }
 
@@ -2126,6 +2154,10 @@ mod tests {
       assert_eq!(backing_for(None), 0);
       assert_eq!(backing_for(Some(mocha.with_alpha(0))), 0xFF1E_1E2E);
       assert_eq!(backing_for(Some(mocha.with_alpha(128))), 0xFF1E_1E2E);
+      assert_eq!(glass_for(Some(mocha), Some(50)), 0);
+      assert_eq!(glass_for(Some(mocha.with_alpha(0)), None), 0);
+      assert_eq!(glass_for(Some(mocha.with_alpha(0)), Some(50)), 0x321E_1E2E);
+      assert_eq!(glass_for(Some(mocha.with_alpha(0)), Some(0)), 0x011E_1E2E);
    }
 
    #[test]

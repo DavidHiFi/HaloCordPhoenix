@@ -2843,6 +2843,9 @@ fn inline_row_sized(
       let hsla = piece.color.map_or_else(accessory_muted, argb_to_hsla);
       if let Some(svg) = SVG.get().filter(|_| !piece.icons.is_empty()) {
          let mut icons = b.h_row_gap(zoomed(2.0), false);
+         // Tags keep their whole box: in a narrow row the text gives way,
+         // never an icon, so the last tag is not cut off at the edge.
+         b.style_div(&mut icons, |s| s.float(s.at.flex_shrink, 0.0));
          for icon in &piece.icons {
             let radius = zoomed(f32::from(icon.radius).min(size / 2.0));
             let image = icon
@@ -2883,6 +2886,17 @@ fn inline_row_sized(
             weight,
          )
       {
+         // Text is the piece that gives way: it truncates inside its own
+         // box instead of pushing the icons after it out of the row.
+         const OVERFLOW_HIDDEN: u8 = 2;
+         const WHITE_SPACE_NOWRAP: u8 = 1;
+         let mut line = line;
+         b.style_div(&mut line, |s| {
+            s.float(s.at.flex_shrink, 1.0);
+            s.length(s.at.min_size[0], gpui_px(0.0));
+            s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+            s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+         });
          row = b.push_div(row, line);
       }
    }
@@ -2935,6 +2949,13 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32, keep_width: 
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
    if keep_width {
       one_line(&b, &mut row);
+   } else {
+      const OVERFLOW_HIDDEN: u8 = 2;
+      b.style_div(&mut row, |s| {
+         s.float(s.at.flex_shrink, 1.0);
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      });
    }
    if lead > 0.0 {
       b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));

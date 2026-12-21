@@ -609,6 +609,7 @@ pub mod buttons {
       crate::voice_panel::note(id, out);
       #[cfg(x86_desktop)]
       crate::panel_fit::named(id, out, crate::panel_fit::account_row());
+      crate::modal::note_body(id, out);
       let in_bar = IN_BAR.get();
       let in_panel = crate::user_panel::inside();
       #[cfg(any(x86_desktop, arm64_desktop))]

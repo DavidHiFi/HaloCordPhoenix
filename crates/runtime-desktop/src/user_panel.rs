@@ -838,6 +838,20 @@ pub fn note_quest(part: crate::panel_fit::Quest, div: &mut RawDiv, tune: &crate:
          s.length(s.at.min_size[1], zoomed(room));
          s.length(s.at.padding[0], zoomed(header));
       }
+      // Opaque, so the channel list never reads through the Quest: the card
+      // a step lighter, its container the panel's own colour so the card's
+      // rounded corners still show.
+      if tune.panel_fill {
+         let palette = mana_theme::sunbird_palette();
+         let fill = match part {
+            Quest::Open | Quest::Shut | Quest::Card => Some(palette.bg_surface.mix(palette.text, 0.04)),
+            Quest::Container => Some(palette.bg_surface),
+            _ => None,
+         };
+         if let Some(fill) = fill {
+            s.solid_background(mana_theme::color_to_hsla(fill, Some(1.0)));
+         }
+      }
    });
    #[cfg(x86_desktop)]
    if !IN_PANEL.get() && tune.quest_card {
@@ -960,6 +974,14 @@ pub fn remove(ids: &[u64]) {
 /// [`wrap_detour`] appends once Discord's children are in.
 pub fn join(stack: *mut RawDiv) {
    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+      if !stack.is_null() && crate::panel_tune::get().panel_fill {
+         let palette = mana_theme::sunbird_palette();
+         let fill = mana_theme::color_to_hsla(palette.bg_surface, Some(1.0));
+         // SAFETY: `stack` is the live `user-panels` div returned by `Div::id`.
+         style_div(unsafe { &mut *stack }, |s| {
+            s.solid_background(fill);
+         });
+      }
       let panels = PANELS.lock().unwrap_or_else(PoisonError::into_inner);
       let tune = crate::panel_tune::get();
       let mut room = Vec::new();
