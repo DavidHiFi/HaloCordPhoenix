@@ -63,6 +63,7 @@ pub mod located;
 pub mod markup;
 pub mod native;
 pub mod overrides;
+pub mod pending_delete;
 pub mod permissions;
 mod platform;
 pub mod plugin_list;
@@ -71,6 +72,7 @@ mod plugin_registry;
 pub mod presence;
 pub mod remote;
 pub mod repos;
+mod settings;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -112,10 +114,13 @@ pub use platform::{
    Here,
    Holding,
    IconSpec,
+   ImageLens,
    Look,
    LookError,
    MenuEntry,
+   MenuSide,
    MenuTarget,
+   MessageFold,
    MountSlot,
    Notice,
    NotificationText,
@@ -135,12 +140,19 @@ pub use platform::{
    Platform,
    ProgressSpec,
    Rendered,
+   RowAlign,
+   RowLook,
    SelectEntry,
+   Share,
+   ShareSource,
+   ShareSources,
    ShortcutSpec,
+   ShortcutWait,
    SidebarAnchor,
    SidebarKind,
    SidebarPerson,
    SidebarRow,
+   SoundSource,
    SliderMark,
    SpeechVoice,
    Space,
@@ -469,6 +481,13 @@ pub enum Control {
       chosen:  Vec<String>,
    },
    Number(f64),
+   Slider {
+      value: f64,
+      min:   f64,
+      max:   f64,
+      step:  f64,
+   },
+   Color(String),
    Button,
    Notice {
       danger: bool,
@@ -505,6 +524,8 @@ impl Control {
          | Self::Text(_)
          | Self::Secret(_)
          | Self::Number(_)
+         | Self::Slider { .. }
+         | Self::Color(_)
          | Self::Button
          | Self::Notice { .. }
          | Self::Shortcut { .. } => None,
@@ -828,6 +849,18 @@ pub fn wasm_dm_section(owner: Option<u64>, event: DmSectionEvent) {
 #[must_use]
 pub fn wasm_message_click(message: &str) -> bool {
    wasm::actions::clicked(message)
+}
+
+/// Tells the wasm plugin behind image lens `id` what zoom and size a press
+/// ended with, if it changed either.
+pub fn wasm_lens_changed(id: u64, zoom: f64, size: f64) {
+   wasm::actions::lens_changed(id, zoom, size);
+}
+
+/// Tells the wasm plugins that asked about a click on the "(edited)" mark of
+/// message `message`.
+pub fn wasm_edited_click(message: u64) {
+   wasm::actions::edited_clicked(message);
 }
 
 /// Passes what the user did on wasm page `page` to the plugin that opened it.

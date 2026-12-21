@@ -49,6 +49,8 @@ pub enum Target {
    Overlays,
    /// The user area: plugin panels and the account row.
    UserPanel,
+   #[cfg(all(x86_desktop, any(windows, target_os = "linux")))]
+   Lens,
 }
 
 impl Target {

@@ -106,6 +106,8 @@ struct Entry {
    #[serde(default)]
    title:       Option<String>,
    #[serde(default)]
+   version:     Option<String>,
+   #[serde(default)]
    description: String,
    #[serde(default)]
    source:      Option<String>,
@@ -158,6 +160,7 @@ impl Entry {
       Ok(Listed {
          name: self.name,
          title: self.title.filter(|title| !title.trim().is_empty()),
+         version: self.version,
          description: self.description,
          source: self.source.filter(|source| !source.trim().is_empty()),
          developer: self.developer.filter(|developer| !developer.trim().is_empty()),
@@ -753,8 +756,8 @@ mod tests {
    #[test]
    fn reads_site_and_release_indexes() {
       let site = br#"[
-         {"name": "translate", "title": "Translate", "description": "Translates",
-          "source": "Vencord", "developer": "Vendicated", "warning": ""},
+           {"name": "translate", "title": "Translate", "description": "Translates",
+            "source": "Vencord", "developer": "Vendicated", "warning": "", "version": "1.2.3"},
          {"name": "shader", "description": "Shades", "format": "wasm",
           "platform": ["linux-x86_64"]}
       ]"#;
@@ -764,6 +767,8 @@ mod tests {
       assert_eq!(listed[0].source.as_deref(), Some("Vencord"));
       assert_eq!(listed[0].developer.as_deref(), Some("Vendicated"));
       assert_eq!(listed[1].title, None);
+      assert_eq!(listed[0].version.as_deref(), Some("1.2.3"));
+      assert_eq!(listed[1].version, None);
       assert_eq!(listed[0].warning, None);
       assert_eq!(listed[0].repo.as_deref(), Some(INDEX));
       assert_eq!(

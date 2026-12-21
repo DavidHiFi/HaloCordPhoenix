@@ -38,7 +38,6 @@ use crate::{
    },
    members::Place,
    server_tooltip,
-   shortcuts,
    sticker,
    toolbar,
 };
@@ -92,6 +91,8 @@ pub struct HeaderPress<'js> {
    /// update replaced runs nothing.
    pub header: u64,
 }
+
+type ShortcutHandler<'js> = (u64, String, Option<Shortcut>, Function<'js>);
 
 /// What plugins registered with the desktop UI, kept in the runtime's userdata
 /// next to the core's registry.
@@ -148,8 +149,8 @@ pub struct Desktop<'js> {
    pub composer_buttons: RefCell<Vec<(u64, String, Function<'js>)>>,
    /// `phoenix.ui.addServerListButton` presses by id and plugin.
    pub rail_buttons:     RefCell<Vec<(u64, String, Function<'js>)>>,
-   /// `phoenix.ui.addShortcut` handlers by id and plugin.
-   pub shortcuts:        RefCell<Vec<(u64, String, Shortcut, Function<'js>)>>,
+   /// Global bindings are matched by ID on Windows, focused ones by chord.
+   pub shortcuts:        RefCell<Vec<ShortcutHandler<'js>>>,
    /// `phoenix.ui.addUserPanel` panels by id and plugin.
    pub user_panels:      RefCell<Vec<(u64, String)>>,
    /// The presses of those panels' buttons.
@@ -295,17 +296,7 @@ pub fn unload(ctx: &Ctx<'_>, name: &str) {
    ui::unload_composer_buttons(&registry, name);
    ui::unload_rail_buttons(&registry, name);
 
-   registry
-      .shortcuts
-      .borrow_mut()
-      .retain(|(_, plugin, shortcut, _)| {
-         let held = plugin == name;
-         if held {
-            shortcuts::release(shortcut);
-         }
-         !held
-      });
-
+   ui::unload_shortcuts(&registry, name);
    ui::unload_user_panels(&registry, name);
    crate::views::remove(None, name);
 
