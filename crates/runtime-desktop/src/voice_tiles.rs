@@ -28,6 +28,10 @@ use crate::{
       STREAMS,
       TILES,
    },
+   tile_glow::{
+      self,
+      Band,
+   },
    voice_meters::{
       self,
       Along,
@@ -456,10 +460,29 @@ fn layer(look: &Look, user: u64, picture: Picture, width: f32, height: f32) -> O
    if look.lit == Lit::Picture
       && let Some(slot) = glow_slot(look, user)
    {
-      for reach in (1..=GLOW_REACH).rev() {
-         let [inset, radius] = glow_layer(picture.radius, reach);
-         let glow = marker(slot, Part::Glow(reach), inset, radius)?;
-         square = gpui::push_div(square, glow);
+      // A picture that does not fill its rounded square glows along its own
+      // outline, as the web plugin's drop-shadow did; a filled one keeps the
+      // rounded glow, which is the same all the way round.
+      let outline = look.avatar.as_deref().and_then(|avatar| {
+         tile_glow::outline(avatar, picture.side, picture.radius)
+      });
+      if let Some(outline) = outline {
+         for (index, bands) in outline.layers.iter().enumerate().rev() {
+            let Ok(index) = u8::try_from(index) else {
+               continue;
+            };
+            for &band in bands {
+               if let Some(glow) = band_marker(slot, Part::Shell(index), band, picture.side) {
+                  square = gpui::push_div(square, glow);
+               }
+            }
+         }
+      } else {
+         for reach in (1..=GLOW_REACH).rev() {
+            let [inset, radius] = glow_layer(picture.radius, reach);
+            let glow = marker(slot, Part::Glow(reach), inset, radius)?;
+            square = gpui::push_div(square, glow);
+         }
       }
    }
    let source = address(look.avatar.as_ref()?, picture.side);
@@ -507,6 +530,28 @@ fn marker(slot: u16, part: Part, inset: f32, radius: f32) -> Option<RawDiv> {
       s.set(s.at.position, gpui::POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui::gpui_px(inset));
       s.lengths(&s.at.corner_radii, gpui::gpui_px(radius));
+      s.solid_background(
+         Marker {
+            slot,
+            part,
+            tile: true,
+         }
+         .color(),
+      );
+   });
+   Some(marker)
+}
+
+/// A marker covering `band` of a picture `side` pixels square: the band's
+/// place is the inset from each edge, since a marker fills between them.
+fn band_marker(slot: u16, part: Part, band: Band, side: f32) -> Option<RawDiv> {
+   let mut marker = gpui::raw_div()?;
+   gpui::style_div(&mut marker, |s| {
+      s.set(s.at.position, gpui::POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui::gpui_px(band.y));
+      s.length(s.at.inset[1], gpui::gpui_px(side - band.x - band.w));
+      s.length(s.at.inset[2], gpui::gpui_px(side - band.y - band.h));
+      s.length(s.at.inset[3], gpui::gpui_px(band.x));
       s.solid_background(
          Marker {
             slot,

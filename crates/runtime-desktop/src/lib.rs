@@ -144,6 +144,7 @@ mod sticker;
 mod stream;
 mod super_reactions;
 #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has the strip to draw in"))]
+mod tile_glow;
 mod title_bar;
 #[cfg(target_os = "linux")]
 mod titlebar;
