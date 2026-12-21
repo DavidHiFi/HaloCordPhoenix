@@ -159,35 +159,13 @@ fn children(div: &mut RawDiv) -> Option<&mut [crate::gpui::RawAnyElement]> {
    }
 }
 
-/// A full-width strip with `nav` at the left and the plugin buttons at the
-/// right. `nav` is the title row, already clipped to [`NAV_PX`].
+/// The title row above the DM button, holding only the arrows. `nav` is the
+/// row, already clipped to [`NAV_PX`]. The plugin buttons stay out of the
+/// strip: spreading them across the top read as scattered icons with huge
+/// gaps (owner, 21 Dec), and he never asked for them there.
 pub fn place(nav: RawDiv) -> RawDiv {
-   let Some(mut row) = h_row(GAP_PX, false) else {
-      return nav;
-   };
-   const SPACE_BETWEEN: u8 = 6;
-   style_div(&mut row, |s| {
-      s.length(s.at.size[0], W_FULL);
-      s.length(s.at.size[1], gpui_px(STRIP_PX));
-      s.set(s.at.justify_content, SPACE_BETWEEN);
-      s.float(s.at.flex_shrink, 0.0);
-   });
-   let mut row = crate::gpui::push_div(row, nav);
-   let mut cells = if window::title_bar_buttons() {
-      ENTRIES
-         .lock()
-         .unwrap_or_else(PoisonError::into_inner)
-         .iter()
-         .filter_map(|entry| buttons::title_cell(&entry.button, ICON_PX, (CELL_PX - ICON_PX) / 2.0))
-         .collect::<Vec<_>>()
-   } else {
-      Vec::new()
-   };
-   DRAWN.store(cells.len(), Ordering::Release);
-   for cell in &mut cells {
-      push_any(&mut row, cell);
-   }
-   row
+   DRAWN.store(0, Ordering::Release);
+   nav
 }
 
 /// The strip's row with the buttons at its right end, or None while there are
