@@ -1137,6 +1137,42 @@ impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
       });
       futures::future::join_all(answers).await
    }
+
+   async fn hide_message(
+      accessor: &Accessor<T, Self>,
+      channel: u64,
+      id: u64,
+   ) -> Result<Resource<crate::overrides::Holding>, String> {
+      local_override(accessor, crate::overrides::Override::HideMessage {
+         channel,
+         message: id,
+      })
+      .await
+   }
+
+   async fn hide_user(
+      accessor: &Accessor<T, Self>,
+      user: u64,
+   ) -> Result<Resource<crate::overrides::Holding>, String> {
+      local_override(accessor, crate::overrides::Override::HideUser { user }).await
+   }
+
+   async fn rename_user(
+      accessor: &Accessor<T, Self>,
+      user: u64,
+      guild: Option<u64>,
+      name: String,
+   ) -> Result<Resource<crate::overrides::Holding>, String> {
+      local_override(accessor, crate::overrides::Override::Name { user, guild, name }).await
+   }
+
+   async fn rename_channel(
+      accessor: &Accessor<T, Self>,
+      channel: u64,
+      name: String,
+   ) -> Result<Resource<crate::overrides::Holding>, String> {
+      local_override(accessor, crate::overrides::Override::ChannelName { channel, name }).await
+   }
 }
 
 pub struct Payload {
@@ -2435,44 +2471,6 @@ async fn local_override<T: Send>(
       .map_err(|err| err.to_string())
 }
 
-impl<T: Send> rewrite::HostWithStore<T> for HasSelf<Guest> {
-   async fn hide_message(
-      accessor: &Accessor<T, Self>,
-      channel: u64,
-      id: u64,
-   ) -> Result<Resource<crate::overrides::Holding>, String> {
-      local_override(accessor, crate::overrides::Override::HideMessage {
-         channel,
-         message: id,
-      })
-      .await
-   }
-
-   async fn hide_user(
-      accessor: &Accessor<T, Self>,
-      user: u64,
-   ) -> Result<Resource<crate::overrides::Holding>, String> {
-      local_override(accessor, crate::overrides::Override::HideUser { user }).await
-   }
-
-   async fn rename_user(
-      accessor: &Accessor<T, Self>,
-      user: u64,
-      guild: Option<u64>,
-      name: String,
-   ) -> Result<Resource<crate::overrides::Holding>, String> {
-      local_override(accessor, crate::overrides::Override::Name { user, guild, name }).await
-   }
-
-   async fn rename_channel(
-      accessor: &Accessor<T, Self>,
-      channel: u64,
-      name: String,
-   ) -> Result<Resource<crate::overrides::Holding>, String> {
-      local_override(accessor, crate::overrides::Override::ChannelName { channel, name }).await
-   }
-}
-
 /// A body as a document the hooks share.
 #[derive(Clone)]
 struct BodyDoc {
@@ -2921,6 +2919,26 @@ impl<T: Send> http::HostWithStore<T> for HasSelf<Guest> {
    ) -> Result<http::Response, http::FetchError> {
       Guest::plugin_fetch(accessor, request, Some(hosts)).await
    }
+
+   async fn websocket_connect(
+      accessor: &Accessor<T, Self>,
+      url: String,
+   ) -> Result<Resource<Websocket>, ui::UiError> {
+      let plugin = owner(accessor);
+      if !plugin.permissions.allows(Permission::Http) {
+         return Err(ui::UiError::Refused);
+      }
+      let connected = off_thread(&plugin, move || crate::websocket::Websocket::connect(&url))
+         .await
+         .ok_or(ui::UiError::Failed)?;
+      let socket = connected.map_err(|err| match err {
+         WsError::Refused => ui::UiError::Refused,
+         WsError::Failed => ui::UiError::Failed,
+      })?;
+      accessor
+         .with(|mut access| access.get().table.push(socket))
+         .map_err(|_| ui::UiError::Failed)
+   }
 }
 
 impl Guest {
@@ -2968,26 +2986,6 @@ impl Guest {
          ) => Err(http::FetchError::BadUrl),
          Err(err) => Err(http::FetchError::Network(err.to_string())),
       }
-   }
-
-   async fn websocket_connect(
-      accessor: &Accessor<T, Self>,
-      url: String,
-   ) -> Result<Resource<Websocket>, ui::UiError> {
-      let plugin = owner(accessor);
-      if !plugin.permissions.allows(Permission::Http) {
-         return Err(ui::UiError::Refused);
-      }
-      let connected = off_thread(&plugin, move || crate::websocket::Websocket::connect(&url))
-         .await
-         .ok_or(ui::UiError::Failed)?;
-      let socket = connected.map_err(|err| match err {
-         WsError::Refused => ui::UiError::Refused,
-         WsError::Failed => ui::UiError::Failed,
-      })?;
-      accessor
-         .with(|mut access| access.get().table.push(socket))
-         .map_err(|_| ui::UiError::Failed)
    }
 }
 
@@ -4138,6 +4136,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         placed: None,
       });
       self
          .table
@@ -4169,6 +4168,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         placed: None,
       });
       self
          .table
@@ -4688,6 +4688,7 @@ impl ui::Host for Guest {
       lock(&MOUNTS).insert(id, Mount {
          session: self.session.clone(),
          tag,
+         placed: None,
       });
       let mounted = Mounted::Banner(id);
       platform

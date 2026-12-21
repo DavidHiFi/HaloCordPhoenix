@@ -268,7 +268,9 @@ fn perk_offsets(ix: &Index<'_>, func: Func<'_>) -> Option<(u8, u8)> {
 }
 
 /// The function that copies the picked stream source out of the client
-/// state when a stream starts: the only caller of the apply function that
+/// state when a stream starts.
+///
+/// It is the only caller of the apply function that
 /// writes the applied source markers (the channel at state `+0x65d0`, its
 /// kind byte at `+0x65d8`). The apply function is the one naming the source
 /// kinds in one string blob (`camera`, `prepicked`, ...). The pick function
@@ -304,7 +306,9 @@ pub fn pick_apply(ix: &Index<'_>) -> Found<usize> {
 }
 
 /// Discord's Go Live start function, the one that logs "go live: preset
-/// allowed". Its third argument is the source id `String` it captures
+/// allowed".
+///
+/// Its third argument is the source id `String` it captures
 /// (`screen-handle:<monitor>`, ...); it writes what it shared back into the
 /// client state's pick at `+0x1fb8` afterwards, so a source written into the
 /// pick before the start is overwritten. A plugin choosing a screen puts it

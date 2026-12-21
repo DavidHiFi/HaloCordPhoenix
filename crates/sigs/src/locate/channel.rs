@@ -106,9 +106,6 @@ pub struct ChannelReveal {
 /// the one that reads the list's offset and bounds and passes a computed target
 /// on to a scroll call.
 pub fn channel_reveal(ix: &Index<'_>) -> Found<ChannelReveal> {
-   if ix.isa != (Isa::X86_64 { win64: true }) {
-      return Err(WINDOWS_ONLY.to_owned());
-   }
    // `movapd xmm2, xmm6; mov r9, r..; call`.
    const SCROLL: Pattern = Pattern::new("66 0F 28 D6 49 89 ?? E8");
    // `movsd xmm0, [rax + disp32]; add rsp, 28h; ret`.
@@ -117,6 +114,9 @@ pub fn channel_reveal(ix: &Index<'_>) -> Found<ChannelReveal> {
    const BOUNDS: Pattern = Pattern::new("0F 10 80 ?? ?? ?? ?? 0F 11 01 48 89 C8");
    /// How far a getter's one read may sit into it.
    const GETTER: usize = 0x30;
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
    // Getters are called through a `jmp` thunk in some modules.
    let getter = |at: usize| {
       let body = match ix.image.read(at, 5) {
