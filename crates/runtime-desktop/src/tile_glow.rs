@@ -132,7 +132,8 @@ pub fn outline(avatar: &str, side: f32, radius: f32) -> Option<Arc<Outline>> {
 /// Fetches `avatar` as a PNG, its first frame if it moves, and keeps its
 /// opacity.
 fn read(avatar: &str) {
-   let (avatar, source) = (avatar.to_owned(), source(avatar));
+   let (kept, source) = (avatar.to_owned(), source(avatar));
+   let inside = kept.clone();
    let spawned = std::thread::Builder::new()
       .name("sunbird-avatar-outline".to_owned())
       .spawn(move || {
@@ -144,7 +145,7 @@ fn read(avatar: &str) {
          }
          let landed = alpha.is_some();
          let mut outlines = OUTLINES.lock().unwrap_or_else(PoisonError::into_inner);
-         if let Some(entry) = outlines.as_mut().and_then(|outlines| outlines.get_mut(&avatar)) {
+         if let Some(entry) = outlines.as_mut().and_then(|outlines| outlines.get_mut(&inside)) {
             entry.known = alpha.map_or(Known::Failed, |alpha| Known::Read(Arc::new(alpha)));
          }
          drop(outlines);
@@ -154,7 +155,7 @@ fn read(avatar: &str) {
       });
    if spawned.is_err() {
       let mut outlines = OUTLINES.lock().unwrap_or_else(PoisonError::into_inner);
-      if let Some(entry) = outlines.as_mut().and_then(|outlines| outlines.get_mut(&avatar)) {
+      if let Some(entry) = outlines.as_mut().and_then(|outlines| outlines.get_mut(&kept)) {
          entry.known = Known::Failed;
       }
    }
