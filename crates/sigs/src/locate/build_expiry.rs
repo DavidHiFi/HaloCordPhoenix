@@ -167,31 +167,17 @@ fn holds(steps: &[Step], want: u64) -> bool {
 
 fn expiry(ix: &Index<'_>, func: &Func<'_>) -> Option<Located> {
    let steps = func.steps();
-   located(ix, func, &steps).filter(|found| safe(&steps, &found.entry))
-}
-
-/// The rewrite copies `len` bytes from `tail` over `state`: no direct jump
-/// may land inside what it overwrites.
-fn safe(steps: &[Step], found: &BuildExpiry) -> bool {
-   let (site, len) = (found.state, found.len);
-   let lands_inside = steps.iter().any(|step| {
-      matches!(step.op, Op::Branch(to) | Op::Jump(to) if to > site && to < site + len)
-   });
-   !lands_inside
-}
-
-fn located(ix: &Index<'_>, func: &Func<'_>, steps: &[Step]) -> Option<Located> {
-   if !holds(steps, EXPIRY) || !holds(steps, NAG) {
+   if !holds(&steps, EXPIRY) || !holds(&steps, NAG) {
       return None;
    }
    let slot = ix.isa.slot()?;
-   let proven_tails = proven_zero_stores(ix, steps, slot);
+   let proven_tails = proven_zero_stores(ix, &steps, slot);
    let zero = ix.isa.zero();
    // Linux x86-64 0.1.0.2334 returns the state in registers: zeroing the
    // return register and returning is the tail. macOS x86-64 keeps frame
    // pointers, so its tail pops rbp and goes after the entry's frame setup.
    let frame = match ix.isa {
-      Isa::X86_64 { .. } => x86_frame(ix, steps),
+      Isa::X86_64 { .. } => x86_frame(ix, &steps),
       _ => 0,
    };
    let entry_zero = match steps.get(frame) {
@@ -205,7 +191,7 @@ fn located(ix: &Index<'_>, func: &Func<'_>, steps: &[Step]) -> Option<Located> {
    };
    let ctx = TailCtx {
       ix,
-      steps,
+      steps: &steps,
       slot,
       zero,
       frame,

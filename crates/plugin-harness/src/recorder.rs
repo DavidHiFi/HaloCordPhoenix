@@ -399,7 +399,7 @@ impl Recorder {
             .buttons
             .iter()
             .filter(|(known, ..)| *known == slot)
-            .map(|(_, label, _)| label.clone())
+            .map(|(_, button, _)| button.label.clone())
             .collect()
       })
    }
