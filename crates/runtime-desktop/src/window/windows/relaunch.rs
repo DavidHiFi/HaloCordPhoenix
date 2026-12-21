@@ -89,9 +89,9 @@ fn properties(icon: &Path, launcher: &Path) -> [(u32, String); 4] {
 /// `None` hands the button back to Discord's app.
 pub fn mark(hwnd: isize, icon: Option<&Path>) {
    let mut raw = ptr::null_mut();
+   let iid = IID_IPROPERTY_STORE;
    // SAFETY: a window of this process and an out pointer to a local.
-   let found =
-      unsafe { SHGetPropertyStoreForWindow(hwnd, &raw const IID_IPROPERTY_STORE, &raw mut raw) };
+   let found = unsafe { SHGetPropertyStoreForWindow(hwnd, &raw const iid, &raw mut raw) };
    if found < 0 || raw.is_null() {
       log::warn!("window: no taskbar properties for {hwnd:#x}: {found:#x}");
       return;
