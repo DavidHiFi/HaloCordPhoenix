@@ -728,6 +728,7 @@ mod tests {
          label: label.to_owned(),
          icon:  icon.then_some("icon"),
          name:  "plugin".to_owned(),
+         ghost: false,
       };
       is_count(&button, &Tune::default())
    }
