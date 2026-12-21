@@ -768,6 +768,7 @@ pub fn text(ix: &Index<'_>) -> Found<ComposerText> {
       text:      usize::try_from(text).map_err(|_| "rich-text text read")?,
       selection: usize::try_from(selection).map_err(|_| "rich-text selection")?,
    })
+}
 
 #[test]
 fn the_editor_must_come_from_the_pane_half_of_a_spill() {
