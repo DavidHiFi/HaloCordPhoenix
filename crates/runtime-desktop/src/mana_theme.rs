@@ -2122,6 +2122,7 @@ mod tests {
       Flush,
       PENDING_APPLY,
       backing_for,
+      glass_for,
       STATE,
       WATCH_STATE,
       apply_file,
