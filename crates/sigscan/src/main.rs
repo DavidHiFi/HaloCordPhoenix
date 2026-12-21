@@ -223,6 +223,42 @@ fn main() -> misstep::Result<()> {
    }
 }
 
+/// Windows channel row renderers and their height state.
+fn channel_rows(ix: &Index<'_>, tools: &Tools<'_>) -> misstep::Result<()> {
+   let heights = locate::channel::channel_list_heights(ix).map_err(misstep::Report::msg)?;
+   println!(
+      "channel list layout at {}, calls {} and {}",
+      tools.at(heights.layout),
+      tools.at(heights.layout_sites[0]),
+      tools.at(heights.layout_sites[1])
+   );
+   let gpui = locate::gpui::gpui(ix).map_err(misstep::Report::msg)?;
+   let row = locate::channel::channel_row(ix).map_err(misstep::Report::msg)?;
+   let rows = locate::channel::channel_row_conversions(ix, &row, gpui.div_into_any)
+      .map_err(misstep::Report::msg)?;
+   println!("row builder {}", tools.at(rows.render));
+   for (render, convert) in rows.sites {
+      println!("row call {}, conversion {}", tools.at(render), tools.at(convert));
+   }
+   Ok(())
+}
+
+/// The named GPUI views and their renders.
+fn views(ix: &Index<'_>, tools: &Tools<'_>) -> misstep::Result<()> {
+   let found = locate::views::views(ix).map_err(misstep::Report::msg)?;
+   for entry in &found.entries {
+      let kind = if entry.entity { "entity" } else { "component" };
+      println!("{} {kind} {}", entry.name, tools.at(entry.render));
+   }
+   println!(
+      "{} named, {} checked, {} unnamed",
+      found.entries.len(),
+      found.checked,
+      found.unnamed.len()
+   );
+   Ok(())
+}
+
 fn scan(cli: Cli) -> misstep::Result<()> {
    if let Some(Command::Check { out: Some(_), only }) = &cli.command
       && !only.is_empty()
@@ -299,39 +335,8 @@ fn scan(cli: Cli) -> misstep::Result<()> {
          new_check,
       } => match_builds(&index(), &new, &old_check, new_check.as_deref()),
       Command::Colors => colors(&index()),
-      Command::ChannelRows => {
-         let ix = index();
-         let heights = locate::channel::channel_list_heights(&ix).map_err(misstep::Report::msg)?;
-         println!(
-            "channel list layout at {}, calls {} and {}",
-            tools.at(heights.layout),
-            tools.at(heights.layout_sites[0]),
-            tools.at(heights.layout_sites[1])
-         );
-         let gpui = locate::gpui::gpui(&ix).map_err(misstep::Report::msg)?;
-         let row = locate::channel::channel_row(&ix).map_err(misstep::Report::msg)?;
-         let rows = locate::channel::channel_row_conversions(&ix, &row, gpui.div_into_any)
-            .map_err(misstep::Report::msg)?;
-         println!("row builder {}", tools.at(rows.render));
-         for (render, convert) in rows.sites {
-            println!("row call {}, conversion {}", tools.at(render), tools.at(convert));
-         }
-         Ok(())
-      },
-      Command::Views => {
-         let found = locate::views::views(&index()).map_err(misstep::Report::msg)?;
-         for entry in &found.entries {
-            let kind = if entry.entity { "entity" } else { "component" };
-            println!("{} {kind} {}", entry.name, tools.at(entry.render));
-         }
-         println!(
-            "{} named, {} checked, {} unnamed",
-            found.entries.len(),
-            found.checked,
-            found.unnamed.len()
-         );
-         Ok(())
-      },
+      Command::ChannelRows => channel_rows(&index(), &tools),
+      Command::Views => views(&index(), &tools),
       Command::Strings { text } => tools.strings(&text),
       Command::Scan { pattern } => tools.scan(&pattern.join(" ")),
       Command::Refs { addr, end } => {
