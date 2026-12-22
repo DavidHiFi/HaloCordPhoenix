@@ -287,7 +287,7 @@ const BODY_FORMAT: u32 = DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
 
 /// Client size in 96-DPI pixels.
 const WIDTH: i32 = 568;
-const HEIGHT: i32 = 404;
+const HEIGHT: i32 = 428;
 const PAD: i32 = 28;
 const BUTTON_HEIGHT: i32 = 42;
 const FOOTER_HEIGHT: i32 = 86;
