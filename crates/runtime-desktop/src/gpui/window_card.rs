@@ -420,8 +420,12 @@ pub(super) fn run(step: WindowStep) {
          },
       ),
       WindowStep::Reset => {
+         let icon = window::load().icon;
          window::reset();
          phoenix_ui_desktop::toast("Window settings are back to their defaults.");
+         if icon != defaults.icon {
+            restart_hint();
+         }
       },
    }
    crate::settings::refresh();
