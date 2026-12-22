@@ -610,6 +610,7 @@ pub mod buttons {
       #[cfg(x86_desktop)]
       crate::panel_fit::named(id, out, crate::panel_fit::account_row());
       crate::modal::note_body(id, out);
+      back_box(id, out);
       let in_bar = IN_BAR.get();
       let in_panel = crate::user_panel::inside();
       #[cfg(any(x86_desktop, arm64_desktop))]
@@ -632,6 +633,31 @@ pub mod buttons {
          crate::user_panel::note_panel_div(id, out);
       }
       out
+   }
+
+   /// The message box's full-size layer, which Discord only uses to catch
+   /// clicks, under the frame and the text.
+   const BACKING: &[u8] = b"composer-backing";
+   /// The message box's own corner size.
+   const BACKING_RADIUS_PX: f32 = 8.0;
+
+   /// Fills the message box while the chat draws see-through. Messages scroll
+   /// under the box inside the same window, so no blur can cover them and the
+   /// last one read through it.
+   fn back_box(id: &[u8], div: *mut RawDiv) {
+      static TOLD: std::sync::Once = std::sync::Once::new();
+      if id != BACKING || div.is_null() {
+         return;
+      }
+      let Some(fill) = crate::mana_theme::settings_backing() else {
+         return;
+      };
+      // SAFETY: `div` is the live div `Div::id` just returned.
+      style_div(unsafe { &mut *div }, |s| {
+         s.solid_background(gpui::argb_to_hsla(fill));
+         s.lengths(&s.at.corner_radii, gpui::zoomed(BACKING_RADIUS_PX));
+      });
+      TOLD.call_once(|| log::info!("message box: filled so messages do not read through it"));
    }
 
    /// Whether the arrows beside Mute and Deafen stay hidden. `voice_panel`
