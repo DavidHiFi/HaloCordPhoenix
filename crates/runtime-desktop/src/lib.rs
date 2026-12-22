@@ -146,6 +146,8 @@ mod recovery;
 mod redraw;
 #[cfg(windows)]
 mod restart;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod lone_instance;
 mod roles;
 mod rows;
 mod safe_mode;
@@ -598,6 +600,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   lone_instance::block_restart_registration();
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
@@ -605,14 +609,9 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    discord_version::read_date(&ix);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
-   match config::read(home) {
-      Some(config) if config.patch_build_expiry => {
-         feature("build_expiry", || remove_build_expiry(&image, &ix));
-      },
-      Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
+   let keep_build_working = keeps_build_working(home);
+   if keep_build_working {
+      feature("build_expiry", || remove_build_expiry(&image, &ix));
    }
    settings::install(&image, &ix);
    critical(
@@ -859,6 +858,12 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::save();
    // The indexes are tens of MB and nothing reads them after startup.
    drop(ix);
+   // Last, right before Discord's entry takes the single-instance lock: an
+   // unhooked copy started during the index would otherwise win it.
+   #[cfg(all(windows, target_arch = "x86_64"))]
+   if keep_build_working {
+      lone_instance::evict_unhooked();
+   }
    *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
    Ok(())
 }
@@ -870,14 +875,8 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
    let ix = located::LazyIndex::new(&image);
    let _ = open_access_gate(&image, &ix);
    open_gate_extras(&image, &ix);
-   match config::read(home) {
-      Some(config) if config.patch_build_expiry => {
-         remove_build_expiry(&image, &ix);
-      },
-      Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
+   if keeps_build_working(home) {
+      remove_build_expiry(&image, &ix);
    }
    #[cfg(windows)]
    restart::install(&image);
@@ -1053,6 +1052,18 @@ fn route_direct_calls(image: &Image<'static>) {
       "desktop: {hooked} of {} gateway handlers hooked for direct calls",
       handlers.len()
    );
+}
+
+/// Whether to keep this build working past its expiry. An unreadable
+/// launcher.conf keeps the default, on: an expired Discord cannot connect.
+fn keeps_build_working(home: &Path) -> bool {
+   config::read(home).map_or_else(
+      || {
+         log::warn!("launcher.conf exists but cannot be read, keeping build expiry off");
+         true
+      },
+      |config| config.patch_build_expiry,
+   )
 }
 
 /// Rewrites `build_expiry`'s state functions to their own "not expiring" path,

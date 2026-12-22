@@ -135,6 +135,41 @@ pub fn state(ix: &Index<'_>) -> Found<Vec<BuildExpiry>> {
    }
 }
 
+/// Checks [`state`] against every function in the binary shaped like a
+/// `build_expiry` state: opening on the release channel and holding both the
+/// 14- and 7-day constants. Each must hold an entry [`state`] found, so a
+/// Discord build that grows a third copy, or moves one where the narrow
+/// search no longer reaches, fails here before it ships unpatched.
+pub fn audit(ix: &Index<'_>) -> Found<String> {
+   let found = state(ix)?;
+   let shaped = ix.heads(OPENING, opens).filter(|func| {
+      let steps = func.steps();
+      holds(&steps, EXPIRY) && holds(&steps, NAG)
+   });
+   let shaped = shaped.iter().collect::<Vec<_>>();
+   if shaped.is_empty() {
+      return Err("build expiry coverage: no function opens on the channel with both windows".into());
+   }
+   let missed = shaped
+      .iter()
+      .filter(|func| {
+         !found
+            .iter()
+            .any(|entry| func.start <= entry.state && entry.state < func.end)
+      })
+      .map(|func| format!("{:#x}", func.start))
+      .collect::<Vec<_>>();
+   if !missed.is_empty() {
+      return Err(format!(
+         "build expiry coverage: {} of {} expiry-shaped functions unpatched ({})",
+         missed.len(),
+         shaped.len(),
+         missed.join(", ")
+      ));
+   }
+   Ok(format!("{} expiry-shaped functions, all patched", shaped.len()))
+}
+
 /// A one-byte load of the channel, then a compare on it, or a compare of
 /// the channel in place.
 fn opens(head: &[Step]) -> bool {

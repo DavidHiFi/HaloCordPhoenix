@@ -655,6 +655,12 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| build_expiry::state(ix).map(|found| format!("{found:x?}")),
    },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "build expiry coverage",
+      families: DESKTOP,
+      run:      build_expiry::audit,
+   },
    Locator {
       name:     "build date",
       families: DESKTOP,
