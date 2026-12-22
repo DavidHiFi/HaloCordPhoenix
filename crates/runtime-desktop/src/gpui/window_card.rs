@@ -1,7 +1,11 @@
 //! The General tab's Window card: Windows' titlebar, the glass, the corners,
 //! the app icon and the minimum size, each with its default and one reset.
 
-use std::sync::Arc;
+use std::sync::{
+   Arc,
+   Mutex,
+   PoisonError,
+};
 
 use super::{
    Action,
@@ -481,8 +485,14 @@ fn pick_icon() {
 }
 
 /// Asks for the restart that puts a changed icon everywhere Windows keeps a
-/// copy of it: the taskbar, Alt+Tab, the tray and the shortcuts.
+/// copy of it: the taskbar, Alt+Tab, the tray and the shortcuts. A second
+/// change replaces the banner still up from the first.
 fn restart_hint() {
+   static LAST: Mutex<Option<u64>> = Mutex::new(None);
+   let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+   if let Some(id) = last.take() {
+      notices::dismiss(id);
+   }
    let notice = Notice {
       accent:   None,
       duration: None,
@@ -499,7 +509,8 @@ fn restart_hint() {
          ),
       )
    };
-   if notices::show(notice).is_none() {
+   *last = notices::show(notice);
+   if last.is_none() {
       phoenix_ui_desktop::toast("Restart Discord to finish changing the app icon.");
    }
 }
