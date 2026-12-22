@@ -47,9 +47,12 @@ use super::{
    Unfocused,
    WindowConfig,
 };
-use crate::gpui::{
-   RawAnyElement,
-   RawDiv,
+use crate::{
+   channel_hold::Key,
+   gpui::{
+      RawAnyElement,
+      RawDiv,
+   },
 };
 
 mod links;
@@ -142,6 +145,11 @@ const GCLP_HICONSM: i32 = -34;
 const GWLP_WNDPROC: i32 = -4;
 const VK_RETURN: usize = 0x0D;
 const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_ESCAPE: usize = 0x1B;
+const VK_UP: usize = 0x26;
+const VK_DOWN: usize = 0x28;
+const VK_K: usize = 0x4B;
 const SM_CXICON: i32 = 11;
 const SM_CXSMICON: i32 = 49;
 const GWL_STYLE: i32 = -16;
@@ -972,6 +980,17 @@ fn caption_spread(hwnd: isize, lparam: isize) {
    frame(hwnd);
 }
 
+/// The key [`crate::channel_hold`] should hear about, if `key` is one.
+const fn channel_key(key: usize, ctrl: bool, alt: bool) -> Option<Key> {
+   match key {
+      VK_UP | VK_DOWN if alt => Some(Key::Step),
+      VK_K if ctrl && !alt => Some(Key::Switcher),
+      VK_RETURN => Some(Key::Enter),
+      VK_ESCAPE => Some(Key::Escape),
+      _ => None,
+   }
+}
+
 /// How far a wheel message turns, from its `wparam`'s high word.
 fn wheel_delta(wparam: usize) -> i32 {
    i32::from((wparam >> 16) as u16 as i16)
@@ -1032,8 +1051,10 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
       WM_KEYDOWN | WM_SYSKEYDOWN => {
          // SAFETY: reads this thread's own keyboard state.
          let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
-         if wparam == VK_RETURN || ctrl || msg == WM_SYSKEYDOWN {
-            crate::channel_hold::keyed();
+         // SAFETY: as above.
+         let alt = unsafe { GetKeyState(VK_MENU) } < 0;
+         if let Some(key) = channel_key(wparam, ctrl, alt) {
+            crate::channel_hold::keyed(key);
          }
          forward()
       },
