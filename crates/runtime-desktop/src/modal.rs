@@ -694,6 +694,7 @@ pub fn note_body(id: &[u8], div: *mut RawDiv) {
    let hide = COVERED.load(Ordering::Acquire)
       && SETTINGS_AT.load(Ordering::Acquire) >= COVERED_AT.load(Ordering::Acquire)
       && crate::panel_tune::get().settings_glass
+      && crate::window::load().settings_blur > 0
       && crate::mana_theme::settings_glass().is_some();
    if BODY_HIDDEN.swap(hide, Ordering::AcqRel) != hide {
       redraw_body_soon();
@@ -706,12 +707,68 @@ pub fn note_body(id: &[u8], div: *mut RawDiv) {
 
 /// What Settings is laid on now: glass while the body under it is hidden,
 /// else the theme's main colour made solid.
-fn settings_floor() -> Option<u32> {
-   if BODY_HIDDEN.load(Ordering::Acquire) {
-      crate::mana_theme::settings_glass().or_else(crate::mana_theme::settings_backing)
-   } else {
-      crate::mana_theme::settings_backing()
+fn settings_floor() -> Floor {
+   let Some(solid) = crate::mana_theme::settings_backing() else {
+      return Floor::Bare;
+   };
+   let config = crate::window::load();
+   if config.settings_blur == 0 || !crate::panel_tune::get().settings_glass {
+      return Floor::Solid(solid);
    }
+   let alpha = u32::from(config.settings_opacity) * 255 / 100;
+   let sheer = (solid & 0x00FF_FFFF) | (alpha << 24);
+   if BODY_HIDDEN.load(Ordering::Acquire) && crate::mana_theme::settings_glass().is_some() {
+      Floor::Window(sheer)
+   } else if gpui::can_blur() {
+      Floor::Blurred(sheer, config.settings_blur)
+   } else {
+      Floor::Solid(solid)
+   }
+}
+
+/// What lies under Settings, with its ARGB colour.
+#[derive(Clone, Copy)]
+enum Floor {
+   /// Nothing: Settings' own main surface is solid.
+   Bare,
+   Solid(u32),
+   /// See-through to the window's own blur, with the chat under it hidden.
+   Window(u32),
+   /// Over a blur of the chat, this many pixels wide.
+   Blurred(u32, u8),
+}
+
+impl Floor {
+   /// Says in the log which floor Settings is on, once for each change.
+   fn note(self) {
+      static LAST: AtomicU64 = AtomicU64::new(0);
+      let (kind, name) = match self {
+         Self::Bare => (1, "its own surface"),
+         Self::Solid(_) => (2, "a solid colour"),
+         Self::Window(_) => (3, "the window's glass"),
+         Self::Blurred(..) => (4, "a blur of the chat"),
+      };
+      if LAST.swap(kind, Ordering::AcqRel) != kind {
+         log::info!("settings: laid on {name}");
+      }
+   }
+}
+
+/// A sheet filling Settings that blurs the chat under it by `blur` pixels.
+fn blurred_sheet(argb: u32, blur: u8) -> Option<RawDiv> {
+   let mut fill = gpui::raw_div()?;
+   gpui::style_div(&mut fill, |s| {
+      s.lengths(&s.at.size, W_FULL);
+      s.solid_background(gpui::argb_to_hsla(argb));
+   });
+   let mut glass = gpui::backdrop_blurred(fill, [0.0; 4], f32::from(blur))?;
+   let mut sheet = gpui::raw_div()?;
+   gpui::style_div(&mut sheet, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.lengths(&s.at.size, W_FULL);
+   });
+   gpui::push_any(&mut sheet, &mut glass).then_some(sheet)
 }
 
 /// Re-renders the workspace and Settings shortly, off the render in progress,
@@ -3057,7 +3114,8 @@ unsafe extern "C" fn settings_layer_detour(
       // With the main surface see-through, Settings would show the chat's
       // text through it, so it is laid on the theme's own base made solid,
       // or on glass once the workspace's body under it is hidden.
-      let backing = settings_floor();
+      let floor = settings_floor();
+      floor.note();
       let cover = COVERED_AT.load(Ordering::Acquire);
       if COVERED.load(Ordering::Acquire)
          && !BODY_HIDDEN.load(Ordering::Acquire)
@@ -3066,7 +3124,7 @@ unsafe extern "C" fn settings_layer_detour(
          // Settings just opened: render the workspace again to hide its body.
          redraw_body_soon();
       }
-      if scrim.is_none() && notices.is_empty() && backing.is_none() {
+      if scrim.is_none() && notices.is_empty() && matches!(floor, Floor::Bare) {
          return;
       }
       if scrim.is_some() {
@@ -3075,14 +3133,25 @@ unsafe extern "C" fn settings_layer_detour(
       let Some(mut over) = gpui::raw_div() else {
          return;
       };
+      let (fill, sheet) = match floor {
+         Floor::Bare => (None, None),
+         Floor::Solid(argb) | Floor::Window(argb) => (Some(argb), None),
+         Floor::Blurred(argb, blur) => match blurred_sheet(argb, blur) {
+            Some(sheet) => (None, Some(sheet)),
+            None => (Some(argb | 0xFF00_0000), None),
+         },
+      };
       gpui::style_div(&mut over, |s| {
          s.set(s.at.position, POSITION_ABSOLUTE);
          s.lengths(&s.at.inset, gpui_px(0.0));
          s.lengths(&s.at.size, W_FULL);
-         if let Some(argb) = backing {
+         if let Some(argb) = fill {
             s.solid_background(gpui::argb_to_hsla(argb));
          }
       });
+      if let Some(sheet) = sheet {
+         over = gpui::push_div(over, sheet);
+      }
       // SAFETY: takes the rendered Settings `AnyElement` out of `sret`; a
       // replacement is written back below either way.
       let mut settings = unsafe { ptr::read(sret) };

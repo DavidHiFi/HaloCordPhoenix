@@ -70,7 +70,20 @@ choice!(Icon {
    Discord => "discord", "Discord",
    Halo => "halo", "HaloCord",
    Mocha => "mocha", "MochaCord",
+   Gradient => "gradient", "Mocha gradient",
    Custom => "custom", "Your own file",
+});
+
+choice!(NoticeMotion {
+   Slide => "slide", "Slide in",
+   Fade => "fade", "Fade in",
+   Off => "off", "No motion",
+});
+
+choice!(Spinner {
+   Ring => "ring", "App icon with a turning ring",
+   Pulse => "pulse", "App icon with a pulsing glow",
+   Discord => "discord", "Discord's own",
 });
 
 impl Icon {
@@ -122,7 +135,38 @@ pub struct WindowConfig {
    pub shortcuts:       bool,
    /// Lets the window shrink below Discord's own minimum size.
    pub no_min_size:     bool,
+   /// How far pop-up notifications blur what is behind them, in pixels, up to
+   /// [`MAX_BLUR`]. Zero makes them solid.
+   pub notice_blur:     u8,
+   /// How much of the notification's own colour covers that blur,
+   /// [`MIN_FILL`] to 100 percent.
+   pub notice_opacity:  u8,
+   /// Its corner radius in pixels, up to [`MAX_RADIUS`].
+   pub notice_radius:   u8,
+   pub notice_motion:   NoticeMotion,
+   /// How fast it opens and closes, in [`SPEEDS`] percent.
+   pub notice_speed:    u8,
+   /// How far Settings blurs the chat behind it, in pixels, up to
+   /// [`MAX_BLUR`]. Zero makes it solid.
+   pub settings_blur:   u8,
+   /// How much of the theme's colour covers that blur, [`MIN_FILL`] to 100
+   /// percent.
+   pub settings_opacity: u8,
+   /// What turns while Discord starts and connects.
+   pub spinner:         Spinner,
+   /// How fast it turns, in [`SPEEDS`] percent.
+   pub spinner_speed:   u8,
 }
+
+/// The widest blur the settings allow, in pixels.
+pub const MAX_BLUR: u8 = 64;
+/// The least colour a blurred surface keeps, below which text on it is hard
+/// to read.
+pub const MIN_FILL: u8 = 20;
+/// The roundest notification corner, in pixels.
+pub const MAX_RADIUS: u8 = 32;
+/// The slowest and fastest motion, in percent.
+pub const SPEEDS: std::ops::RangeInclusive<u8> = 25..=200;
 
 /// The most panel shade the setting allows, past which glass reads flat.
 pub const MAX_SHADE: u8 = 65;
@@ -158,6 +202,15 @@ impl Default for WindowConfig {
          tray_icon:       true,
          shortcuts:       true,
          no_min_size:     false,
+         notice_blur:     24,
+         notice_opacity:  55,
+         notice_radius:   16,
+         notice_motion:   NoticeMotion::Slide,
+         notice_speed:    100,
+         settings_blur:   48,
+         settings_opacity: 55,
+         spinner:         Spinner::Ring,
+         spinner_speed:   100,
       }
    }
 }
@@ -172,6 +225,10 @@ fn flag(raw: &str) -> Option<bool> {
 
 fn percent(raw: &str, max: u8) -> Option<u8> {
    raw.trim().parse::<u8>().ok().filter(|&value| value <= max)
+}
+
+fn ranged(raw: &str, range: std::ops::RangeInclusive<u8>) -> Option<u8> {
+   raw.trim().parse::<u8>().ok().filter(|value| range.contains(value))
 }
 
 /// `#rrggbb`, dropping alpha, which [`WindowConfig::strength`] sets instead.
@@ -213,6 +270,19 @@ impl WindowConfig {
             "tray_icon" => flag(raw).map(|v| config.tray_icon = v),
             "shortcuts" => flag(raw).map(|v| config.shortcuts = v),
             "no_min_size" => flag(raw).map(|v| config.no_min_size = v),
+            "notice_blur" => percent(raw, MAX_BLUR).map(|v| config.notice_blur = v),
+            "notice_opacity" => {
+               ranged(raw, MIN_FILL..=100).map(|v| config.notice_opacity = v)
+            },
+            "notice_radius" => percent(raw, MAX_RADIUS).map(|v| config.notice_radius = v),
+            "notice_motion" => NoticeMotion::parse(raw).map(|v| config.notice_motion = v),
+            "notice_speed" => ranged(raw, SPEEDS).map(|v| config.notice_speed = v),
+            "settings_blur" => percent(raw, MAX_BLUR).map(|v| config.settings_blur = v),
+            "settings_opacity" => {
+               ranged(raw, MIN_FILL..=100).map(|v| config.settings_opacity = v)
+            },
+            "spinner" => Spinner::parse(raw).map(|v| config.spinner = v),
+            "spinner_speed" => ranged(raw, SPEEDS).map(|v| config.spinner_speed = v),
             _ => None,
          };
       }
@@ -226,7 +296,9 @@ impl WindowConfig {
           shade={}\nmenu_fill={}\n\
           menu_opacity={}\nunfocused={}\n\
           battery_glass={}\ncorners={}\nicon={}\nicon_path={}\ntray_icon={}\nshortcuts={}\n\
-          no_min_size={}\n",
+          no_min_size={}\nnotice_blur={}\nnotice_opacity={}\nnotice_radius={}\n\
+          notice_motion={}\nnotice_speed={}\nsettings_blur={}\nsettings_opacity={}\n\
+          spinner={}\nspinner_speed={}\n",
          self.native_titlebar,
          self.hide_title_row,
          self.title_buttons,
@@ -244,6 +316,15 @@ impl WindowConfig {
          self.tray_icon,
          self.shortcuts,
          self.no_min_size,
+         self.notice_blur,
+         self.notice_opacity,
+         self.notice_radius,
+         self.notice_motion.name(),
+         self.notice_speed,
+         self.settings_blur,
+         self.settings_opacity,
+         self.spinner.name(),
+         self.spinner_speed,
       )
    }
 
@@ -421,6 +502,8 @@ mod tests {
       Icon,
       MAX_SHADE,
       MIN_MENU_OPACITY,
+      NoticeMotion,
+      Spinner,
       Unfocused,
       WindowConfig,
    };
@@ -450,6 +533,15 @@ mod tests {
          tray_icon:       false,
          shortcuts:       false,
          no_min_size:     true,
+         notice_blur:     40,
+         notice_opacity:  70,
+         notice_radius:   8,
+         notice_motion:   NoticeMotion::Fade,
+         notice_speed:    150,
+         settings_blur:   0,
+         settings_opacity: 80,
+         spinner:         Spinner::Pulse,
+         spinner_speed:   50,
       };
       assert_eq!(WindowConfig::parse(&config.render()), config);
    }
@@ -458,7 +550,8 @@ mod tests {
    fn skips_junk_and_out_of_range_values() {
       let config = WindowConfig::parse(
          "glass=sparkly\nstrength=101\nshade=90\ntint=nope\nnative_titlebar=maybe\nicon=green\n\
-          menu_opacity=40\nmenu_fill=nope\nno equals sign\n",
+          menu_opacity=40\nmenu_fill=nope\nno equals sign\nnotice_blur=65\nnotice_opacity=10\n\
+          notice_speed=5\nspinner=cube\n",
       );
       let defaults = WindowConfig::default();
       assert_eq!(config.glass, defaults.glass);
@@ -469,6 +562,10 @@ mod tests {
       assert_eq!(config.menu_fill, defaults.menu_fill);
       assert_eq!(config.native_titlebar, defaults.native_titlebar);
       assert_eq!(config.icon, Icon::Halo);
+      assert_eq!(config.notice_blur, defaults.notice_blur);
+      assert_eq!(config.notice_opacity, defaults.notice_opacity);
+      assert_eq!(config.notice_speed, defaults.notice_speed);
+      assert_eq!(config.spinner, defaults.spinner);
    }
 
    #[test]
@@ -531,7 +628,7 @@ mod tests {
    #[test]
    fn icons_name_the_three_apps() {
       let labels: Vec<&str> = Icon::ALL.iter().map(|icon| icon.label()).collect();
-      assert_eq!(labels, ["Discord", "HaloCord", "MochaCord", "Your own file"]);
+      assert_eq!(labels, ["Discord", "HaloCord", "MochaCord", "Mocha gradient", "Your own file"]);
       assert_eq!(Icon::parse("green"), Some(Icon::Halo));
       assert_eq!(Icon::parse("mocha"), Some(Icon::Mocha));
    }

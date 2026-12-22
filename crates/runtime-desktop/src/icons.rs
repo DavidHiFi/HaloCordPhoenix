@@ -69,6 +69,22 @@ pub fn register(svg: &str) -> Option<&'static str> {
    Some(path)
 }
 
+/// Files the picture `make` returns as `name` and returns its path, making it
+/// once. Unlike [`register`]'s, it may be any format GPUI's `img()` reads.
+#[cfg(all(windows, x86_desktop))]
+pub fn register_picture(name: &str, make: impl FnOnce() -> Vec<u8>) -> Option<&'static str> {
+   ORIG_LOAD.get()?;
+   let path = format!("{PREFIX}{name}");
+   let mut icons = ICONS.write().unwrap_or_else(PoisonError::into_inner);
+   if let Some((&known, _)) = icons.get_key_value(path.as_str()) {
+      return Some(known);
+   }
+   let path = gpui::intern_str(&path);
+   icons.insert(path, make().into());
+   drop(icons);
+   Some(path)
+}
+
 /// The asset path GPUI's `svg()` draws `icon` from: a plugin's SVG source
 /// filed by [`register`], or one of Discord's own `icons/<Name>.svg` Mana
 /// icons. URL icons have none.

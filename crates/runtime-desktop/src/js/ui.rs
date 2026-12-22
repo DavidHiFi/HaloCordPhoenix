@@ -2570,11 +2570,11 @@ fn notify<'js>(
       presses.retain(|shown, _| notices::is_shown(*shown));
       presses.insert(id, (plugin.to_owned(), on_press));
    }
-   let dismiss = Function::new(ctx.clone(), move || notices::dismiss(id))?;
-   dismiss.set(
-      "close",
-      Function::new(ctx.clone(), move || notices::dismiss(id))?,
-   )?;
+   let close = move || {
+      notices::dismiss(id);
+   };
+   let dismiss = Function::new(ctx.clone(), close)?;
+   dismiss.set("close", Function::new(ctx.clone(), close)?)?;
    Ok(dismiss)
 }
 

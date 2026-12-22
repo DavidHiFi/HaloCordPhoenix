@@ -73,6 +73,7 @@ type CompositionFn = unsafe extern "system" fn(isize, *mut CompositionData) -> i
 
 const HALO_ICO: &[u8] = include_bytes!("halocord.ico");
 const MOCHACORD_ICO: &[u8] = include_bytes!("mochacord.ico");
+const GRADIENT_ICO: &[u8] = include_bytes!("gradient.ico");
 
 /// GPUI's window class.
 const CLASS: &str = "Zed::Window";
@@ -1495,8 +1496,11 @@ fn icon_file(config: &WindowConfig) -> Option<PathBuf> {
    let (name, bytes) = match config.icon {
       Icon::Discord => return None,
       Icon::Custom => return custom_icon(&config.icon_path),
-      Icon::Halo => ("halocord.ico", HALO_ICO),
-      Icon::Mocha => ("mochacord.ico", MOCHACORD_ICO),
+      // Named apart from the files earlier builds wrote, whose pictures Windows
+      // and docks keep cached by path.
+      Icon::Halo => ("halocord-green.ico", HALO_ICO),
+      Icon::Mocha => ("mochacord-blue.ico", MOCHACORD_ICO),
+      Icon::Gradient => ("mocha-gradient.ico", GRADIENT_ICO),
    };
    let dir = phoenix_runtime::state()?.home.join("icons");
    let path = dir.join(name);
@@ -1854,6 +1858,7 @@ pub fn status() -> String {
 #[cfg(test)]
 mod tests {
    use super::{
+      GRADIENT_ICO,
       HALO_ICO,
       HTBOTTOMRIGHT,
       HTCAPTION,
@@ -1877,7 +1882,7 @@ mod tests {
 
    #[test]
    fn built_in_icons_carry_every_size() {
-      for bytes in [HALO_ICO, MOCHACORD_ICO] {
+      for bytes in [HALO_ICO, MOCHACORD_ICO, GRADIENT_ICO] {
          assert_eq!(&bytes[..4], [0, 0, 1, 0]);
          let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
          assert!(count >= 9, "only {count} sizes");

@@ -24,8 +24,14 @@ use crate::window::{
    Corners,
    Glass,
    Icon,
+   MAX_BLUR,
+   MAX_RADIUS,
    MAX_SHADE,
+   MIN_FILL,
    MIN_MENU_OPACITY,
+   NoticeMotion,
+   SPEEDS,
+   Spinner,
    Unfocused,
    WindowConfig,
 };
@@ -48,6 +54,16 @@ pub(super) enum WindowStep {
    Shade,
    MenuFill,
    MenuOpacity,
+   SettingsBlur,
+   SettingsOpacity,
+   NoticeBlur,
+   NoticeOpacity,
+   NoticeRadius,
+   NoticeMotion(NoticeMotion),
+   NoticeSpeed,
+   NoticePreview,
+   Spinner(Spinner),
+   SpinnerSpeed,
    Reset,
 }
 
@@ -71,8 +87,152 @@ fn glass_rows(b: &Builder, config: &WindowConfig) -> Vec<RawDiv> {
    let mut rows = titlebar_rows(b, config);
    rows.extend(sheet_rows(b, config, &defaults));
    rows.extend(menu_rows(b, config, &defaults));
+   rows.extend(settings_rows(b, config, &defaults));
+   rows.extend(notice_rows(b, config, &defaults));
+   rows.extend(spinner_rows(b, config, &defaults));
    rows.extend(background_rows(b, config));
    rows
+}
+
+/// A row whose button opens a prompt for its number.
+fn number(b: &Builder, id: &str, title: &str, about: &str, now: &str, step: WindowStep) -> RawDiv {
+   b.action_row(
+      id,
+      title,
+      about,
+      now,
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::Window(step),
+   )
+}
+
+/// The glass behind Settings.
+fn settings_rows(b: &Builder, config: &WindowConfig, defaults: &WindowConfig) -> Vec<RawDiv> {
+   vec![
+      number(
+         b,
+         "sunbird-window-settings-blur",
+         "Settings blur",
+         &format!(
+            "How far Settings blurs what is behind it, 0 to {MAX_BLUR} pixels. 0 makes it solid. \
+             Default {}.",
+            defaults.settings_blur,
+         ),
+         &format!("{} px", config.settings_blur),
+         WindowStep::SettingsBlur,
+      ),
+      number(
+         b,
+         "sunbird-window-settings-opacity",
+         "Settings tint",
+         &format!(
+            "How much of the theme's colour covers that blur, {MIN_FILL} to 100 percent. Default \
+             {} percent.",
+            defaults.settings_opacity,
+         ),
+         &format!("{}%", config.settings_opacity),
+         WindowStep::SettingsOpacity,
+      ),
+   ]
+}
+
+/// How pop-up notifications look and move.
+fn notice_rows(b: &Builder, config: &WindowConfig, defaults: &WindowConfig) -> Vec<RawDiv> {
+   vec![
+      number(
+         b,
+         "sunbird-window-notice-blur",
+         "Notification blur",
+         &format!(
+            "How far pop-up notifications blur what is behind them, 0 to {MAX_BLUR} pixels. 0 \
+             makes them solid. Default {}.",
+            defaults.notice_blur,
+         ),
+         &format!("{} px", config.notice_blur),
+         WindowStep::NoticeBlur,
+      ),
+      number(
+         b,
+         "sunbird-window-notice-opacity",
+         "Notification tint",
+         &format!(
+            "How much of the theme's colour covers that blur, {MIN_FILL} to 100 percent. Default \
+             {} percent.",
+            defaults.notice_opacity,
+         ),
+         &format!("{}%", config.notice_opacity),
+         WindowStep::NoticeOpacity,
+      ),
+      number(
+         b,
+         "sunbird-window-notice-radius",
+         "Notification corners",
+         &format!(
+            "How round they are, 0 to {MAX_RADIUS} pixels. Default {}.",
+            defaults.notice_radius,
+         ),
+         &format!("{} px", config.notice_radius),
+         WindowStep::NoticeRadius,
+      ),
+      pick(
+         b,
+         "sunbird-window-notice-motion",
+         "Notification animation",
+         "How they open and close.",
+         config.notice_motion,
+         WindowStep::NoticeMotion,
+      ),
+      number(
+         b,
+         "sunbird-window-notice-speed",
+         "Notification speed",
+         &speed_text("they open and close"),
+         &format!("{}%", config.notice_speed),
+         WindowStep::NoticeSpeed,
+      ),
+      number(
+         b,
+         "sunbird-window-notice-preview",
+         "Try a notification",
+         "Shows one with the settings above.",
+         "Show",
+         WindowStep::NoticePreview,
+      ),
+   ]
+}
+
+/// What turns while Discord starts.
+fn spinner_rows(b: &Builder, config: &WindowConfig, defaults: &WindowConfig) -> Vec<RawDiv> {
+   vec![
+      pick(
+         b,
+         "sunbird-window-spinner",
+         "Startup spinner",
+         &format!(
+            "What shows while Discord starts and connects. Default {}.",
+            defaults.spinner.label(),
+         ),
+         config.spinner,
+         WindowStep::Spinner,
+      ),
+      number(
+         b,
+         "sunbird-window-spinner-speed",
+         "Spinner speed",
+         &speed_text("the app icon spinner moves"),
+         &format!("{}%", config.spinner_speed),
+         WindowStep::SpinnerSpeed,
+      ),
+   ]
+}
+
+fn speed_text(what: &str) -> String {
+   format!(
+      "How fast {what}, {} to {} percent. Default 100 percent.",
+      SPEEDS.start(),
+      SPEEDS.end(),
+   )
 }
 
 /// The titlebar switches.
@@ -126,8 +286,8 @@ fn sheet_rows(b: &Builder, config: &WindowConfig, defaults: &WindowConfig) -> Ve
          "sunbird-window-glass",
          "Glass",
          "Frosted blur behind the titlebar and the window, as one sheet. Tinted keeps the colour \
-          with no blur, and Off makes the window solid. Menus, pop-ups and tooltips draw inside \
-          the window, where Windows cannot blur them, so they keep the menu backing below.",
+          with no blur, and Off makes the window solid. Settings and notifications have their own \
+          blur below. Menus and tooltips keep the menu backing.",
          config.glass,
          WindowStep::Glass,
       ),
@@ -423,6 +583,83 @@ pub(super) fn run(step: WindowStep) {
             Ok(())
          },
       ),
+      WindowStep::SettingsBlur => prompt(
+         &format!("Settings blur in pixels, 0 to {MAX_BLUR} (default {})", defaults.settings_blur),
+         |text| {
+            let value = percent(text, MAX_BLUR)?;
+            window::update(|config| config.settings_blur = value);
+            Ok(())
+         },
+      ),
+      WindowStep::SettingsOpacity => prompt(
+         &format!("Settings tint, {MIN_FILL} to 100 (default {})", defaults.settings_opacity),
+         |text| {
+            let value = percent(text, 100)?;
+            if value < MIN_FILL {
+               return Err("That number is out of range.");
+            }
+            window::update(|config| config.settings_opacity = value);
+            Ok(())
+         },
+      ),
+      WindowStep::NoticeBlur => prompt(
+         &format!("Notification blur in pixels, 0 to {MAX_BLUR} (default {})", defaults.notice_blur),
+         |text| {
+            let value = percent(text, MAX_BLUR)?;
+            window::update(|config| config.notice_blur = value);
+            Ok(())
+         },
+      ),
+      WindowStep::NoticeOpacity => prompt(
+         &format!("Notification tint, {MIN_FILL} to 100 (default {})", defaults.notice_opacity),
+         |text| {
+            let value = percent(text, 100)?;
+            if value < MIN_FILL {
+               return Err("That number is out of range.");
+            }
+            window::update(|config| config.notice_opacity = value);
+            Ok(())
+         },
+      ),
+      WindowStep::NoticeRadius => prompt(
+         &format!("Notification corners in pixels, 0 to {MAX_RADIUS} (default {})", defaults.notice_radius),
+         |text| {
+            let value = percent(text, MAX_RADIUS)?;
+            window::update(|config| config.notice_radius = value);
+            Ok(())
+         },
+      ),
+      WindowStep::NoticeSpeed => prompt(
+         &format!("Notification speed, 25 to 200 (default {})", defaults.notice_speed),
+         |text| {
+            let value = percent(text, *SPEEDS.end())?;
+            if value < *SPEEDS.start() {
+               return Err("That number is out of range.");
+            }
+            window::update(|config| config.notice_speed = value);
+            Ok(())
+         },
+      ),
+      WindowStep::SpinnerSpeed => prompt(
+         &format!("Spinner speed, 25 to 200 (default {})", defaults.spinner_speed),
+         |text| {
+            let value = percent(text, *SPEEDS.end())?;
+            if value < *SPEEDS.start() {
+               return Err("That number is out of range.");
+            }
+            window::update(|config| config.spinner_speed = value);
+            Ok(())
+         },
+      ),
+      WindowStep::NoticeMotion(motion) => window::update(|config| config.notice_motion = motion),
+      WindowStep::NoticePreview => {
+         notices::show(Notice::plain(
+            "HaloCord",
+            "This is a notification",
+            Some("It closes by itself after a few seconds."),
+         ));
+      },
+      WindowStep::Spinner(spinner) => window::update(|config| config.spinner = spinner),
       WindowStep::Reset => {
          let icon = window::load().icon;
          window::reset();
@@ -438,6 +675,7 @@ pub(super) fn run(step: WindowStep) {
 fn percent(text: &str, max: u8) -> Result<u8, &'static str> {
    text
       .trim()
+      .trim_end_matches("px")
       .trim_end_matches('%')
       .trim()
       .parse::<u8>()

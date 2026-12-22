@@ -8,6 +8,8 @@ pub mod autocomplete;
 #[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
+pub mod backdrop_blur;
+#[cfg(desktop_locators)]
 pub mod build_expiry;
 #[cfg(desktop_locators)]
 pub mod calls;
@@ -23,6 +25,8 @@ pub mod clickable;
 pub mod commands;
 #[cfg(desktop_locators)]
 pub mod composer;
+#[cfg(desktop_locators)]
+pub mod connecting;
 #[cfg(desktop_locators)]
 pub mod counts;
 #[cfg(desktop_locators)]
@@ -1973,6 +1977,18 @@ pub const LOCATORS: &[Locator] = &[
             id,
          ))
       },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "backdrop blur",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, backdrop_blur::backdrop_blur(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "startup spinner",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, connecting::app_spinner(ix)?),
    },
    #[cfg(desktop_locators)]
    Locator {

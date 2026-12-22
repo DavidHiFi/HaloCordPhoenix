@@ -2169,6 +2169,64 @@ pub fn div_any(div: RawDiv) -> Option<RawAnyElement> {
    Some(unsafe { any.assume_init() })
 }
 
+/// `BackdropBlurred::into_any_element(sret, *mut BackdropBlurred)`, which moves
+/// the element out of its second argument.
+type BlurFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawBlur) -> *mut RawAnyElement;
+static BLUR: OnceLock<BlurFn> = OnceLock::new();
+
+/// Mana's `BackdropBlurred`, laid out as
+/// [`phoenix_sigs::locate::backdrop_blur`] describes it.
+#[repr(C, align(8))]
+struct RawBlur([u8; locate::backdrop_blur::ELEMENT]);
+
+/// Resolves the element [`backdrop_blurred`] builds, after [`locate()`].
+#[cfg(x86_desktop)]
+pub fn locate_blur(ix: &crate::located::LazyIndex<'_>) {
+   match crate::located::BACKDROP_BLUR.get(ix) {
+      Ok(found) => {
+         // SAFETY: the locator names Discord's own function of this signature.
+         let _ = BLUR.set(unsafe { std::mem::transmute::<usize, BlurFn>(found) });
+         log::info!("desktop gpui: blurred surfaces @ {found:#x}");
+      },
+      Err(err) => log::warn!("desktop gpui: {err}, surfaces over the chat stay solid"),
+   }
+}
+
+/// Whether [`backdrop_blurred`] can blur, so a surface may be see-through.
+pub fn can_blur() -> bool {
+   BLUR.get().is_some()
+}
+
+/// `div` over a blur, `blur` pixels wide, of everything the window drew before
+/// it, cut to `radii`. `div` lays out and draws as it would alone.
+pub fn backdrop_blurred(div: RawDiv, radii: [f32; 4], blur: f32) -> Option<RawAnyElement> {
+   use locate::backdrop_blur::{
+      CHILD,
+      CORNERS,
+      ELEMENT,
+      FACTORS,
+      RADIUS,
+   };
+   const _: () = assert!(CHILD + size_of::<RawAnyElement>() <= CORNERS && CORNERS + 16 <= RADIUS);
+   let into_any = *BLUR.get()?;
+   let child = div_any(div)?;
+   let mut element = RawBlur([0; ELEMENT]);
+   let mut out = MaybeUninit::<RawAnyElement>::uninit();
+   // SAFETY: every field lies in the element's `ELEMENT` bytes. `into_any`
+   // moves the element, and the child in it, into the `AnyElement` it writes.
+   unsafe {
+      let at = element.0.as_mut_ptr();
+      at.add(CHILD).cast::<RawAnyElement>().write_unaligned(child);
+      at.add(CORNERS).cast::<[f32; 4]>().write_unaligned(radii);
+      at.add(RADIUS).cast::<f32>().write_unaligned(blur.max(0.0));
+      for factor in FACTORS {
+         at.add(factor).cast::<f32>().write_unaligned(1.0);
+      }
+      into_any(out.as_mut_ptr(), &raw mut element);
+      Some(out.assume_init())
+   }
+}
+
 /// Converts 32-bit ARGB (`0xAARRGGBB`) into GPUI's `[h, s, l, a]`
 /// (`0.0..=1.0`).
 #[expect(clippy::many_single_char_names, reason = "the HSL formula's own names")]

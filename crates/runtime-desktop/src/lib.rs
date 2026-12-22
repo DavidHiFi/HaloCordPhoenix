@@ -137,6 +137,8 @@ mod sidebar;
 mod sound_volume;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod speech;
+#[cfg(all(windows, x86_desktop))]
+mod spinner;
 mod spotify;
 mod staff;
 #[cfg(all(target_os = "linux", x86_desktop))]
@@ -540,6 +542,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       "gpui",
       require(gpui::located(), "GPUI builders did not decode"),
    );
+   #[cfg(x86_desktop)]
+   feature("blur", || gpui::locate_blur(&ix));
    critical(
       "settings",
       require(
@@ -603,6 +607,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("spinner", || spinner::install(&image, &ix));
    feature("composer", || composer::install(&ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));

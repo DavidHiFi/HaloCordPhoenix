@@ -437,6 +437,14 @@ pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
+#[cfg(x86_desktop)]
+pub static BACKDROP_BLUR: Locator<usize> =
+   Locator::new("backdrop_blur::backdrop_blur", |ix| {
+      locate::backdrop_blur::backdrop_blur(ix)
+   });
+#[cfg(x86_desktop)]
+pub static APP_SPINNER: Locator<usize> =
+   Locator::new("connecting::app_spinner", |ix| locate::connecting::app_spinner(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
    Locator::new("folder_icon::folder_grid", |ix| {
       let interactivity = GPUI_LAYOUTS.get(ix)?.div.interactivity_size;
@@ -472,6 +480,10 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SEARCH_MENU,
       &DM_ROW,
       &MODAL,
+      #[cfg(x86_desktop)]
+      &BACKDROP_BLUR,
+      #[cfg(x86_desktop)]
+      &APP_SPINNER,
       #[cfg(target_os = "linux")]
       &PRIMARY_DISPLAY,
       #[cfg(target_os = "linux")]
