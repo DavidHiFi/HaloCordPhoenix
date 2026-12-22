@@ -25,6 +25,11 @@ use crate::window::{
    Unfocused,
    WindowConfig,
 };
+use crate::notices::{
+   self,
+   Notice,
+   NoticeAction,
+};
 
 /// What a Window card button or picker does.
 #[derive(Clone, Copy)]
@@ -361,7 +366,10 @@ pub(super) fn run(step: WindowStep) {
       WindowStep::Unfocused(unfocused) => window::update(|config| config.unfocused = unfocused),
       WindowStep::Corners(corners) => window::update(|config| config.corners = corners),
       WindowStep::Icon(Icon::Custom) if window::load().icon_path.is_empty() => pick_icon(),
-      WindowStep::Icon(icon) => window::update(|config| config.icon = icon),
+      WindowStep::Icon(icon) => {
+         window::update(|config| config.icon = icon);
+         restart_hint();
+      },
       WindowStep::PickIcon => pick_icon(),
       WindowStep::Tint => prompt(
          &format!("Glass tint, as #rrggbb (default {})", window::hex(defaults.tint)),
@@ -461,8 +469,33 @@ fn pick_icon() {
             config.icon_path = path;
          });
          crate::settings::refresh();
+         restart_hint();
       });
    if let Err(err) = spawned {
       log::warn!("window: icon picker: {err}");
+   }
+}
+
+/// Asks for the restart that puts a changed icon everywhere Windows keeps a
+/// copy of it: the taskbar, Alt+Tab, the tray and the shortcuts.
+fn restart_hint() {
+   let notice = Notice {
+      accent:   None,
+      duration: None,
+      actions:  vec![
+         NoticeAction::new("Restart", true, crate::restart_after_update),
+         NoticeAction::new("Later", false, || {}),
+      ],
+      ..Notice::plain(
+         "HaloCord",
+         "App icon changed",
+         Some(
+            "Restart Discord to finish changing the icon everywhere, including the taskbar, \
+             Alt+Tab and the shortcuts. A call or stream in progress ends with the restart.",
+         ),
+      )
+   };
+   if notices::show(notice).is_none() {
+      phoenix_ui_desktop::toast("Restart Discord to finish changing the app icon.");
    }
 }

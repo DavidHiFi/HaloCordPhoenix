@@ -67,11 +67,22 @@ choice!(Corners {
 });
 
 choice!(Icon {
-   Mocha => "mocha", "HaloCord Mocha",
-   Green => "green", "HaloCord green",
    Discord => "discord", "Discord",
+   Halo => "halo", "HaloCord",
+   Mocha => "mocha", "MochaCord",
    Custom => "custom", "Your own file",
 });
+
+impl Icon {
+   /// Reads the choices, and `green`, the old name of HaloCord's green-edged
+   /// icon, as HaloCord, so a saved setting keeps a sensible icon.
+   pub fn parse(raw: &str) -> Option<Self> {
+      if raw.trim() == "green" {
+         return Some(Self::Halo);
+      }
+      <Self as Choice>::parse(raw)
+   }
+}
 
 /// Every window setting, with [`Default`] as the reset.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,7 +468,7 @@ mod tests {
       assert_eq!(config.menu_opacity, defaults.menu_opacity);
       assert_eq!(config.menu_fill, defaults.menu_fill);
       assert_eq!(config.native_titlebar, defaults.native_titlebar);
-      assert_eq!(config.icon, Icon::Green);
+      assert_eq!(config.icon, Icon::Halo);
    }
 
    #[test]
@@ -515,5 +526,13 @@ mod tests {
       }
       assert_eq!(Corners::parse(" small "), Some(Corners::Small));
       assert_eq!(Icon::parse("Mocha"), None);
+   }
+
+   #[test]
+   fn icons_name_the_three_apps() {
+      let labels: Vec<&str> = Icon::ALL.iter().map(|icon| icon.label()).collect();
+      assert_eq!(labels, ["Discord", "HaloCord", "MochaCord", "Your own file"]);
+      assert_eq!(Icon::parse("green"), Some(Icon::Halo));
+      assert_eq!(Icon::parse("mocha"), Some(Icon::Mocha));
    }
 }

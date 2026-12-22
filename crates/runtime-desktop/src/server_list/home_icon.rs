@@ -42,8 +42,10 @@ const JUSTIFY_CENTER: u8 = 4;
 fn glow(icon: Icon) -> Option<u32> {
    match icon {
       Icon::Discord => None,
-      Icon::Green => Some(0xD9A6_E3A1),
-      Icon::Mocha | Icon::Custom => Some(0xD995_B8F5),
+      // HaloCord's blue edge, and MochaCord's mauve gradient end.
+      Icon::Halo => Some(0xD995_B8F5),
+      Icon::Mocha => Some(0xD9CB_A6F7),
+      Icon::Custom => Some(0xD995_B8F5),
    }
 }
 
@@ -109,7 +111,7 @@ mod tests {
       assert_eq!(glow(Icon::Discord), None);
       assert!(glow(Icon::Mocha).is_some());
       assert!(glow(Icon::Custom).is_some());
-      assert_ne!(glow(Icon::Green), glow(Icon::Mocha));
+      assert_ne!(glow(Icon::Halo), glow(Icon::Mocha));
    }
 
    #[test]
