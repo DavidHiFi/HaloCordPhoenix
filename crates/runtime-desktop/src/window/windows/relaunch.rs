@@ -39,7 +39,8 @@ struct PropertyStoreVtbl {
    release:         unsafe extern "system" fn(*mut c_void) -> u32,
    get_count:       usize,
    get_at:          usize,
-   get_value:       usize,
+   get_value:
+      unsafe extern "system" fn(*mut c_void, *const PropertyKey, *mut PropVariant) -> i32,
    set_value:
       unsafe extern "system" fn(*mut c_void, *const PropertyKey, *const PropVariant) -> i32,
    commit:          unsafe extern "system" fn(*mut c_void) -> i32,
@@ -48,6 +49,11 @@ struct PropertyStoreVtbl {
 #[link(name = "shell32")]
 unsafe extern "system" {
    fn SHGetPropertyStoreForWindow(hwnd: isize, riid: *const Guid, out: *mut *mut c_void) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+   fn PropVariantClear(value: *mut PropVariant) -> i32;
 }
 
 const IID_IPROPERTY_STORE: Guid = Guid(
@@ -131,6 +137,59 @@ pub fn mark(hwnd: isize, icon: Option<&Path>) {
    if failed > 0 {
       log::warn!("window: {failed} taskbar properties did not take on {hwnd:#x}");
    }
+}
+
+/// Puts HaloCord's app ID on a shortcut's property store. True when it was
+/// not there yet; the caller saves the shortcut.
+///
+/// # Safety
+///
+/// `store` is a live `IPropertyStore`.
+pub unsafe fn claim(store: *mut c_void) -> Result<bool, String> {
+   // SAFETY: a live `IPropertyStore`, its vtable first.
+   let vtbl = unsafe { &**store.cast::<*const PropertyStoreVtbl>() };
+   let key = PropertyKey {
+      fmtid: APP_USER_MODEL,
+      pid:   ID,
+   };
+   let id = super::wide(APP_ID);
+   let mut now = PropVariant {
+      vt:       VT_EMPTY,
+      reserved: [0; 3],
+      value:    ptr::null(),
+      _pad:     0,
+   };
+   // SAFETY: a live store, a key and an empty value to fill. A string value is
+   // NUL-terminated, and the comparison stops at the first difference.
+   let same = unsafe {
+      let found = (vtbl.get_value)(store, &raw const key, &raw mut now);
+      let same = found >= 0
+         && now.vt == VT_LPWSTR
+         && !now.value.is_null()
+         && id.iter().enumerate().all(|(at, unit)| *now.value.add(at) == *unit);
+      PropVariantClear(&raw mut now);
+      same
+   };
+   if same {
+      return Ok(false);
+   }
+   let value = PropVariant {
+      vt:       VT_LPWSTR,
+      reserved: [0; 3],
+      value:    id.as_ptr(),
+      _pad:     0,
+   };
+   // SAFETY: a live store, and a key and value it copies during the call.
+   let result = unsafe {
+      match (vtbl.set_value)(store, &raw const key, &raw const value) {
+         set if set < 0 => set,
+         _ => (vtbl.commit)(store),
+      }
+   };
+   if result < 0 {
+      return Err(format!("the app ID did not take ({result:#x})"));
+   }
+   Ok(true)
 }
 
 #[cfg(test)]
