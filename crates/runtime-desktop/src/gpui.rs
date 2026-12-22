@@ -3486,6 +3486,20 @@ mod tests {
       source_of,
    };
 
+   #[cfg(all(windows, x86_desktop))]
+   #[test]
+   fn an_images_state_is_found_only_where_it_must_be() {
+      let style = 0x1234_5678usize;
+      let words = |held: [usize; 4]| held.map(usize::to_ne_bytes).concat();
+      let one = words([7, style, 0, 9]);
+      assert_eq!(super::inline_at(&one, style, 24, 64), Some(16));
+      // The style's box twice, never, before the element, or past its end.
+      assert_eq!(super::inline_at(&words([style, style, 0, 9]), style, 24, 64), None);
+      assert_eq!(super::inline_at(&words([7, 0, 0, 9]), style, 24, 64), None);
+      assert_eq!(super::inline_at(&one, style, 0, 64), None);
+      assert_eq!(super::inline_at(&one, style, 48, 64), None);
+   }
+
    /// A `SmallVec<[AnyElement; 2]>` holding `elements`, as Discord lays it out.
    fn small_vec(elements: &mut [[u8; layout::ANY_ELEMENT]]) -> [usize; 9] {
       let mut vec = [0usize; 9];
