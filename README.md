@@ -24,6 +24,8 @@ Under **Themes**, choose from 56 palettes including HaloCord Original, MochaCord
 2. Setup checks for a supported Phoenix build. If it’s missing, Setup downloads about 230 MB directly from Discord, verifies the download and puts Phoenix in its own folder. An incompatible installation stays in place.
 3. Open **HaloCord** from Start. Use the original Discord shortcut for regular Discord. Discord decides which accounts can use Phoenix. Installing the app does not grant access.
 
+**Choosing where it goes:** press **Change folder** before you install, or **Move folder** later. Setup puts HaloCord in a `HaloCordPhoenix` folder inside the one you pick, and refuses a folder that already holds other files. From PowerShell, add `--dir D:\Games` to `--install --quiet`.
+
 Open Setup again for **Repair** or **Uninstall**. Repair installs the version inside that copy of Setup, so check its version first. Uninstall removes HaloCord’s app files and shortcuts. It keeps Discord, your login, settings and personal plugins. To reinstall, run Setup again.
 
 Open **HaloCord Updates** from Start to change builds. **Stable** is the tested release. **Nightly** is for trying recent changes. **Developer** is for testing a specific revision. Older installers that could change Discord shortcuts are excluded. If a channel has no compatible release yet, stay on your current build.

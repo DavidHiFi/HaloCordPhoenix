@@ -272,6 +272,107 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
    }
 }
 
+/// Lower-cased with one kind of separator: Windows treats both the same.
+fn key(path: &Path) -> String {
+   let path = path.to_string_lossy().replace('\\', "/").to_lowercase();
+   path.trim_end_matches('/').to_owned()
+}
+
+/// Whether two paths name one folder, whether or not it exists yet.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+   same_file(a, b) || key(a) == key(b)
+}
+
+/// Whether an install may move from `current` to `new`. A folder holding
+/// anything else is refused, so HaloCord never mixes with other files.
+pub fn usable(new: &Path, current: &Path) -> Result<(), String> {
+   if same_folder(new, current) {
+      return Ok(());
+   }
+   let holds = |a: &Path, b: &Path| key(b).starts_with(&format!("{}/", key(a)));
+   if holds(new, current) || holds(current, new) {
+      return Err("That folder is inside the current HaloCord folder. Pick another one.".into());
+   }
+   if !new.exists() {
+      return Ok(());
+   }
+   let mut entries = fs::read_dir(new).map_err(|err| format!("Setup can't use {}: {err}", new.display()))?;
+   // Uninstalling leaves the Discord record, so that folder can be used again.
+   let ours = new.join(halocord_paths::LAUNCHER).is_file() || new.join("discord.txt").is_file();
+   if entries.next().is_some() && !ours {
+      return Err(format!(
+         "{} already has other files in it. Pick an empty folder.",
+         new.display()
+      ));
+   }
+   Ok(())
+}
+
+/// Moves the install in `old` to `new`, with the Discord builds and the record
+/// of which Discord it starts. Nothing moves while a file in `old` is in use.
+pub fn relocate(old: &Path, new: &Path) -> Result<(), String> {
+   if !old.is_dir() {
+      return Ok(());
+   }
+   let fail = |err: std::io::Error| format!("Couldn't move HaloCord to {}: {err}", new.display());
+   // Windows won't rename a folder while anything in it is open.
+   let mut probe = old.as_os_str().to_owned();
+   probe.push(".moving");
+   fs::rename(old, &probe)
+      .map_err(|_| "HaloCord is in use. Close Discord, then try again.".to_owned())?;
+   fs::rename(&probe, old).map_err(fail)?;
+   if let Some(parent) = new.parent() {
+      fs::create_dir_all(parent).map_err(fail)?;
+   }
+   // Only succeeds on an empty folder, which the rename below needs gone.
+   let _ = fs::remove_dir(new);
+   let fresh = !new.exists();
+   if !fresh || fs::rename(old, new).is_err() {
+      // Another drive, or an earlier install already there.
+      if let Err(err) = copy_missing(old, new) {
+         if fresh {
+            let _ = fs::remove_dir_all(new);
+         }
+         return Err(fail(err));
+      }
+      let _ = fs::remove_dir_all(old);
+   }
+   follow_record(old, new).map_err(fail)
+}
+
+/// Copies what `to` doesn't have yet.
+fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
+   fs::create_dir_all(to)?;
+   for entry in fs::read_dir(from)? {
+      let entry = entry?;
+      let target = to.join(entry.file_name());
+      if entry.file_type()?.is_dir() {
+         copy_missing(&entry.path(), &target)?;
+      } else if !target.exists() {
+         fs::copy(entry.path(), target)?;
+      }
+   }
+   Ok(())
+}
+
+/// `discord.txt` can name a Discord build inside the folder that just moved.
+fn follow_record(old: &Path, new: &Path) -> std::io::Result<()> {
+   let record = new.join("discord.txt");
+   let Ok(saved) = fs::read_to_string(&record) else {
+      return Ok(());
+   };
+   let saved = saved.trim();
+   let old = old.to_string_lossy();
+   match saved.get(..old.len()) {
+      Some(head) if head.eq_ignore_ascii_case(&old) => {
+         let rest = saved[old.len()..].trim_start_matches(['\\', '/']);
+         let moved = if rest.is_empty() { new.to_path_buf() } else { new.join(rest) };
+         fs::write(record, moved.as_os_str().as_encoded_bytes())
+      },
+      _ => Ok(()),
+   }
+}
+
 /// Whether `path` lies inside `dir`.
 pub fn inside(path: &Path, dir: &Path) -> bool {
    match (path.canonicalize(), dir.canonicalize()) {
@@ -304,6 +405,44 @@ mod tests {
       fs::create_dir_all(exe.parent().unwrap()).unwrap();
       fs::write(&exe, b"MZ setup").unwrap();
       exe
+   }
+
+   #[test]
+   fn moving_takes_every_file_and_the_saved_discord() {
+      let root = scratch("move");
+      let setup = setup_exe(&root);
+      let old = root.join("HaloCordPhoenix");
+      let new = root.join("games").join("HaloCordPhoenix");
+      install(&old, &payload(), &setup).unwrap();
+      let build = old.join("discord").join("2.0.1");
+      fs::create_dir_all(&build).unwrap();
+      fs::write(build.join("Discord.exe"), b"MZ discord").unwrap();
+      fs::write(old.join("discord.txt"), build.to_string_lossy().as_bytes()).unwrap();
+
+      usable(&new, &old).unwrap();
+      relocate(&old, &new).unwrap();
+
+      assert!(!old.exists());
+      assert!(payload().matches(&new));
+      assert!(new.join("discord").join("2.0.1").join("Discord.exe").is_file());
+      let saved = fs::read_to_string(new.join("discord.txt")).unwrap();
+      assert_eq!(Path::new(&saved), new.join("discord").join("2.0.1"));
+      let _ = fs::remove_dir_all(root);
+   }
+
+   #[test]
+   fn a_folder_with_other_files_is_refused() {
+      let root = scratch("usable");
+      let current = root.join("current").join("HaloCordPhoenix");
+      let other = root.join("mine").join("HaloCordPhoenix");
+      fs::create_dir_all(&current).unwrap();
+      fs::create_dir_all(&other).unwrap();
+      usable(&other, &current).expect("an empty folder is fine");
+      fs::write(other.join("thesis.docx"), b"keep me").unwrap();
+      assert!(usable(&other, &current).is_err());
+      assert!(usable(&current.join("HaloCordPhoenix"), &current).is_err());
+      usable(&current, &current).expect("staying put is fine");
+      let _ = fs::remove_dir_all(root);
    }
 
    #[test]

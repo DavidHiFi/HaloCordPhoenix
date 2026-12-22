@@ -340,6 +340,47 @@ if ($Launch) {
 Invoke-Checked $Setup @('--remove')
 if((Test-Path $loader) -or (Test-Path $apps)){throw 'Removal failed'}
 Confirm-Stock
+# A chosen folder: move an install there, launch, repair, remove, go back.
+$picked="$env:SystemDrive\HaloCord picked folder"
+$custom="$picked\HaloCordPhoenix"
+$choice="$env:LOCALAPPDATA\HaloCordPhoenix.folder"
+$busy="$env:SystemDrive\HaloCord busy folder"
+if((Test-Path $picked) -or (Test-Path $busy) -or (Test-Path $choice)){throw 'This machine is not clean for folder tests'}
+function Confirm-Home([string]$At) {
+    if((Get-FileHash "$At\phoenix.dll").Hash -ne $hash){throw "Wrong loader in $At"}
+    if($wsh.CreateShortcut($shortcut).TargetPath -ne "$At\HaloCordPhoenix.exe" -or
+       $wsh.CreateShortcut($updates).TargetPath -ne "$At\HaloCordPhoenix-Setup.exe"){throw "Start menu does not point at $At"}
+    if((Get-ItemProperty $apps).ModifyPath -ne ('"'+"$At\HaloCordPhoenix-Setup.exe"+'"')){throw "Apps entry does not point at $At"}
+    if((Get-Content "$At\personal.txt" -Raw) -ne 'keep'){throw "Personal file did not follow to $At"}
+}
+Invoke-Checked $Setup @('--install','--quiet')
+Invoke-Checked $Setup @('--install','--quiet','--dir',"`"$picked`"")
+Confirm-Home $custom
+if(Test-Path "$folder\HaloCordPhoenix.exe"){throw 'Move left the old launcher behind'}
+if((Get-Content $choice -Raw).Trim() -ne $custom){throw 'Chosen folder was not remembered'}
+Confirm-Stock
+if($Launch -or $TestPC) { Confirm-Launch 'HaloCord' "$custom\HaloCordPhoenix.exe" "$phoenix\app" }
+[IO.File]::WriteAllText("$custom\phoenix.dll",'damaged')
+Invoke-Checked "$custom\HaloCordPhoenix-Setup.exe" @('--repair')
+Confirm-Home $custom
+[void][IO.Directory]::CreateDirectory("$busy\HaloCordPhoenix")
+[IO.File]::WriteAllText("$busy\HaloCordPhoenix\other.txt",'not ours')
+Invoke-Checked $Setup @('--install','--quiet','--dir',"`"$busy`"") 1
+Confirm-Home $custom
+if(@(Get-ChildItem "$busy\HaloCordPhoenix").Count -ne 1){throw 'A refused folder was changed'}
+Invoke-Checked "$custom\HaloCordPhoenix-Setup.exe" @('--uninstall','--quiet')
+Start-Sleep 5
+if((Test-Path "$custom\phoenix.dll") -or (Test-Path $apps) -or (Test-Path $shortcut)){throw 'Removal from the chosen folder failed'}
+if((Get-Content "$custom\personal.txt" -Raw) -ne 'keep'){throw 'Removal deleted personal data'}
+Invoke-Checked $Setup @('--install','--quiet')
+Confirm-Home $custom
+Invoke-Checked $Setup @('--install','--quiet','--dir',"`"$env:LOCALAPPDATA`"")
+Confirm-Home $folder
+if((Test-Path $choice) -or (Test-Path "$custom\HaloCordPhoenix.exe")){throw 'Moving back to the default folder was incomplete'}
+Invoke-Checked $Setup @('--remove')
+if((Test-Path $loader) -or (Test-Path $apps)){throw 'Removal failed after moving back'}
+Confirm-Stock
+'Verified chosen folder: move, launch, repair, refusal, removal, reinstall and move back'
 'Lifecycle checks passed'
 if($Launch) {
     Invoke-Checked "$portableDir\HaloCordPhoenix.exe" @('--check-discord')

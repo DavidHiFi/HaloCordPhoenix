@@ -154,7 +154,7 @@ pub fn delete_entry(key: &str) -> io::Result<()> {
 
 /// Runs the installed launcher with `args` and no window, and waits up to a
 /// minute for it. Returns its exit code.
-pub fn run_launcher(dir: &Path, args: &[&str]) -> io::Result<i32> {
+pub fn run_launcher(dir: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<i32> {
    let mut child = Command::new(dir.join(halocord_paths::LAUNCHER))
       .args(args)
       .current_dir(dir)

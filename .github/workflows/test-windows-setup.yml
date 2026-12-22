@@ -48,9 +48,11 @@ jobs:
           Add-Type -AssemblyName System.Drawing
           New-Item -Type Directory -Path screens
           foreach ($dpi in 96,120,144,192) {
-            foreach ($screen in 'install','update','repair','busy','uninstall','removed','failed') {
+            foreach ($screen in 'install','update','repair','busy','uninstall','removed','failed','move','badfolder') {
               $bmp = "$PWD/setup.bmp"
-              $app = Start-Process -FilePath "$PWD/package/HaloCordPhoenix-Setup.exe" -ArgumentList '--render',$bmp,$screen,$dpi -PassThru -Wait -WindowStyle Hidden
+              $options = @('--render',$bmp,$screen,$dpi)
+              if ($screen -eq 'move') { $options += '--dir','C:\Games' }
+              $app = Start-Process -FilePath "$PWD/package/HaloCordPhoenix-Setup.exe" -ArgumentList $options -PassThru -Wait -WindowStyle Hidden
               if ($app.ExitCode -ne 0) { throw "Render failed for $screen, $dpi" }
               $image = [Drawing.Bitmap]::FromFile($bmp)
               try { $image.Save("$PWD/screens/$screen-$dpi.png",[Drawing.Imaging.ImageFormat]::Png) } finally { $image.Dispose() }

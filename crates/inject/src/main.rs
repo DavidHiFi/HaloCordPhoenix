@@ -867,7 +867,17 @@ mod windows {
                std::process::exit(2);
             }
          }
+         // Setup moved the install out of the folder `--from` names.
+         let from = args
+            .next_if(|arg| arg == "--from")
+            .and_then(|_| args.next())
+            .map(|dir| PathBuf::from(dir).join(halocord_paths::LAUNCHER));
          let launcher = home.join(halocord_paths::LAUNCHER);
+         // The old shortcuts go first: an existing one is never rewritten.
+         if let Some(old) = &from {
+            let _ = crate::shortcuts::sync(old, &halocord_paths::legacy_launcher(&local), true);
+            repoint(old, &launcher);
+         }
          // HaloCordPhoenix-Setup.exe runs this windowless and reports a
          // failure itself, so it gets an exit code rather than a dialog.
          if crate::shortcuts::sync(&launcher, &halocord_paths::legacy_launcher(&local), false).is_err() {
@@ -1552,6 +1562,20 @@ mod windows {
    /// Match the executable at the start, never a path mentioned in an argument.
    fn names(command: &str, launcher: &Path) -> bool {
       command_exe(command).is_some_and(|(exe, _)| crate::discord::same_path(Path::new(exe), launcher))
+   }
+
+   /// Points the start-at-login entries and `discord://` link that start `old`
+   /// at `new`, after the install moved folders.
+   fn repoint(old: &Path, new: &Path) {
+      let names_old = [RUN_VALUE, LEGACY_RUN_VALUE, "Discord", "DiscordPTB", "DiscordCanary", "DiscordDevelopment", "DiscordPhoenix"];
+      for (key, name) in names_old.map(|name| (RUN_KEY, name)).into_iter().chain([(LINK_KEY, "")]) {
+         if let Some(command) = read_value(key, name)
+            && names(&command, old)
+            && let Some((_, args)) = command_exe(&command)
+         {
+            let _ = write_value(key, name, &format!("\"{}\"{args}", new.display()));
+         }
+      }
    }
 
    #[cfg(test)]

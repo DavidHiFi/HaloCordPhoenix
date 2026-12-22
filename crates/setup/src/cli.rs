@@ -8,6 +8,7 @@ use std::{
       self,
       Write as _,
    },
+   path::Path,
 };
 
 use crate::{
@@ -24,6 +25,9 @@ const HELP: &str = r"HaloCordPhoenix-Setup.exe [command]
   --check <target>            Show the selected build without installing.
   --install <target>          Download, verify and install the selected build.
   --install --quiet           Install the build bundled with this Setup.
+  --install --quiet --dir <folder>
+                              Install into, or move to, a HaloCordPhoenix
+                              folder inside that one.
   --repair                    Reapply the build bundled with this Setup.
   --remove                    Remove HaloCord for this Windows user.
   --help                      Show these commands.
@@ -57,6 +61,31 @@ pub enum Command<'a> {
    Repair,
    List,
    Help,
+}
+
+/// Splits `--dir <folder>` off the arguments.
+pub fn take_dir(mut args: Vec<String>) -> Result<(Vec<String>, Option<String>), &'static str> {
+   let Some(at) = args.iter().position(|arg| arg == "--dir") else {
+      return Ok((args, None));
+   };
+   if args.get(at + 1).is_none_or(|dir| dir.is_empty() || dir.starts_with("--")) {
+      return Err("--dir needs a folder.");
+   }
+   let dir = args.remove(at + 1);
+   args.remove(at);
+   if args.iter().any(|arg| arg == "--dir") {
+      return Err("Use --dir once.");
+   }
+   Ok((args, Some(dir)))
+}
+
+/// Only installing the bundled build, with or without the window, takes a folder.
+pub const fn takes_dir(command: &Command<'_>) -> bool {
+   matches!(
+      command,
+      Command::Gui { task: Task::Install, channels: false, .. }
+         | Command::Bundled { task: Task::Install, .. }
+   )
 }
 
 pub fn parse(args: &[String]) -> Result<Command<'_>, &'static str> {
@@ -214,7 +243,7 @@ pub fn invalid(message: &str) -> i32 {
    2
 }
 
-pub fn run(command: Command<'_>) -> i32 {
+pub fn run(command: Command<'_>, dir: Option<&Path>) -> i32 {
    connect_output();
    let (result, log_label, cleanup) = match command {
       Command::Gui { .. } => unreachable!("GUI commands are handled by the desktop entry point"),
@@ -224,7 +253,7 @@ pub fn run(command: Command<'_>) -> i32 {
          } else {
             "Uninstall"
          };
-         (actions::run(task), Some(label), cleanup)
+         (actions::run(task, dir), Some(label), cleanup)
       },
       Command::Install(target) => {
          (
@@ -233,7 +262,7 @@ pub fn run(command: Command<'_>) -> i32 {
             false,
          )
       },
-      Command::Repair => (actions::run(Task::Install), Some("Repair"), false),
+      Command::Repair => (actions::run(Task::Install, None), Some("Repair"), false),
       Command::Check(target) => (check(target), None, false),
       Command::List => (list(), None, false),
       Command::Help => (Ok(HELP.into()), None, false),
@@ -300,6 +329,20 @@ mod tests {
       ] {
          let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
          assert_eq!(parse(&args), Ok(expected), "{args:?}");
+      }
+   }
+
+   #[test]
+   fn a_folder_only_goes_with_installing() {
+      let owned = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+      let (rest, dir) = take_dir(owned(&["--install", "--dir", r"D:\Games", "--quiet"])).unwrap();
+      assert_eq!(dir.as_deref(), Some(r"D:\Games"));
+      assert!(takes_dir(&parse(&rest).unwrap()));
+      for args in [vec!["--repair"], vec!["--uninstall"], vec!["--check-updates"], vec!["--install", "stable"]] {
+         assert!(!takes_dir(&parse(&owned(&args)).unwrap()), "{args:?}");
+      }
+      for args in [vec!["--dir"], vec!["--dir", "--quiet"], vec!["--dir", "a", "--dir", "b"]] {
+         assert!(take_dir(owned(&args)).is_err(), "{args:?}");
       }
    }
 

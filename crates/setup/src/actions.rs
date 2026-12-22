@@ -2,7 +2,11 @@
 
 use std::{
    env,
-   path::PathBuf,
+   ffi::OsStr,
+   path::{
+      Path,
+      PathBuf,
+   },
    sync::Mutex,
 };
 
@@ -45,7 +49,7 @@ pub fn version() -> &'static str {
    if VERSION.is_empty() { concat!("v", env!("CARGO_PKG_VERSION")) } else { VERSION }
 }
 
-/// `%LOCALAPPDATA%\HaloCordPhoenix`.
+/// The install folder: `%LOCALAPPDATA%\HaloCordPhoenix` or the chosen one.
 pub fn folder() -> PathBuf {
    system::local().map_or_else(|_| PathBuf::from(halocord_paths::HOME), |local| halocord_paths::home(&local))
 }
@@ -59,7 +63,13 @@ pub fn intact() -> bool {
    payload().matches(&folder())
 }
 
-pub fn run(task: Task) -> Result<String, String> {
+/// Whether the install folder is somewhere other than the default.
+pub fn custom_folder() -> bool {
+   system::local().is_ok_and(|local| folder() != halocord_paths::default_home(&local))
+}
+
+/// `target` is a newly chosen install folder, which only installing uses.
+pub fn run(task: Task, target: Option<&Path>) -> Result<String, String> {
    // Serialize Setup processes, including installs from the in-client banner.
    // An open handle is released on a crash as well as normal exit.
    use std::os::windows::fs::OpenOptionsExt as _;
@@ -73,7 +83,7 @@ pub fn run(task: Task) -> Result<String, String> {
       return Err("HaloCord changed while the update was downloading. Check again.".into());
    }
    match task {
-      Task::Install => install(),
+      Task::Install => install(target),
       Task::Uninstall => uninstall(),
    }
 }
@@ -82,20 +92,48 @@ pub fn open() -> std::io::Result<()> {
    system::open(&folder())
 }
 
-fn install() -> Result<String, String> {
+fn install(target: Option<&Path>) -> Result<String, String> {
    let local = system::local().map_err(|err| err.to_string())?;
-   let dir = halocord_paths::home(&local);
+   let old = halocord_paths::home(&local);
+   let dir = target.filter(|dir| !files::same_folder(dir, &old)).map_or_else(|| old.clone(), Path::to_path_buf);
+   let moving = dir != old;
    let me = env::current_exe().map_err(|err| format!("Setup couldn't find itself: {err}"))?;
+   // Refuse an unsuitable folder before anything is downloaded.
+   if moving {
+      files::usable(&dir, &old)?;
+   }
    if payload().is_empty() {
       return Err("This copy of Setup is incomplete. Download the Windows release again.".into());
    }
    crate::discord::ensure(&local, LAUNCHER)?;
-   files::install(&dir, &payload(), &me).map_err(|err| {
-      format!("Couldn't put the files in {}: {err}\n\nClose Discord and try again.", dir.display())
-   })?;
+   // Puts a moved install back where it was, so a failed move changes nothing.
+   let undo = || {
+      if moving && files::relocate(&dir, &old).is_ok() {
+         let _ = halocord_paths::choose(&local, &old);
+      }
+   };
+   if moving {
+      files::relocate(&old, &dir)?;
+      if let Err(err) = halocord_paths::choose(&local, &dir) {
+         undo();
+         return Err(format!("Couldn't remember {}: {err}", dir.display()));
+      }
+   }
+   if let Err(err) = files::install(&dir, &payload(), &me) {
+      undo();
+      return Err(format!(
+         "Couldn't put the files in {}: {err}\n\nClose Discord and try again.",
+         dir.display()
+      ));
+   }
    // The launcher moves Sunbird's folder across, then makes the Start menu
-   // and Desktop shortcuts. It exits 2 when the shortcuts fail.
-   let shortcuts = match system::run_launcher(&dir, &["--shortcuts"]) {
+   // and Desktop shortcuts. It exits 2 when the shortcuts fail. `--from`
+   // repoints what still starts the launcher in the folder just left.
+   let mut args = vec![OsStr::new("--shortcuts")];
+   if moving {
+      args.extend([OsStr::new("--from"), old.as_os_str()]);
+   }
+   let shortcuts = match system::run_launcher(&dir, &args) {
       Ok(0) => None,
       Ok(code) => Some(format!("the launcher exited with code {code}")),
       Err(err) => Some(err.to_string()),
@@ -149,6 +187,11 @@ fn uninstall() -> Result<String, String> {
    }
    system::delete_entry(system::UNINSTALL_KEY)
       .map_err(|err| format!("The files are gone, but the Settings > Apps entry stayed ({err})."))?;
+   // A chosen folder that still holds personal files stays remembered, so
+   // installing again goes back to them. An emptied one is forgotten.
+   if !dir.exists() {
+      let _ = halocord_paths::choose(&local, &halocord_paths::default_home(&local));
+   }
    Ok("HaloCord is removed. Discord, your login, plugins and settings are still in place."
       .into())
 }

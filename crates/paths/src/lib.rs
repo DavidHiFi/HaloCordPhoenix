@@ -72,10 +72,57 @@ pub fn upstream_updates() -> bool {
       || std::env::var_os("SUNBIRD_SITE").is_some_and(|value| !value.is_empty())
 }
 
-/// `%LOCALAPPDATA%\HaloCordPhoenix`.
+/// The file beside the default install folder that names the chosen one.
+pub const CHOICE: &str = "HaloCordPhoenix.folder";
+
+/// The install folder: `%LOCALAPPDATA%\HaloCordPhoenix`, or the one chosen in
+/// Setup.
 #[must_use]
 pub fn home(local: &Path) -> PathBuf {
+   chosen(local).unwrap_or_else(|| default_home(local))
+}
+
+/// `%LOCALAPPDATA%\HaloCordPhoenix`.
+#[must_use]
+pub fn default_home(local: &Path) -> PathBuf {
    local.join(HOME)
+}
+
+/// Uninstalling deletes the install folder, so [`CHOICE`] is only followed
+/// when it names a full path to a folder called [`HOME`].
+fn chosen(local: &Path) -> Option<PathBuf> {
+   let text = fs::read_to_string(local.join(CHOICE)).ok()?;
+   let dir = PathBuf::from(text.trim_start_matches('\u{feff}').trim());
+   (dir.is_absolute() && is_home_name(&dir)).then_some(dir)
+}
+
+fn is_home_name(dir: &Path) -> bool {
+   dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case(HOME))
+}
+
+/// The install folder for a folder the user picked: a [`HOME`] folder inside
+/// it, or the pick itself when it is already called that.
+#[must_use]
+pub fn folder_in(picked: &Path) -> PathBuf {
+   if is_home_name(picked) { picked.to_path_buf() } else { picked.join(HOME) }
+}
+
+/// Remembers `dir` as the install folder. The default one needs no file.
+pub fn choose(local: &Path, dir: &Path) -> io::Result<()> {
+   let file = local.join(CHOICE);
+   if dir == default_home(local) {
+      return match fs::remove_file(file) {
+         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+         _ => Ok(()),
+      };
+   }
+   match dir.to_str() {
+      Some(text) if dir.is_absolute() && is_home_name(dir) => {
+         fs::create_dir_all(local)?;
+         fs::write(file, text)
+      },
+      _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "that folder can't be used")),
+   }
 }
 
 /// `%LOCALAPPDATA%\Sunbird`.
@@ -299,6 +346,36 @@ mod tests {
       write(&dir.join("themes/mocha.css"), ":root{}");
       write(&dir.join("_old/launcher.conf"), "older");
       write(&dir.join("cache/icons/a.png"), "png");
+   }
+
+   #[test]
+   fn a_chosen_folder_is_remembered_and_forgotten() {
+      let scratch = Scratch::new("choice");
+      let local = scratch.0.join("local");
+      let default = local.join(HOME);
+      assert_eq!(home(&local), default);
+
+      let dir = folder_in(&scratch.0.join("games"));
+      assert_eq!(dir, scratch.0.join("games").join(HOME));
+      assert_eq!(folder_in(&dir), dir, "no HaloCordPhoenix inside another");
+      choose(&local, &dir).unwrap();
+      assert_eq!(home(&local), dir);
+      assert_eq!(launcher(&local), dir.join(LAUNCHER));
+
+      choose(&local, &default).unwrap();
+      assert_eq!(home(&local), default);
+      assert!(!local.join(CHOICE).exists());
+   }
+
+   #[test]
+   fn a_folder_uninstall_could_wrongly_delete_is_ignored() {
+      let scratch = Scratch::new("unsafe-choice");
+      let local = scratch.0.join("local");
+      assert!(choose(&local, &scratch.0.join("Documents")).is_err());
+      for text in ["", "HaloCordPhoenix", scratch.0.to_str().unwrap()] {
+         write(&local.join(CHOICE), text);
+         assert_eq!(home(&local), local.join(HOME), "{text:?}");
+      }
    }
 
    #[test]

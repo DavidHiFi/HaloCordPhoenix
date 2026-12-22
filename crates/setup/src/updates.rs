@@ -443,6 +443,15 @@ impl Release {
       if !self.matches(&bytes) {
          return Err("The download did not match GitHub's SHA-256. Nothing was installed.".into());
       }
+      // A Setup from before folders could be chosen would install a second copy
+      // in the default one. A newer one carries the choice file's name.
+      let choice = halocord_paths::CHOICE.as_bytes();
+      if actions::custom_folder() && !bytes.windows(choice.len()).any(|part| part == choice) {
+         return Err(
+            "That build is too old for your chosen folder. Pick another channel. Nothing was changed."
+               .into(),
+         );
+      }
       let stamp = SystemTime::now()
          .duration_since(SystemTime::UNIX_EPOCH)
          .unwrap_or_default()

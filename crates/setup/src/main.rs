@@ -4,6 +4,8 @@
 //! - No arguments: the Setup window (install, or update and uninstall).
 //! - `--help`: prompt-free install, repair, removal and published build
 //!   commands.
+//! - `--dir <folder>`: install into a `HaloCordPhoenix` folder inside that
+//!   one, moving an existing install there.
 //! - `--render <file.bmp> <screen> [dpi]`: draws a screen to a bitmap without
 //!   showing anything, for screenshots and checks.
 
@@ -13,6 +15,7 @@
 #[cfg(windows)] mod cli;
 #[cfg(windows)] mod discord;
 mod files;
+#[cfg(windows)] mod picker;
 #[cfg(windows)] mod system;
 #[cfg(windows)] mod ui;
 #[cfg(windows)] mod updates;
@@ -53,6 +56,17 @@ fn main() {
       }
    }
 
+   let (args, dir) = match cli::take_dir(args) {
+      Ok(split) => split,
+      Err(message) => std::process::exit(cli::invalid(message)),
+   };
+   // `--dir <folder>` installs into a HaloCordPhoenix folder inside it.
+   let target = match dir.as_ref().map(std::path::absolute) {
+      Some(Ok(dir)) => Some(halocord_paths::folder_in(&dir)),
+      Some(Err(_)) => std::process::exit(cli::invalid("--dir needs a folder.")),
+      None => None,
+   };
+
    if args.first().is_some_and(|arg| arg == "--render") {
       let out = args.get(1).map_or("setup.bmp", String::as_str);
       let screen = match args.get(2).map(String::as_str) {
@@ -63,6 +77,8 @@ fn main() {
          Some("done") => Screen::Done(Task::Install),
          Some("removed") => Screen::Done(Task::Uninstall),
          Some("failed") => Screen::Failed(Task::Uninstall),
+         Some("move") => Screen::Move,
+         Some("badfolder") => Screen::BadFolder,
          _ => Screen::Install,
       };
       let dpi = args.get(3).and_then(|dpi| dpi.parse().ok()).unwrap_or(96);
@@ -79,10 +95,11 @@ fn main() {
              untouched."
                .into()
          },
+         Screen::BadFolder => r"D:\Games\HaloCordPhoenix already has other files in it. Pick an empty folder.".into(),
          _ => "Discord is still using phoenix.dll. Close Discord, then uninstall again.".into(),
       };
       std::process::exit(i32::from(
-         ui::render(screen, dpi, &message, Path::new(out)).is_err(),
+         ui::render(screen, dpi, &message, target, Path::new(out)).is_err(),
       ));
    }
 
@@ -90,13 +107,16 @@ fn main() {
       Ok(command) => command,
       Err(message) => std::process::exit(cli::invalid(message)),
    };
+   if target.is_some() && !cli::takes_dir(&command) {
+      std::process::exit(cli::invalid("--dir only works when installing this Setup's own build."));
+   }
    let cli::Command::Gui {
       task,
       channels,
       cleanup,
    } = command
    else {
-      std::process::exit(cli::run(command));
+      std::process::exit(cli::run(command, target.as_deref()));
    };
    if task == Task::Uninstall
       && system::hand_over(&actions::folder(), &args).is_ok_and(|handed_over| handed_over)
@@ -115,6 +135,6 @@ fn main() {
       },
       Task::Install => Screen::Install,
    };
-   ui::show(screen);
+   ui::show(screen, target);
    actions::finish(cleanup);
 }

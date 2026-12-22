@@ -6,7 +6,10 @@ use std::{
    ffi::c_void,
    fs,
    io,
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    ptr,
    sync::{
       Mutex,
@@ -23,7 +26,9 @@ use crate::{
       self,
       Task,
    },
-   system::wide,
+   files,
+   picker,
+   system::{self, wide},
    updates::{self, Channel, Release},
 };
 
@@ -335,6 +340,10 @@ pub enum Screen {
    Downloading,
    UpdateError,
    Uninstall,
+   /// Asks before moving an install to the newly picked folder.
+   Move,
+   /// The picked folder can't take an install.
+   BadFolder,
    Busy(Task),
    Done(Task),
    Failed(Task),
@@ -346,6 +355,8 @@ enum Action {
    Go(Screen),
    Check(Channel),
    Download,
+   Pick,
+   Back,
    Open,
    Close,
 }
@@ -361,6 +372,9 @@ struct State {
    screen:    Screen,
    installed: Option<String>,
    release:   Option<Release>,
+   folder:    String,
+   /// A newly picked folder that installing will move to.
+   target:    Option<PathBuf>,
    message:   String,
    hover:     Option<usize>,
    pressed:   Option<usize>,
@@ -389,6 +403,7 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
       Screen::Install => {
          &[
             ("Install", Action::Run(Task::Install), Look::Primary),
+            ("Change folder", Action::Pick, Look::Plain),
             ("Check updates", Action::Go(Screen::Channels), Look::Plain),
             ("Close", Action::Close, Look::Plain),
          ]
@@ -397,6 +412,7 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
          &[
             ("Check updates", Action::Go(Screen::Channels), Look::Primary),
             ("Repair", Action::Go(Screen::Repair), Look::Plain),
+            ("Move folder", Action::Pick, Look::Plain),
             ("Uninstall", Action::Go(Screen::Uninstall), Look::Plain),
          ]
       },
@@ -404,6 +420,18 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
          &[
             ("Repair", Action::Run(Task::Install), Look::Primary),
             ("Back", Action::Go(Screen::Update), Look::Plain),
+         ]
+      },
+      Screen::Move => {
+         &[
+            ("Move", Action::Run(Task::Install), Look::Primary),
+            ("Back", Action::Back, Look::Plain),
+         ]
+      },
+      Screen::BadFolder => {
+         &[
+            ("Pick another", Action::Pick, Look::Primary),
+            ("Back", Action::Back, Look::Plain),
          ]
       },
       Screen::Channels => {
@@ -462,23 +490,27 @@ fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
 }
 
 fn words(state: &State) -> (String, String) {
+   let folder = &state.folder;
+   let goes = state.target.as_ref().map_or_else(|| folder.clone(), |dir| dir.display().to_string());
    let mine = actions::version();
    match state.screen {
       Screen::Install => {
          (
             "Install HaloCord".into(),
-            "Installs HaloCord for your Windows account. No admin rights needed.\n\n\
-             Setup downloads Discord Phoenix (about 230 MB) if needed. Regular Discord stays separate. \
-             Discord decides which accounts have Phoenix access."
-               .into(),
+            format!(
+               "Installs HaloCord for your Windows account. No admin rights needed.\n\
+                Folder: {goes}\n\n\
+                Setup downloads Discord Phoenix (about 230 MB) if needed. Regular Discord stays separate. \
+                Discord decides which accounts have Phoenix access."
+            ),
          )
       },
       Screen::Update => {
          (
             "Manage HaloCord".into(),
             format!(
-               "Installed: {}\n\nCheck for a newer build, repair this installation, or uninstall HaloCord. \
-                Your plugins, settings and Discord login stay in place.",
+               "Installed: {}\nFolder: {folder}\n\nCheck for a newer build, repair, move or uninstall \
+                HaloCord. Your plugins, settings and Discord login stay in place.",
                state
                   .installed
                   .as_deref()
@@ -528,11 +560,20 @@ fn words(state: &State) -> (String, String) {
                .into(),
          )
       },
+      Screen::Move => {
+         (
+            "Move HaloCord?".into(),
+            format!(
+               "From: {folder}\nTo: {goes}\n\nClose Discord first. Your plugins, settings and \
+                login stay."
+            ),
+         )
+      },
+      Screen::BadFolder => ("Pick another folder".into(), state.message.clone()),
       Screen::Busy(Task::Install) => {
          (
             "Installing".into(),
-            "Setting up HaloCord. If needed, Setup downloads Discord Phoenix (about 230 MB)."
-               .into(),
+            format!("Setting up HaloCord in {goes}. If needed, Setup downloads Discord Phoenix (about 230 MB)."),
          )
       },
       Screen::Busy(Task::Uninstall) => ("Uninstalling".into(), "Removing HaloCord.".into()),
@@ -693,7 +734,7 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
 
    let (title, body) = words(state);
    let body_color = match state.screen {
-      Screen::Uninstall | Screen::Failed(_) | Screen::UpdateError => themed(RED, 8),
+      Screen::Uninstall | Screen::Failed(_) | Screen::UpdateError | Screen::BadFolder => themed(RED, 8),
       Screen::Done(_) | Screen::Current => themed(GREEN, 8),
       _ => ink,
    };
@@ -852,16 +893,23 @@ fn act(hwnd: Hwnd, index: usize) {
          }
          redraw(hwnd);
       },
-      Action::Run(task) => {
+      Action::Pick => pick(hwnd),
+      Action::Back => {
          with_state(|state| {
-            state.screen = Screen::Busy(task);
-            state.hover = None;
-            state.pressed = None;
-            state.focus = 0;
+            state.target = None;
+            show_screen(state, home_screen(state));
          });
          redraw(hwnd);
+      },
+      Action::Run(task) => {
+         let target = with_state(|state| {
+            show_screen(state, Screen::Busy(task));
+            state.target.clone()
+         })
+         .flatten();
+         redraw(hwnd);
          thread::spawn(move || {
-            let result = actions::run(task);
+            let result = actions::run(task, target.as_deref());
             if let Ok(mut slot) = RESULT.lock() {
                *slot = Some((task, result));
             }
@@ -870,6 +918,55 @@ fn act(hwnd: Hwnd, index: usize) {
          });
       },
    }
+}
+
+fn show_screen(state: &mut State, screen: Screen) {
+   state.screen = screen;
+   state.focus = 0;
+   state.hover = None;
+   state.pressed = None;
+}
+
+/// Where the window rests: install, move to the picked folder, or update.
+fn home_screen(state: &State) -> Screen {
+   match (&state.installed, &state.target) {
+      (None, _) => Screen::Install,
+      (Some(_), Some(_)) => Screen::Move,
+      (Some(_), None) => Screen::Update,
+   }
+}
+
+fn pick(hwnd: Hwnd) {
+   let Some(picked) = picker::folder(hwnd) else {
+      return;
+   };
+   let current = actions::folder();
+   let dir = halocord_paths::folder_in(&picked);
+   let usable = files::usable(&dir, &current);
+   let moving = !files::same_folder(&dir, &current);
+   // The installed Setup can't move the folder it runs from, so a copy in
+   // %TEMP% opens on the confirm screen instead.
+   if usable.is_ok() && moving && actions::installed().is_some() {
+      let args = ["--dir".to_owned(), picked.to_string_lossy().into_owned()];
+      if system::hand_over(&current, &args).unwrap_or(false) {
+         // SAFETY: `hwnd` is our window.
+         unsafe { DestroyWindow(hwnd) };
+         return;
+      }
+   }
+   with_state(|state| {
+      match usable {
+         Ok(()) => {
+            state.target = moving.then_some(dir);
+            show_screen(state, home_screen(state));
+         },
+         Err(why) => {
+            state.message = why;
+            show_screen(state, Screen::BadFolder);
+         },
+      }
+   });
+   redraw(hwnd);
 }
 
 unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize {
@@ -1037,6 +1134,9 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
                   Ok(message) => {
                      state.message = message;
                      state.screen = Screen::Done(task);
+                     state.target = None;
+                     state.installed = actions::installed();
+                     state.folder = actions::folder().display().to_string();
                   },
                   Err(message) => {
                      state.message = message;
@@ -1086,12 +1186,31 @@ fn start_gdiplus() {
    unsafe { GdiplusStartup(&raw mut token, &raw const input, ptr::null_mut()) };
 }
 
-fn new_state(screen: Screen, dpi: u32) -> State {
+fn new_state(mut screen: Screen, dpi: u32, target: Option<PathBuf>) -> State {
+   let current = actions::folder();
+   let mut message = String::new();
+   let mut picked = None;
+   if let Some(dir) = target.filter(|dir| !files::same_folder(dir, &current)) {
+      match files::usable(&dir, &current) {
+         Ok(()) => {
+            picked = Some(dir);
+            if screen == Screen::Update {
+               screen = Screen::Move;
+            }
+         },
+         Err(why) => {
+            message = why;
+            screen = Screen::BadFolder;
+         },
+      }
+   }
    State {
       screen,
       installed: actions::installed(),
       release: None,
-      message: String::new(),
+      folder: current.display().to_string(),
+      target: picked,
+      message,
       hover: None,
       pressed: None,
       focus: 0,
@@ -1103,14 +1222,14 @@ fn new_state(screen: Screen, dpi: u32) -> State {
 }
 
 /// Shows the window and runs it until it closes.
-pub fn show(screen: Screen) {
+pub fn show(screen: Screen, target: Option<PathBuf>) {
    // SAFETY: plain Win32 window setup on this thread.
    unsafe {
       SetProcessDpiAwarenessContext(-4);
       start_gdiplus();
       let dpi = GetDpiForSystem();
       if let Ok(mut slot) = STATE.lock() {
-         *slot = Some(new_state(screen, dpi));
+         *slot = Some(new_state(screen, dpi, target));
       }
       let instance = GetModuleHandleW(ptr::null());
       let class = wide("HaloCordPhoenixSetup");
@@ -1167,9 +1286,15 @@ pub fn show(screen: Screen) {
 
 /// Draws `screen` into a 24-bit BMP at `dpi` without showing a window, for
 /// screenshots and checks. `message` fills the done and failed screens.
-pub fn render(screen: Screen, dpi: u32, message: &str, out: &Path) -> io::Result<()> {
+pub fn render(
+   screen: Screen,
+   dpi: u32,
+   message: &str,
+   target: Option<PathBuf>,
+   out: &Path,
+) -> io::Result<()> {
    start_gdiplus();
-   let mut state = new_state(screen, dpi);
+   let mut state = new_state(screen, dpi, target);
    state.message = message.to_owned();
    let (w, h) = (scale(WIDTH, dpi), scale(HEIGHT, dpi));
    let info = BitmapInfoHeader {
@@ -1239,6 +1364,8 @@ mod tests {
          Screen::Repair,
          Screen::Channels, Screen::Available, Screen::Current, Screen::Checking, Screen::Downloading, Screen::UpdateError,
          Screen::Uninstall,
+         Screen::Move,
+         Screen::BadFolder,
          Screen::Busy(Task::Install),
          Screen::Done(Task::Install),
          Screen::Done(Task::Uninstall),
@@ -1294,7 +1421,7 @@ mod tests {
    #[test]
    fn render_writes_a_bitmap() {
       let out = std::env::temp_dir().join(format!("hcp-setup-render-{}.bmp", std::process::id()));
-      render(Screen::Install, 96, "", &out).unwrap();
+      render(Screen::Install, 96, "", None, &out).unwrap();
       let bytes = fs::read(&out).unwrap();
       assert_eq!(&bytes[..2], b"BM");
       assert_eq!(i32::from_le_bytes(bytes[18..22].try_into().unwrap()), WIDTH);
