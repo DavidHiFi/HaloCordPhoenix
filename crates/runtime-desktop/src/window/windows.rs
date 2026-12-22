@@ -71,8 +71,8 @@ type WndProc = unsafe extern "system" fn(isize, u32, usize, isize) -> isize;
 type NotifyFn = unsafe extern "system" fn(u32, *mut c_void) -> i32;
 type CompositionFn = unsafe extern "system" fn(isize, *mut CompositionData) -> i32;
 
-const MOCHA_ICO: &[u8] = include_bytes!("halocord-mocha.ico");
-const GREEN_ICO: &[u8] = include_bytes!("halocord.ico");
+const HALO_ICO: &[u8] = include_bytes!("halocord.ico");
+const MOCHACORD_ICO: &[u8] = include_bytes!("mochacord.ico");
 
 /// GPUI's window class.
 const CLASS: &str = "Zed::Window";
@@ -412,6 +412,9 @@ static SHADE: AtomicU8 = AtomicU8::new(0);
 static TRAY_ON: AtomicBool = AtomicBool::new(false);
 /// The tray icon to show, or 0 for Discord's own.
 static TRAY_ICON: AtomicIsize = AtomicIsize::new(0);
+/// Set while this module is putting its icon on a window, so the `WM_SETICON`
+/// it sends does not ask for itself again.
+static SETTING_ICONS: AtomicBool = AtomicBool::new(false);
 static WORKER: AtomicU32 = AtomicU32::new(0);
 
 static STRIP: OnceLock<StripFn> = OnceLock::new();
@@ -1116,12 +1119,25 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          }
          ret
       },
+      WM_SETICON if !SETTING_ICONS.load(Ordering::Acquire) => {
+         let ret = forward();
+         // Someone, usually Discord, replaced the icon: put the chosen one
+         // back once this message is done.
+         post(POST_ICONS);
+         ret
+      },
       WM_DPICHANGED => {
          post(POST_ICONS);
          forward()
       },
-      WM_ACTIVATE
-      | WM_SHOWWINDOW
+      WM_ACTIVATE => {
+         post(POST_REFRESH);
+         // Discord can put its own icon back on a view change; the chosen
+         // one is put on again whenever the window is used.
+         post(POST_ICONS);
+         forward()
+      },
+      WM_SHOWWINDOW
       | WM_SETTINGCHANGE
       | WM_THEMECHANGED
       | WM_DWMCOMPOSITIONCHANGED
@@ -1479,8 +1495,8 @@ fn icon_file(config: &WindowConfig) -> Option<PathBuf> {
    let (name, bytes) = match config.icon {
       Icon::Discord => return None,
       Icon::Custom => return custom_icon(&config.icon_path),
-      Icon::Mocha => ("halocord-mocha.ico", MOCHA_ICO),
-      Icon::Green => ("halocord.ico", GREEN_ICO),
+      Icon::Halo => ("halocord.ico", HALO_ICO),
+      Icon::Mocha => ("mochacord.ico", MOCHACORD_ICO),
    };
    let dir = phoenix_runtime::state()?.home.join("icons");
    let path = dir.join(name);
@@ -1651,6 +1667,7 @@ fn set_icons_on(hwnd: isize, big: isize, small: isize) {
       SetClassLongPtrW(hwnd, GCLP_HICON, class_big);
       SetClassLongPtrW(hwnd, GCLP_HICONSM, class_small);
       let mut result = 0;
+      SETTING_ICONS.store(true, Ordering::Release);
       for (kind, icon) in [(ICON_BIG, big), (ICON_SMALL, small)] {
          SendMessageTimeoutW(
             hwnd,
@@ -1662,6 +1679,7 @@ fn set_icons_on(hwnd: isize, big: isize, small: isize) {
             &raw mut result,
          );
       }
+      SETTING_ICONS.store(false, Ordering::Release);
    }
 }
 
@@ -1836,10 +1854,12 @@ pub fn status() -> String {
 #[cfg(test)]
 mod tests {
    use super::{
+      HALO_ICO,
       HTBOTTOMRIGHT,
       HTCAPTION,
       HTCLIENT,
       HTCLOSE,
+      MOCHACORD_ICO,
       Msg,
       PeekMessageW,
       Point,
@@ -1854,6 +1874,21 @@ mod tests {
       wheel_delta,
       wide,
    };
+
+   #[test]
+   fn built_in_icons_carry_every_size() {
+      for bytes in [HALO_ICO, MOCHACORD_ICO] {
+         assert_eq!(&bytes[..4], [0, 0, 1, 0]);
+         let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+         assert!(count >= 9, "only {count} sizes");
+         // A zero width or height in a directory entry stands for 256.
+         let has_256 = (0..count).any(|at| {
+            let entry = 6 + at * 16;
+            bytes[entry] == 0 && bytes[entry + 1] == 0
+         });
+         assert!(has_256, "no 256 pixel picture");
+      }
+   }
 
    #[link(name = "user32")]
    unsafe extern "system" {

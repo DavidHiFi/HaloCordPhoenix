@@ -60,6 +60,8 @@ const APARTMENT_THREADED: u32 = 2;
 const INPROC_SERVER: u32 = 1;
 const MAX_PATH: usize = 260;
 const SHCNE_UPDATEITEM: i32 = 0x2000;
+const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+const SHCNF_IDLIST: u32 = 0;
 const SHCNF_PATHW: u32 = 5;
 
 /// `IShellLinkW`'s vtable, with the slots this does not call left as padding.
@@ -373,6 +375,13 @@ fn sync(config: &WindowConfig) {
    }
    if changed + failed > 0 {
       log::info!("window: {changed} shortcut icons changed, {failed} failed");
+   }
+   if changed > 0 {
+      // The shell keeps shortcut and taskbar icons in its cache; this makes
+      // it read them again instead of showing the old picture until a
+      // restart.
+      // SAFETY: asks the shell to reload its icons; it reads no pointers.
+      unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ptr::null(), ptr::null()) };
    }
 }
 
