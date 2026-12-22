@@ -15,6 +15,7 @@ use crate::{
    },
    window::{
       self,
+      Choice as _,
       Spinner,
    },
 };

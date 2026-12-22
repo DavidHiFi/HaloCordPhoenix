@@ -89,5 +89,17 @@ pub fn backdrop_blur(ix: &Index<'_>) -> Found<usize> {
       ix.func(start)
          .is_ok_and(|func| func.steps().iter().any(|step| matches!(step.op, Op::Call(_))))
    });
+   // One function boxes into the arena of the window being drawn and calls
+   // the other, which boxes into the spare arena.
+   let inner = boxers
+      .iter()
+      .copied()
+      .filter(|&start| {
+         ix.funcs(ix.call_sites(start))
+            .iter()
+            .any(|caller| caller.start != start && boxers.contains(&caller.start))
+      })
+      .collect::<Vec<_>>();
+   boxers.retain(|start| !inner.contains(start));
    one("BackdropBlurred::into_any_element", &boxers)
 }
