@@ -281,10 +281,13 @@ const DT_VCENTER: u32 = 0x04;
 const DT_SINGLELINE: u32 = 0x20;
 const DT_END_ELLIPSIS: u32 = 0x8000;
 const DT_NOPREFIX: u32 = 0x800;
+const DT_EDITCONTROL: u32 = 0x2000;
+/// Wraps long folder paths too, which have no spaces to break at.
+const BODY_FORMAT: u32 = DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
 
 /// Client size in 96-DPI pixels.
 const WIDTH: i32 = 568;
-const HEIGHT: i32 = 364;
+const HEIGHT: i32 = 404;
 const PAD: i32 = 28;
 const BUTTON_HEIGHT: i32 = 42;
 const FOOTER_HEIGHT: i32 = 86;
@@ -781,7 +784,7 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
       );
    }
-   text(dc, &body, body_rect(width, height, dpi), s(16), 400, body_color, DT_WORDBREAK | DT_END_ELLIPSIS);
+   text(dc, &body, body_rect(width, height, dpi), s(16), 400, body_color, BODY_FORMAT);
    for (i, (rect, (label, _, look))) in rects.iter().zip(buttons(state.screen)).enumerate() {
       let color = if state.contrast {
          button_ink
@@ -1379,6 +1382,44 @@ mod tests {
             assert!(rects.iter().all(|r| r.right - r.left >= scale(100, dpi)), "{screen:?} at {dpi}");
             assert!(rects.iter().all(|r| r.top - body.bottom >= scale(20, dpi)), "{screen:?} at {dpi}");
             assert!(rects.windows(2).all(|pair| pair[0].left > pair[1].right), "{screen:?} at {dpi}");
+         }
+      }
+   }
+
+   /// Text past the bottom of the panel is cut off, so measure it with a long folder.
+   #[test]
+   fn body_text_fits_the_panel() {
+      const DT_CALCRECT: u32 = 0x400;
+      let long = r"C:\Users\Alexandria-Montgomery\Documents\My Games and Apps\Chat\HaloCordPhoenix";
+      for screen in [
+         Screen::Install,
+         Screen::Update,
+         Screen::Repair,
+         Screen::Channels,
+         Screen::Uninstall,
+         Screen::Move,
+         Screen::Busy(Task::Install),
+      ] {
+         for dpi in [96, 120, 144, 192] {
+            let mut state = new_state(screen, dpi, None);
+            state.target = Some(PathBuf::from(long));
+            state.folder = long.to_owned();
+            state.installed = Some("2026.12.22.1852-7fc27621139a".to_owned());
+            let wide: Vec<u16> = words(&state).1.encode_utf16().collect();
+            let room = body_rect(scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
+            let mut need = Rect { bottom: room.top + 10_000, ..room };
+            let font = font(scale(16, dpi), 400);
+            let format = BODY_FORMAT | DT_CALCRECT | DT_NOPREFIX;
+            // SAFETY: a memory DC and font owned here and freed below.
+            unsafe {
+               let dc = CreateCompatibleDC(0);
+               let old = SelectObject(dc, font);
+               DrawTextW(dc, wide.as_ptr(), wide.len() as i32, &raw mut need, format);
+               SelectObject(dc, old);
+               DeleteObject(font);
+               DeleteDC(dc);
+            }
+            assert!(need.bottom <= room.bottom, "{screen:?} at {dpi}: {}px over", need.bottom - room.bottom);
          }
       }
    }
