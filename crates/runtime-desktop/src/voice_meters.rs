@@ -696,7 +696,9 @@ fn wanted() -> bool {
 }
 
 /// Takes the sampler's reading, on its thread, and says when the next is due.
-fn heard(levels: &[Level], own: Own) -> Option<Duration> {
+fn heard(levels: &[Level], mut own: Own) -> Option<Duration> {
+   // Nobody hears an account that told them it is muted.
+   own.muted |= crate::own_voice::silent();
    let wanted = wanted();
    let levels = if wanted { levels } else { &[] };
    let now = now_ms();

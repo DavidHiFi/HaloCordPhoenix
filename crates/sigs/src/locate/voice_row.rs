@@ -256,6 +256,207 @@ pub fn tile_picture(ix: &Index<'_>) -> Found<TilePicture> {
    })
 }
 
+/// The functions that decide how a person's own voice state looks, which
+/// `own_voice` answers for the account itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VoiceLook {
+   /// Picks a call tile's icon: `(app, channel, channel id, user id, muted,
+   /// deafened)`, the last two bytes on the stack.
+   pub tile_icons: usize,
+   /// Picks a row's icons: `(out, &voice row, locally muted, ..)`.
+   pub row_icons:  usize,
+   /// Whether someone speaks: `(user id) -> bool`.
+   pub speaking:   usize,
+   /// The user id in the voice row.
+   pub user:       usize,
+   /// The byte saying they muted themselves.
+   pub muted:      usize,
+   /// The byte saying they deafened themselves.
+   pub deafened:   usize,
+}
+
+/// Finds [`VoiceLook`] from the row's and the call tile's own calls.
+pub fn voice_look(ix: &Index<'_>) -> Found<VoiceLook> {
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
+   let row = voice_row(ix)?;
+   let tile = call_tile(ix)?.func;
+   let row_func = ix.func(row.func)?;
+   let row_steps = row_func.steps();
+   let slot = isize::try_from(row.user).map_err(|err| err.to_string())?;
+   let (row_icons, muted, deafened) = icon_chooser(ix)?;
+   Ok(VoiceLook {
+      tile_icons: tile_icons(ix, &ix.func(tile)?.steps())?,
+      row_icons,
+      speaking: speaking(ix, &row_steps, slot, tile)?,
+      user: row_user_field(ix, &row_steps, slot)?,
+      muted,
+      deafened,
+   })
+}
+
+/// The call tile's one call handed two bytes on the stack, which it reads from
+/// the voice state as whether the user muted and deafened themselves:
+///
+/// ```text
+/// mov al,[rdi+11h];  mov cl,[rdi+12h]
+/// mov [rsp+28h],cl;  mov [rsp+20h],al
+/// mov r9,[rbp+user]; call tile_icons
+/// ```
+fn tile_icons(ix: &Index<'_>, steps: &[Step]) -> Found<usize> {
+   /// How many steps before the call its arguments are set in.
+   const WITHIN: usize = 12;
+   let user = ix.isa.arg(3).ok_or("no fourth argument register")?;
+   let found = direct_calls(steps, 0)
+      .filter_map(|at| {
+         let from = direct_calls(&steps[..at], at.saturating_sub(WITHIN))
+            .last()
+            .map_or_else(|| at.saturating_sub(WITHIN), |before| before + 1);
+         let set = &steps[from..at];
+         let byte = |slot: isize| {
+            let stored = set.iter().position(|step| {
+               matches!(step.op, Op::Store { base, offset, size: 1, .. }
+                  if base == ix.isa.sp() && offset == slot)
+            })?;
+            let Op::Store {
+               value: Value::Reg(reg),
+               ..
+            } = set[stored].op
+            else {
+               return None;
+            };
+            set[..stored].iter().rev().find_map(|step| {
+               match step.op {
+                  Op::Load {
+                     reg: to,
+                     base,
+                     offset,
+                     size: 1,
+                  } if to == reg => Some((base, offset)),
+                  _ => None,
+               }
+            })
+         };
+         let ((from_muted, muted), (from_deafened, deafened)) = (byte(0x20)?, byte(0x28)?);
+         let keyed = set
+            .iter()
+            .any(|step| frame_load(step).is_some_and(|(reg, _)| reg == user));
+         match steps[at].op {
+            Op::Call(callee) if keyed && from_muted == from_deafened && deafened == muted + 1 => {
+               Some(callee)
+            },
+            _ => None,
+         }
+      })
+      .collect::<Vec<_>>();
+   one("call tile's icon choice", &found)
+}
+
+/// The function choosing between the mute and deafen icons, and the voice
+/// row's bytes it reads. Each own switch joins the server's in turn:
+///
+/// ```text
+/// mov dl,[row+muted];     or dl,cl
+/// mov dl,[row+deafened];  or dl,cl
+/// ```
+fn icon_chooser(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
+   let funcs = ix
+      .literal(b"VOICE_CHANNEL_DEAFENED")
+      .and(&ix.literal(b"SERVER_DEAFENED"))
+      .and(&ix.literal(b"LOCAL_MUTED"));
+   crate::locate::one_decoded("voice icon choice", funcs, |func| {
+      let steps = func.steps();
+      let row = ix.isa.arg(1).ok_or("no second argument register")?;
+      let kept = steps
+         .iter()
+         .take(PROLOGUE)
+         .find_map(|step| {
+            match step.op {
+               Op::Move { dst, src } if src == row => Some(dst),
+               _ => None,
+            }
+         })
+         .ok_or("the voice row is not kept")?;
+      let own = steps
+         .windows(2)
+         .filter_map(|pair| {
+            let Op::Load {
+               base,
+               offset,
+               size: 1,
+               ..
+            } = pair[0].op
+            else {
+               return None;
+            };
+            // `or r8,r8`, both ways round.
+            let joined = matches!(
+               ix.image.read(pair[1].at, usize::from(pair[1].len)),
+               Some(&[0x08 | 0x0A, modrm]) if modrm >= 0xC0
+            );
+            (base == kept && joined).then(|| usize::try_from(offset).ok())?
+         })
+         .collect::<Vec<_>>();
+      match own[..] {
+         [muted, deafened] if deafened == muted + 1 => Ok((func.start, muted, deafened)),
+         _ => Err(format!("the voice row's own switches are read at {own:x?}")),
+      }
+   })
+}
+
+/// The function the row asks about its user that the tile asks too, through a
+/// helper of its own.
+fn speaking(ix: &Index<'_>, row: &[Step], slot: isize, tile: usize) -> Found<usize> {
+   let first = ix.isa.arg(0).ok_or("no first argument register")?;
+   let mut found = direct_calls(row, 0)
+      .filter_map(|at| {
+         let Op::Call(callee) = row[at].op else {
+            return None;
+         };
+         let set = setter_of(ix, row, at, first)?;
+         (frame_load(&row[set]) == Some((first, slot))).then_some(callee)
+      })
+      .filter(|&callee| {
+         ix.func(callee).is_ok_and(|func| {
+            func
+               .callers()
+               .iter()
+               .any(|helper| helper.callers().iter().any(|caller| caller.start == tile))
+         })
+      })
+      .collect::<Vec<_>>();
+   found.sort_unstable();
+   found.dedup();
+   one("speaking check", &found)
+}
+
+/// Where the voice row keeps the user id the row render puts in `slot`.
+fn row_user_field(ix: &Index<'_>, steps: &[Step], slot: isize) -> Found<usize> {
+   let (stored, reg) = steps
+      .iter()
+      .enumerate()
+      .find_map(|(at, step)| {
+         frame_store(step)
+            .filter(|&(_, to)| to == slot)
+            .map(|(reg, _)| (at, reg))
+      })
+      .ok_or("the voice row's user id is not kept")?;
+   setter_of(ix, steps, stored, reg)
+      .and_then(|at| {
+         match steps[at].op {
+            Op::Load {
+               base,
+               offset,
+               size: 8,
+               ..
+            } if base != RBP => usize::try_from(offset).ok(),
+            _ => None,
+         }
+      })
+      .ok_or_else(|| "the voice row's user id is not read from the row".to_owned())
+}
+
 /// How far behind its jump the picture's path may note that it is no camera.
 const CAMERA_WITHIN: usize = 200;
 

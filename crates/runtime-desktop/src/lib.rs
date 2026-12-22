@@ -155,11 +155,15 @@ mod typing_dots;
 mod user_link;
 mod user_panel;
 #[cfg(all(windows, x86_desktop))]
+mod own_voice;
+#[cfg(all(windows, x86_desktop))]
 mod voice_meters;
 #[cfg(x86_desktop)]
 mod voice_panel;
 #[cfg(all(windows, x86_desktop))]
 mod voice_rows;
+#[cfg(all(windows, x86_desktop))]
+mod tile_hover;
 #[cfg(all(windows, x86_desktop))]
 mod voice_tiles;
 mod user_volume;
@@ -679,6 +683,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    // After the two above, whose hooks the meters draw through.
    #[cfg(all(windows, x86_desktop))]
    feature("voice_rows", || voice_rows::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("own_voice", || own_voice::install(&image, &ix));
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "macos")]
    feature("krisp", || krisp::install(&image));

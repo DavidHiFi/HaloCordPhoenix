@@ -407,6 +407,12 @@ pub static TILE_PICTURE: Locator<phoenix_sigs::locate::voice_row::TilePicture> =
    Locator::new("voice_row::picture", |ix| {
       phoenix_sigs::locate::voice_row::tile_picture(ix)
    });
+/// How a person's own voice state looks, which `own_voice` answers.
+#[cfg(x86_desktop)]
+pub static VOICE_LOOK: Locator<phoenix_sigs::locate::voice_row::VoiceLook> =
+   Locator::new("voice_row::look", |ix| {
+      phoenix_sigs::locate::voice_row::voice_look(ix)
+   });
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
@@ -516,6 +522,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &CALL_TILE,
       #[cfg(x86_desktop)]
       &TILE_PICTURE,
+      #[cfg(x86_desktop)]
+      &VOICE_LOOK,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
    ];

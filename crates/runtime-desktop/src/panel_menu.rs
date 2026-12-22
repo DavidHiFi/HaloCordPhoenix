@@ -14,6 +14,7 @@ use std::{
    collections::HashMap,
    ffi::c_void,
    panic,
+   ptr,
    sync::{
       Mutex,
       OnceLock,
@@ -144,26 +145,13 @@ fn lock<T>(slot: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// Follows the pointer over `div`, the account button `id` of plugin
 /// `owner` labeled `label`. Runs each frame the button is built.
 pub fn track(div: &mut RawDiv, id: u64, owner: &str, label: &str) {
-   let Some(moves) = MOVES.get() else {
+   if !ready() {
       return;
-   };
+   }
    lock(&BUTTONS)
       .get_or_insert_with(HashMap::new)
       .insert(id, (owner.to_owned(), label.to_owned()));
-   let Some(interactivity) = modal::interactivity(div) else {
-      return;
-   };
-   // SAFETY: `interactivity` is the div's live `Interactivity`, and `push` is
-   // Discord's own push for its mouse-move listeners. The listener is
-   // zero-sized, so GPUI never reads or frees its data, the button's id,
-   // which is never 0.
-   unsafe {
-      std::mem::transmute::<usize, PushFn>(moves.push)(
-         interactivity.add(moves.listeners).cast::<c_void>(),
-         id as *mut u8,
-         &raw const MOVE_VTBL,
-      );
-   }
+   hear_moves(div, id, &MOVE_VTBL);
 }
 
 static MOVE_VTBL: RcFnVtbl = RcFnVtbl::zst(on_move as *const c_void);
@@ -185,7 +173,47 @@ pub unsafe fn bounds_of(hitbox: *const c_void) -> Option<[f32; 4]> {
    bounds.iter().all(|v| v.is_finite()).then_some(bounds)
 }
 
-fn inside([x, y]: [f32; 2], [left, top, width, height]: [f32; 4]) -> bool {
+/// Hands every pointer move in the window to `heard`, with `data`, `div`'s
+/// own bounds and where the pointer is. `heard` is an `Fn::call` for a
+/// zero-sized closure and reads its arguments with [`moved_to`].
+pub fn hear_moves(div: &mut RawDiv, data: u64, heard: &'static RcFnVtbl) {
+   let (Some(moves), Some(interactivity)) = (MOVES.get(), modal::interactivity(div)) else {
+      return;
+   };
+   // SAFETY: `interactivity` is the div's live `Interactivity`, and `push` is
+   // Discord's own push for its mouse-move listeners. The listener is
+   // zero-sized, so GPUI never reads or frees `data`, which is never 0.
+   unsafe {
+      std::mem::transmute::<usize, PushFn>(moves.push)(
+         interactivity.add(moves.listeners).cast::<c_void>(),
+         data as *mut u8,
+         ptr::from_ref(heard),
+      );
+   }
+}
+
+/// Where a pointer move ended and the bounds of the element hearing it, in
+/// window pixels, once per move.
+///
+/// # Safety
+/// `event` and `hitbox` are the live ones GPUI handed a mouse-move listener.
+pub unsafe fn moved_to(
+   event: *const u8,
+   phase: u8,
+   hitbox: *const c_void,
+) -> Option<([f32; 2], [f32; 4])> {
+   let moves = MOVES.get().filter(|_| phase == modal::PHASE_CAPTURE)?;
+   // SAFETY: per this function's contract, at the offset `sigs` decoded.
+   unsafe {
+      let position = event
+         .add(moves.position)
+         .cast::<[f32; 2]>()
+         .read_unaligned();
+      Some((position, bounds_of(hitbox)?))
+   }
+}
+
+pub fn inside([x, y]: [f32; 2], [left, top, width, height]: [f32; 4]) -> bool {
    (left..left + width).contains(&x) && (top..top + height).contains(&y)
 }
 
@@ -200,24 +228,11 @@ unsafe fn on_move(
    _app: *mut u8,
 ) {
    let _ = panic::catch_unwind(|| {
-      let Some(moves) = MOVES.get().filter(|_| phase == modal::PHASE_CAPTURE) else {
+      // SAFETY: GPUI's own arguments.
+      let Some((position, bounds)) = (unsafe { moved_to(event, phase, hitbox) }) else {
          return;
       };
       let id = data as u64;
-      // SAFETY: GPUI passes the live event and the button's hitbox, read at
-      // the offsets `sigs` decoded.
-      let (position, bounds) = unsafe {
-         (
-            event
-               .add(moves.position)
-               .cast::<[f32; 2]>()
-               .read_unaligned(),
-            bounds_of(hitbox),
-         )
-      };
-      let Some(bounds) = bounds else {
-         return;
-      };
       let now = gpui::now_ms();
       let mut hover = lock(&HOVER);
       let held = hover.as_ref().is_some_and(|held| held.id == id);
@@ -291,7 +306,7 @@ fn watch(count: u64) {
 
 /// The system cursor in screen pixels, read only.
 #[cfg(windows)]
-fn cursor() -> Option<[i32; 2]> {
+pub fn cursor() -> Option<[i32; 2]> {
    #[link(name = "user32")]
    unsafe extern "system" {
       fn GetCursorPos(point: *mut [i32; 2]) -> i32;
@@ -302,7 +317,7 @@ fn cursor() -> Option<[i32; 2]> {
 }
 
 #[cfg(not(windows))]
-const fn cursor() -> Option<[i32; 2]> {
+pub const fn cursor() -> Option<[i32; 2]> {
    None
 }
 

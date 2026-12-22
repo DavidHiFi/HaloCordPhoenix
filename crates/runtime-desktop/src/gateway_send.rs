@@ -136,13 +136,18 @@ unsafe extern "C" fn start_send_detour(
             return;
          }
          match observe_send(text) {
-            SendAction::Pass => {},
+            SendAction::Pass => {
+               #[cfg(all(windows, x86_desktop))]
+               crate::own_voice::sent(text);
+            },
             SendAction::Drop => {
                // SAFETY: msg.payload is owned by start_send and will not be forwarded.
                unsafe { free_host_vec(&mut msg.payload, installed) };
                dropped = true;
             },
             SendAction::Replace(new_json) => {
+               #[cfg(all(windows, x86_desktop))]
+               crate::own_voice::sent(&new_json);
                // SAFETY: msg.payload is an owned host String.
                unsafe { replace_host_string(&mut msg.payload, new_json.as_bytes(), installed) };
             },

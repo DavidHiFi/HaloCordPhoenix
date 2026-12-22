@@ -1319,6 +1319,27 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "own voice look",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            let found = voice_row::voice_look(ix)?;
+            Ok(format!(
+               "tile icons {}, row icons {}, speaking {}, user {:#x}, muted {:#x}, deafened {:#x}",
+               hookable(ix, found.tile_icons)?,
+               hookable(ix, found.row_icons)?,
+               hookable(ix, found.speaking)?,
+               found.user,
+               found.muted,
+               found.deafened
+            ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "mouse move",
       families: DESKTOP,
       run:      |ix| {

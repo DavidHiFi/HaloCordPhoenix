@@ -32,6 +32,7 @@ use crate::{
       self,
       Band,
    },
+   tile_hover,
    voice_meters::{
       self,
       Along,
@@ -56,7 +57,8 @@ use crate::{
 /// out), `ring` (`box` or `picture`, what lights up), `c1` and `c2` (its
 /// colors, `RRGGBB`), `hover` (`1` draws a line around the tile under the
 /// pointer), `deaf` (`1` keeps the light while the account is deafened), and
-/// `avatar` and `banner`, paths on Discord's CDN without an extension.
+/// `avatar` and `banner`, paths on Discord's CDN without an extension, and
+/// `play` (`hover`, `always` or `never`, when an animated banner moves).
 pub const SPEC: &str = "sunbird:call-tile?";
 
 const CDN: &str = "https://cdn.discordapp.com/";
@@ -70,6 +72,8 @@ const SMALLEST: f32 = 8.0;
 const HOVER: f32 = 2.0;
 /// A banner's width over its height until its own is known: Discord's 5:2.
 const BANNER: f32 = 2.5;
+/// The widest an animated banner is fetched, since every frame of it is kept.
+const MOVING: f32 = 512.0;
 /// Banners whose shape is kept before the oldest are forgotten.
 const RATIOS_KEPT: usize = 256;
 
@@ -102,6 +106,14 @@ enum Lit {
    Picture,
 }
 
+/// When an animated banner plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Play {
+   Hover,
+   Always,
+   Never,
+}
+
 /// How a plugin wants someone's tile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -116,6 +128,7 @@ pub struct Look {
    hover:  bool,
    avatar: Option<String>,
    banner: Option<String>,
+   play:   Play,
 }
 
 impl Look {
@@ -136,6 +149,7 @@ impl Look {
          hover:  false,
          avatar: None,
          banner: None,
+         play:   Play::Hover,
       };
       for (key, value) in text
          .strip_prefix(SPEC)?
@@ -166,6 +180,13 @@ impl Look {
             "hover" => look.hover = value == "1",
             "avatar" => look.avatar = path(value),
             "banner" => look.banner = path(value),
+            "play" => {
+               look.play = match value {
+                  "always" => Play::Always,
+                  "never" => Play::Never,
+                  _ => Play::Hover,
+               };
+            },
             _ => {},
          }
       }
@@ -254,12 +275,21 @@ fn address(path: &str, px: f32) -> String {
       .into_iter()
       .find(|&size| f32::from(size) >= px)
       .unwrap_or(1024);
-   let ext = if path.rsplit('/').next().is_some_and(|hash| hash.starts_with("a_")) {
-      "gif"
-   } else {
-      "png"
-   };
+   let ext = if animated(path) { "gif" } else { "png" };
    format!("{CDN}{path}.{ext}?size={size}")
+}
+
+/// Whether `path`'s picture is an animated one.
+fn animated(path: &str) -> bool {
+   path
+      .rsplit('/')
+      .next()
+      .is_some_and(|hash| hash.starts_with("a_"))
+}
+
+/// The address of `path`'s picture standing still.
+fn still(path: &str, px: f32) -> String {
+   address(path, px).replacen(".gif?", ".png?", 1)
 }
 
 /// `banner`'s width over its height, or [`BANNER`] until it is known. The
@@ -447,14 +477,33 @@ fn layer(look: &Look, user: u64, picture: Picture, width: f32, height: f32) -> O
       // ever grows past the tile until the real one is read.
       let size = covering(width, height, ratio(banner));
       let mut back = block(size)?;
-      let source = address(banner, size[0]);
+      let source = still(banner, size[0]);
       let _ = gpui::push_any(&mut back, &mut gpui::image_any(&source, size[0], size[1], 0.0)?);
-      let holder = cover(gpui::v_stack(0.0)?, row, col, |s| {
-         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
-         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
-         s.lengths(&s.at.corner_radii, gpui::gpui_px(look.corner));
-      });
+      let clipped = || {
+         Some(cover(gpui::v_stack(0.0)?, row, col, |s| {
+            s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+            s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+            s.lengths(&s.at.corner_radii, gpui::gpui_px(look.corner));
+         }))
+      };
+      let mut holder = clipped()?;
+      let moves = animated(banner) && look.play != Play::Never;
+      if moves && look.play == Play::Hover {
+         tile_hover::track(&mut holder, user);
+      }
       layer = gpui::push_div(layer, gpui::push_div(holder, back));
+      // Over the still one, which shows until the first frame is in.
+      if moves
+         && (look.play == Play::Always || tile_hover::over(user))
+         && let Some(playing) = gpui::moving_image(
+            &address(banner, size[0].min(MOVING)),
+            &format!("halocord-banner-{user}"),
+            size[0],
+            size[1],
+         )
+      {
+         layer = gpui::push_div(layer, gpui::push_div(clipped()?, playing));
+      }
    }
    let mut square = block([picture.side; 2])?;
    if look.lit == Lit::Picture
@@ -761,7 +810,7 @@ mod tests {
    fn a_look_reads_back() {
       let look = asks(
          "corner=16&radius=12&zoom=90&at=top-left&hide=1&ring=picture&c1=89B4FA&c2=CBA6F7&hover=1&\
-          deaf=1&avatar=avatars/1/a_b2&banner=banners/1/c3",
+          deaf=1&avatar=avatars/1/a_b2&banner=banners/1/c3&play=always",
       );
       assert!(close(look.corner, 16.0) && close(look.radius, 0.12) && close(look.zoom, 0.9));
       assert_eq!(look.at, Spot::at(Along::Start, Along::Start));
@@ -769,6 +818,9 @@ mod tests {
       assert_eq!(look.glow.colors, [0xFF89_B4FA, 0xFFCB_A6F7]);
       assert_eq!(look.avatar.as_deref(), Some("avatars/1/a_b2"));
       assert_eq!(look.banner.as_deref(), Some("banners/1/c3"));
+      assert_eq!(look.play, Play::Always);
+      assert_eq!(asks("").play, Play::Hover);
+      assert_eq!(asks("play=never").play, Play::Never);
    }
 
    #[test]
@@ -822,6 +874,16 @@ mod tests {
          address("embed/avatars/3", 270.0),
          "https://cdn.discordapp.com/embed/avatars/3.png"
       );
+   }
+
+   #[test]
+   fn a_resting_banner_stands_still() {
+      assert!(animated("banners/1/a_9ad5") && !animated("banners/a_1/9ad5"));
+      assert_eq!(
+         still("banners/1/a_9ad5", 600.0),
+         "https://cdn.discordapp.com/banners/1/a_9ad5.png?size=1024"
+      );
+      assert_eq!(still("banners/1/b", 300.0), address("banners/1/b", 300.0));
    }
 
    #[test]

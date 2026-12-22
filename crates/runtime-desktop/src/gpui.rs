@@ -2613,6 +2613,7 @@ struct ImgSymbols {
    new:       ImgNew,
    into_any:  ImgIntoAnyFn,
    style_box: usize,
+   size:      usize,
 }
 
 type RawImg = Scratch<{ layout::IMG_CAP }>;
@@ -2700,6 +2701,7 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
       new,
       into_any: unsafe { std::mem::transmute::<usize, ImgIntoAnyFn>(into_any) },
       style_box: found.style_box,
+      size: found.size,
    };
    let _ = IMG.set(symbols);
    log::info!("desktop gpui: resolved Img builders {found:x?}");
@@ -2714,6 +2716,67 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
 
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
 fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
+   image_with(source, [width, height, radius], |_| {})
+}
+
+/// [`image_any`] that plays, filling a block of its own. GPUI steps a
+/// picture's frames only under an element id, which `Img` keeps in the same
+/// `Interactivity` a `Div` does, so the block is given `id` and the two are
+/// exchanged. `None` where they can't be.
+#[cfg(all(windows, x86_desktop))]
+pub fn moving_image(source: &str, id: &str, width: f32, height: f32) -> Option<RawDiv> {
+   let sym = SYMBOLS.get()?;
+   let img = IMG.get()?;
+   let len = sym.layout.div.interactivity_size;
+   if !crate::modal::supports_div_id() {
+      return None;
+   }
+   let mut block = raw_div()?;
+   let [wide, high] = [gpui_px(width), gpui_px(height)];
+   style_div(&mut block, |s| {
+      s.length(s.at.size[0], wide);
+      s.length(s.at.size[1], high);
+      s.float(s.at.flex_shrink, 0.0);
+   });
+   crate::modal::set_div_id(&mut block, id);
+   let held = crate::modal::interactivity(&mut block)?;
+   // SAFETY: the block's own live style, whose box its `Interactivity` holds.
+   let style = unsafe { (sym.div_style_mut)(&raw mut block) }.addr();
+   // SAFETY: `held` is the block's live `Interactivity` of `len` bytes.
+   let words = unsafe { slice::from_raw_parts(held, len) };
+   let at = inline_at(words, style, img.style_box, img.size)?;
+   let mut any = image_with(source, [wide, high, gpui_px(0.0)], |built| {
+      // SAFETY: both are whole `Interactivity`s of `len` bytes, apart from one
+      // another, which move as bytes: `inline_at` keeps the second inside the
+      // `Img`.
+      unsafe { ptr::swap_nonoverlapping(held, built.as_mut_ptr().add(at), len) };
+   })?;
+   push_any(&mut block, &mut any).then_some(block)
+}
+
+/// Where an element of `size` bytes keeps its `Interactivity`, whose bytes in
+/// another element are `words`, from where each keeps its boxed style: at
+/// `style_box` here, and there in the one word that is `style`.
+fn inline_at(words: &[u8], style: usize, style_box: usize, size: usize) -> Option<usize> {
+   let mut held = words
+      .chunks_exact(size_of::<usize>())
+      .enumerate()
+      .filter(|(_, word)| **word == style.to_ne_bytes())
+      .map(|(index, _)| index * size_of::<usize>());
+   let (Some(within), None) = (held.next(), held.next()) else {
+      return None;
+   };
+   let at = style_box.checked_sub(within)?;
+   (at + words.len() <= size).then_some(at)
+}
+
+/// An `Img` of an encoded width, height and corner radius, handed to `finish`
+/// before it becomes an `AnyElement`.
+fn image_with(
+   source: &str,
+   [width, height, radius]: [u64; 3],
+   finish: impl FnOnce(&mut RawImg),
+) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -2750,6 +2813,7 @@ fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<Raw
       s.lengths(&s.at.corner_radii, radius);
       s.float(s.at.flex_shrink, 0.0);
    }
+   finish(&mut built);
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    // SAFETY: moves the `Img` into a 32-byte `AnyElement`.
    unsafe {
