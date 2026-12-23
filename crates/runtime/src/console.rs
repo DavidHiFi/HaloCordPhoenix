@@ -2,6 +2,10 @@
 
 use std::{
    collections::VecDeque,
+   fmt::{
+      self,
+      Write as _,
+   },
    sync::{
       Mutex,
       PoisonError,
@@ -19,6 +23,8 @@ use log::{
 };
 
 const REDACTED: &str = "[redacted]";
+const MAX_LINE_BYTES: usize = 16 * 1024;
+const OVERSIZED: &str = "[log message exceeded 16 KiB. Log a shorter summary.]";
 
 const CAPACITY: usize = 200;
 
@@ -62,17 +68,70 @@ pub fn url_encoded(text: &str) -> String {
       .collect()
 }
 
-fn scrub(mut line: String) -> String {
-   for secret in SECRETS
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .iter()
-   {
-      if line.contains(secret.as_str()) {
-         line = line.replace(secret.as_str(), REDACTED);
+#[derive(Default)]
+struct LogText {
+   text:      String,
+   too_large: bool,
+}
+
+impl fmt::Write for LogText {
+   fn write_str(&mut self, part: &str) -> fmt::Result {
+      if part.len() > MAX_LINE_BYTES - self.text.len() {
+         self.too_large = true;
+         return Err(fmt::Error);
+      }
+      self.text.push_str(part);
+      Ok(())
+   }
+}
+
+fn format_line(args: fmt::Arguments<'_>) -> Result<String, &'static str> {
+   let mut output = LogText::default();
+   let result = output.write_fmt(args);
+   // A prefix could contain part of a secret split at the size limit.
+   if output.too_large {
+      return Err(OVERSIZED);
+   }
+   result.map_err(|_| "[could not format log message]")?;
+   Ok(output.text)
+}
+
+fn scrub(line: String, secrets: &[String]) -> Result<String, &'static str> {
+   // Find all matches in the original text. Replacing one secret first can
+   // break an overlapping match and expose the rest of the other secret.
+   // Allocate the match table only when the line contains a secret.
+   let mut ends = Vec::new();
+   for secret in secrets {
+      let mut from = 0;
+      while let Some(offset) = line[from..].find(secret) {
+         let start = from + offset;
+         if ends.is_empty() {
+            ends.resize(line.len(), 0);
+         }
+         ends[start] = ends[start].max(start + secret.len());
+         // Advance by one character so this secret can also overlap itself.
+         from = line.ceil_char_boundary(start + 1);
       }
    }
-   line
+   if ends.is_empty() {
+      return Ok(line);
+   }
+
+   let mut output = LogText::default();
+   let mut covered_until = 0;
+   for (start, end) in ends.into_iter().enumerate().filter(|&(_, end)| end > 0) {
+      if start >= covered_until {
+         output
+            .write_str(&line[covered_until..start])
+            .and_then(|()| output.write_str(REDACTED))
+            .map_err(|_| OVERSIZED)?;
+      }
+      covered_until = covered_until.max(end);
+   }
+   output
+      .write_str(&line[covered_until..])
+      .map_err(|_| OVERSIZED)?;
+   Ok(output.text)
 }
 
 static PROBLEMS: AtomicU32 = AtomicU32::new(0);
@@ -99,7 +158,14 @@ impl<L: Log> Log for Tee<L> {
       if record.level() <= log::Level::Warn {
          PROBLEMS.fetch_add(1, Ordering::Relaxed);
       }
-      let text = scrub(record.args().to_string());
+      let text = format_line(*record.args())
+         .and_then(|line| {
+            scrub(
+               line,
+               &SECRETS.lock().unwrap_or_else(PoisonError::into_inner),
+            )
+         })
+         .unwrap_or_else(str::to_owned);
       self.0.log(
          &Record::builder()
             .args(format_args!("{text}"))
@@ -192,4 +258,115 @@ pub fn lines() -> Vec<Line> {
       .rev()
       .cloned()
       .collect()
+}
+
+#[cfg(test)]
+mod tests {
+   use std::sync::Mutex;
+
+   use log::{
+      Level,
+      Log,
+      Metadata,
+      Record,
+   };
+
+   use super::{
+      MAX_LINE_BYTES,
+      OVERSIZED,
+      Tee,
+      format_line,
+      lines,
+      scrub,
+      url_encoded,
+   };
+
+   #[test]
+   fn format_keeps_multiline_utf8_at_the_byte_limit() {
+      let text = format!("init\n{}", "é".repeat((MAX_LINE_BYTES - 6) / 2));
+      let line = format_line(format_args!("{text}!")).unwrap();
+      assert_eq!(line.len(), MAX_LINE_BYTES);
+      assert_eq!(line, format!("{text}!"));
+   }
+
+   #[test]
+   fn format_omits_the_whole_message_when_a_secret_crosses_the_limit() {
+      let prefix = "x".repeat(MAX_LINE_BYTES - 3);
+      let first = "abc";
+      let rest = "def";
+      assert_eq!(
+         format_line(format_args!("{prefix}{first}{rest}")),
+         Err(OVERSIZED)
+      );
+   }
+
+   #[test]
+   fn scrub_removes_raw_and_url_encoded_secret_values() {
+      let secret = "é/a?b".to_owned();
+      let encoded = url_encoded(&secret);
+      let line = format!("plugin: {secret}\nrequest: ?token={encoded}");
+      assert_eq!(
+         scrub(line, &[secret, encoded]).unwrap(),
+         "plugin: [redacted]\nrequest: ?token=[redacted]"
+      );
+   }
+
+   #[test]
+   fn scrub_covers_overlapping_secrets_in_either_order() {
+      for secrets in [["private-α", "α-suffix"], ["α-suffix", "private-α"]] {
+         assert_eq!(
+            scrub(
+               "before private-α-suffix after".to_owned(),
+               &secrets.map(str::to_owned)
+            )
+            .unwrap(),
+            "before [redacted] after"
+         );
+      }
+   }
+
+   #[test]
+   fn scrub_covers_a_secret_that_overlaps_itself() {
+      assert_eq!(
+         scrub("before ééé after".to_owned(), &["éé".to_owned()]).unwrap(),
+         "before [redacted] after"
+      );
+   }
+
+   #[test]
+   fn scrub_bounds_expansion_from_redaction_markers() {
+      let line = "a ".repeat(MAX_LINE_BYTES / 2);
+      assert_eq!(scrub(line, &["a".to_owned()]), Err(OVERSIZED));
+   }
+
+   #[test]
+   fn tee_sends_only_the_oversize_notice_to_the_sink_and_console() {
+      #[derive(Default)]
+      struct Sink {
+         text: Mutex<String>,
+      }
+
+      impl Log for Sink {
+         fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+         }
+
+         fn log(&self, record: &Record<'_>) {
+            *self.text.lock().unwrap() = record.args().to_string();
+         }
+
+         fn flush(&self) {}
+      }
+
+      let logger = Tee(Sink::default());
+      let payload = "x".repeat(MAX_LINE_BYTES);
+      logger.log(
+         &Record::builder()
+            .level(Level::Info)
+            .args(format_args!("private fixture {payload}"))
+            .build(),
+      );
+      assert_eq!(logger.0.text.into_inner().unwrap(), OVERSIZED);
+      assert!(lines().iter().any(|line| line.text == OVERSIZED));
+   }
 }

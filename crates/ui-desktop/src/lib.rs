@@ -14,6 +14,10 @@
 #[cfg(windows)] mod windows;
 #[cfg(windows)] pub use windows::clipboard_text;
 #[cfg(windows)] pub use windows::rewrite_toasts;
+#[cfg(windows)] pub use windows::{
+   GPU_PREFERENCE_MOST,
+   set_gpu_preference,
+};
 
 use std::{
    path::PathBuf,
@@ -141,7 +145,7 @@ impl TrayAction {
          Self::CopyUrl => {
             let url = (config.devtools_url)();
             if copy(&url).is_ok() {
-               Os::notify("Sunbird", &format!("Copied {url}"));
+               Os::notify("HaloCord Phoenix", &format!("Copied {url}"));
             }
          },
          Self::OpenPlugins => {
@@ -390,12 +394,12 @@ pub struct Pick {
 
 impl Pick {
    pub const PLUGIN: Self = Self {
-      title:      "Install Sunbird Plugin (.js, .wasm)",
-      label:      "Sunbird Plugins",
+      title:      "Install HaloCord Phoenix Plugin (.js, .wasm)",
+      label:      "HaloCord Phoenix Plugins",
       extensions: &["js", "wasm"],
    };
    pub const THEME: Self = Self {
-      title:      "Import Sunbird Theme (.css, .json)",
+      title:      "Import HaloCord Phoenix Theme (.css, .json)",
       label:      "Themes",
       extensions: &["css", "json"],
    };
@@ -606,7 +610,7 @@ pub fn progress(progress: &Progress<'_>) -> bool {
 pub fn toast(message: &str) {
    log::info!("[toast] {message}");
    if !in_app(message, None) {
-      Os::notify("Sunbird", message);
+      Os::notify("HaloCord Phoenix", message);
    }
 }
 
@@ -622,7 +626,7 @@ pub fn notify(title: &str, body: Option<&str>) {
       _ => {
          log::info!("[notify] {title}");
          if !in_app(title, None) {
-            Os::notify("Sunbird", title);
+            Os::notify("HaloCord Phoenix", title);
          }
       },
    }
@@ -687,7 +691,7 @@ mod tests {
 
    #[test]
    fn dashboard_html_is_embedded() {
-      assert!(DASHBOARD_HTML.contains("<title>Sunbird"));
+      assert!(DASHBOARD_HTML.contains("<title>HaloCord Phoenix"));
       assert!(DASHBOARD_HTML.contains("/eval"));
       assert!(DASHBOARD_HTML.contains("/logs"));
    }

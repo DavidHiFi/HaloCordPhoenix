@@ -23,6 +23,7 @@ use std::{
 
 use phoenix_hook::image::Image;
 use phoenix_runtime::{
+   BannerJump,
    BannerPicture,
    BannerSpec,
    ButtonSpec,
@@ -266,6 +267,17 @@ impl Recorder {
             .rev()
             .find(|(known, ..)| *known == slot)
             .map(|(_, label, id)| (*id, label.clone()))
+      })
+   }
+
+   pub fn button_labels(&self, slot: MountSlot) -> Vec<String> {
+      self.with(|state| {
+         state
+            .buttons
+            .iter()
+            .filter(|(known, ..)| *known == slot)
+            .map(|(_, label, _)| label.clone())
+            .collect()
       })
    }
 
@@ -521,8 +533,12 @@ impl Platform for Recorder {
       body: Option<&str>,
       _sticky: bool,
       _picture: Option<BannerPicture<'_>>,
+      jump: Option<BannerJump>,
    ) {
-      record(format!("banner {plugin:?} {title:?} {body:?}"));
+      match jump {
+         Some(jump) => record(format!("banner {plugin:?} {title:?} {body:?} {jump:?}")),
+         None => record(format!("banner {plugin:?} {title:?} {body:?}")),
+      }
       let banner = (title.to_owned(), body.unwrap_or_default().to_owned());
       self.with(|state| state.banners.push(banner));
    }
@@ -534,6 +550,7 @@ impl Platform for Recorder {
          banner.body,
          banner.duration.is_none(),
          banner.picture,
+         None,
       );
       Ok(())
    }
@@ -797,11 +814,29 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
+      if !self.asked("memory_in_use", "memory_in_use".to_owned()) {
+         return Err(UiRefusal::Failed);
+      }
+      Ok(256 << 20)
+   }
+
    fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
       if !self.asked("seconds_since_input", "seconds_since_input".to_owned()) {
          return Err(UiRefusal::NotOnThisPlatform);
       }
       Ok(0)
+   }
+
+   fn host_state(&self, name: &str) -> Option<String> {
+      if !self.asked("host_state", format!("host_state {name}")) {
+         return None;
+      }
+      match name {
+         "window-focused" => Some("true".to_owned()),
+         "system-theme" => Some("dark".to_owned()),
+         _ => None,
+      }
    }
 
    fn double_taps(&self, on: bool) -> Result<(), UiRefusal> {
@@ -827,7 +862,7 @@ impl Platform for Recorder {
       Ok(Vec::new())
    }
 
-   fn set_look(&self, id: u64, look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, _plugin: &str, id: u64, look: &Look) -> Result<(), LookError> {
       if !self.asked("set_look", format!("set_look {id:?} {look:?}")) {
          return Err(LookError::NotOnThisPlatform);
       }

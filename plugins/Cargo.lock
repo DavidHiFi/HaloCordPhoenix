@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "member-count"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -299,7 +299,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "message-latency"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "new-guild-settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "no-blocked-messages"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "no-reply-mention"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "notification-volume"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]

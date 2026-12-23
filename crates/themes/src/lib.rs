@@ -5,6 +5,7 @@
 
 pub mod aliases;
 pub mod color;
+pub mod community;
 pub mod css;
 pub mod glass;
 pub mod import;

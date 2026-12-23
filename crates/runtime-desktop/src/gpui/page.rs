@@ -72,7 +72,10 @@ pub(super) fn render(
          catalog::render_tab(b, column, &installed, ui, search)
       },
       Tab::Themes => themes::render_tab(b, column),
-      Tab::General => general::render_tab(b, column),
+      Tab::General => match &ui.health {
+         Some(snapshot) => snapshot.render(b, column),
+         None => general::render_tab(b, column),
+      },
       Tab::Updater => b.push_div(column, general::updater_card(b)),
    };
 
@@ -84,7 +87,7 @@ pub(super) fn render(
 /// and the two actions that matter everywhere.
 fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    let total = all.len();
-   let enabled = all.iter().filter(|plugin| plugin.state.is_on()).count();
+   let enabled = all.iter().filter(|plugin| matches!(plugin.state, phoenix_runtime::PluginState::On)).count();
    let counts = if total == 0 {
       format!("v{RELEASE} · No plugins installed yet")
    } else {
@@ -97,14 +100,14 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    // The styled lines need optional symbols; a build without them still names
    // Sunbird and its version through the required text block.
    match (
-      b.text_line_weighted("Sunbird", b.theme.text, 24.0, Some(600.0)),
+      b.text_line_weighted("HaloCord", b.theme.text, 24.0, Some(600.0)),
       b.text_line(&counts, b.theme.muted, 14.0),
    ) {
       (Some(title), Some(sub)) => {
          names = b.push_div(names, title);
          names = b.push_div(names, sub);
       },
-      _ => names = b.push_div(names, b.text_block("Sunbird", &counts)),
+      _ => names = b.push_div(names, b.text_block("HaloCord", &counts)),
    }
    top = b.push_div(top, names);
 
@@ -131,7 +134,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
    // What is wrong or waiting. A healthy, current build shows no chips.
    let mut chips = b.h_row(8.0, false);
    let mut shown = false;
-   let failed = crate::health::snapshot().feature_failures().len();
+   let failed = crate::health::snapshot().patches.iter().filter(|p| p.error.is_some()).count();
    if failed > 0 {
       let plural = if failed == 1 { "patch" } else { "patches" };
       let label = format!("{failed} {plural} off on this Discord build");
@@ -218,6 +221,10 @@ pub(super) fn toolbar(
    }
 
    let mut row = b.h_row(10.0, true);
+   // The pickers plus the actions are wider than the page, so the actions
+   // fold onto their own line instead of running off the card.
+   const FLEX_WRAP: u8 = 1;
+   b.style_div(&mut row, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
    let mut menus = Vec::new();
    for dropdown in dropdowns {
       // Discord's own select, where this build has one.

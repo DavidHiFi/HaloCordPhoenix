@@ -52,6 +52,10 @@ pub enum Hold {
    QuickReactions(u8),
    SoundVolume(u8),
    GifQuality(u8),
+   GpuPreference(u8),
+   ViewerZoomSpeed(i16),
+   GifFavoritesFirst,
+   BlockKrisp,
    HiddenGift,
    HiddenCalls,
    HiddenRow(composer::Row),
@@ -68,10 +72,14 @@ pub enum Hold {
    AppLinks,
    VolumeBoost,
    AlwaysTrust,
+   TrustDomains,
+   TrustDownloads,
    OriginalImages,
+   FullImages,
    AdvancedPermissions,
    UploadButton,
    ViewerWheelZoom,
+   NoMosaic,
    SearchMessageActions,
 }
 
@@ -98,6 +106,10 @@ impl Hold {
          Self::QuickReactions(_) => "quick reactions",
          Self::SoundVolume(_) => "sound volume",
          Self::GifQuality(_) => "GIF requests",
+         Self::GpuPreference(_) => "graphics preference",
+         Self::ViewerZoomSpeed(_) => "media viewer zoom speed",
+         Self::GifFavoritesFirst => "GIF picker favorites",
+         Self::BlockKrisp => "Krisp",
          Self::HiddenGift => "gift button",
          Self::HiddenCalls => "DM call buttons",
          Self::HiddenRow(_) => "DM list rows",
@@ -113,11 +125,12 @@ impl Hold {
          Self::StreamerMode => "Streamer Mode",
          Self::AppLinks => "app links",
          Self::VolumeBoost => "user volume",
-         Self::AlwaysTrust => "link prompts",
-         Self::OriginalImages => "image size",
+         Self::AlwaysTrust | Self::TrustDomains | Self::TrustDownloads => "link prompts",
+         Self::OriginalImages | Self::FullImages => "image size",
          Self::AdvancedPermissions => "permissions view",
          Self::UploadButton => "upload button",
          Self::ViewerWheelZoom => "media viewer wheel",
+         Self::NoMosaic => "picture mosaic",
          Self::SearchMessageActions => "search result menu",
       }
    }
@@ -193,13 +206,15 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::AppLinks => true,
       Hold::VolumeBoost => crate::user_volume::ready(),
       #[cfg(all(windows, x86_desktop))]
-      Hold::AlwaysTrust => crate::link_trust::ready(),
+      Hold::AlwaysTrust | Hold::TrustDomains | Hold::TrustDownloads => {
+         crate::link_trust::ready()
+      },
       #[cfg(not(all(windows, x86_desktop)))]
-      Hold::AlwaysTrust => false,
+      Hold::AlwaysTrust | Hold::TrustDomains | Hold::TrustDownloads => false,
       #[cfg(all(windows, x86_desktop))]
-      Hold::OriginalImages => crate::image_size::ready(),
+      Hold::OriginalImages | Hold::FullImages => crate::image_size::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
-      Hold::OriginalImages => false,
+      Hold::OriginalImages | Hold::FullImages => false,
       #[cfg(all(windows, x86_desktop))]
       Hold::AdvancedPermissions => crate::advanced_permissions::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
@@ -209,9 +224,13 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::UploadButton => false,
       #[cfg(all(windows, x86_desktop))]
-      Hold::ViewerWheelZoom => crate::viewer_wheel::ready(),
+      Hold::ViewerWheelZoom | Hold::ViewerZoomSpeed(_) => crate::viewer_wheel::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
-      Hold::ViewerWheelZoom => false,
+      Hold::ViewerWheelZoom | Hold::ViewerZoomSpeed(_) => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::NoMosaic => crate::mosaic::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::NoMosaic => false,
       Hold::SearchMessageActions => crate::context_menu::supports_search(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
@@ -219,6 +238,20 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::GifQuality(_) => crate::gif_quality::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::GifQuality(_) => false,
+      #[cfg(windows)]
+      Hold::GpuPreference(level) => {
+         phoenix_ui_desktop::set_gpu_preference(level)
+            .inspect_err(|err| log::warn!("graphics preference: {err}"))
+            .is_ok()
+      },
+      #[cfg(not(windows))]
+      Hold::GpuPreference(_) => false,
+      #[cfg(all(windows, x86_desktop))]
+      Hold::GifFavoritesFirst => crate::gif_favorites::ready(),
+      #[cfg(all(windows, x86_desktop))]
+      Hold::BlockKrisp => crate::krisp_block::ready(),
+      #[cfg(not(all(windows, x86_desktop)))]
+      Hold::GifFavoritesFirst | Hold::BlockKrisp => false,
       Hold::HiddenGift => composer::hide_gift(true),
       Hold::Spotify(tweak) => spotify::acquire(tweak),
       Hold::AvatarViewer => avatar_viewer::ready(),
@@ -299,10 +332,14 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::AppLinks
          | Hold::VolumeBoost
          | Hold::AlwaysTrust
+         | Hold::TrustDomains
+         | Hold::TrustDownloads
          | Hold::OriginalImages
+         | Hold::FullImages
          | Hold::AdvancedPermissions
          | Hold::UploadButton
          | Hold::ViewerWheelZoom
+         | Hold::NoMosaic
          | Hold::SearchMessageActions
          | Hold::StreamQuality
          | Hold::SuperReactions
@@ -311,6 +348,10 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::NoF1
          | Hold::SoundVolume(_)
          | Hold::GifQuality(_)
+         | Hold::GpuPreference(_)
+         | Hold::ViewerZoomSpeed(_)
+         | Hold::GifFavoritesFirst
+         | Hold::BlockKrisp
          | Hold::HiddenCount(_)
          | Hold::CallIdleOff(_) => {},
       }
@@ -362,9 +403,17 @@ fn apply(held: &[Held]) {
    stream::unlock(held.iter().any(|entry| entry.hold == Hold::StreamQuality));
    super_reactions::enable(held.iter().any(|entry| entry.hold == Hold::SuperReactions));
    #[cfg(all(windows, x86_desktop))]
-   crate::link_trust::enable(held.iter().any(|entry| entry.hold == Hold::AlwaysTrust));
-   #[cfg(all(windows, x86_desktop))]
-   crate::image_size::enable(held.iter().any(|entry| entry.hold == Hold::OriginalImages));
+   {
+      let holds = |hold| held.iter().any(|entry| entry.hold == hold);
+      let both = holds(Hold::AlwaysTrust);
+      crate::link_trust::enable(
+         both || holds(Hold::TrustDomains),
+         both || holds(Hold::TrustDownloads),
+      );
+      crate::image_size::enable(holds(Hold::OriginalImages), holds(Hold::FullImages));
+      crate::gif_favorites::enable(holds(Hold::GifFavoritesFirst));
+      crate::krisp_block::enable(holds(Hold::BlockKrisp));
+   }
    #[cfg(all(windows, x86_desktop))]
    crate::advanced_permissions::enable(
       held.iter().any(|entry| entry.hold == Hold::AdvancedPermissions),
@@ -373,6 +422,12 @@ fn apply(held: &[Held]) {
    crate::upload_button::enable(held.iter().any(|entry| entry.hold == Hold::UploadButton));
    #[cfg(all(windows, x86_desktop))]
    crate::viewer_wheel::enable(held.iter().any(|entry| entry.hold == Hold::ViewerWheelZoom));
+   #[cfg(all(windows, x86_desktop))]
+   crate::viewer_wheel::set_speed(held.iter().rev().find_map(|entry| {
+      if let Hold::ViewerZoomSpeed(percent) = entry.hold { Some(percent) } else { None }
+   }));
+   #[cfg(all(windows, x86_desktop))]
+   crate::mosaic::enable(held.iter().any(|entry| entry.hold == Hold::NoMosaic));
    crate::context_menu::search_message_rows(
       held.iter().any(|entry| entry.hold == Hold::SearchMessageActions),
    );

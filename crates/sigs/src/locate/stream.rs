@@ -245,3 +245,63 @@ fn perk_offsets(ix: &Index<'_>, func: Func<'_>) -> Option<(u8, u8)> {
       _ => None,
    }
 }
+
+/// The function that copies the picked stream source out of the client
+/// state when a stream starts: the only caller of the apply function that
+/// writes the applied source markers (the channel at state `+0x65d0`, its
+/// kind byte at `+0x65d8`). The apply function is the one naming the source
+/// kinds in one string blob (`camera`, `prepicked`, ...). The pick function
+/// is told apart from the blob's other readers by reading the pick's source
+/// string at state `+0x1fb8`.
+///
+/// A plugin choosing a screen sets that source string just before this
+/// function runs (see `video_source` in runtime-desktop, which hooks it);
+/// the client command that starts a stream carries no source of its own.
+pub fn pick_apply(ix: &Index<'_>) -> Found<usize> {
+   let applied = ix
+      .literal(b"cameraprepicked")
+      .filter(|func| {
+         func.steps().iter().any(|step| {
+            matches!(step.op, Op::Store { offset: 0x65d0, size: 8, .. })
+         })
+      })
+      .one("stream source apply")?;
+   let pick = applied
+      .callers()
+      .filter(|func| {
+         func.steps().iter().any(|step| {
+            matches!(
+               step.op,
+               Op::Offset { offset: 0x1fb8, .. }
+                  | Op::CmpMem { offset: 0x1fb8, .. }
+                  | Op::Load { offset: 0x1fb8, .. }
+            )
+         })
+      })
+      .one("stream source pick")?;
+   Ok(pick.start)
+}
+
+/// Discord's Go Live start function, the one that logs "go live: preset
+/// allowed". Its third argument is the source id `String` it captures
+/// (`screen-handle:<monitor>`, ...); it writes what it shared back into the
+/// client state's pick at `+0x1fb8` afterwards, so a source written into the
+/// pick before the start is overwritten. A plugin choosing a screen puts it
+/// into that argument instead (see `video_source` in runtime-desktop, which
+/// hooks this function).
+pub fn go_live_start(ix: &Index<'_>) -> Found<usize> {
+   let start = ix
+      .literal(b"go live: preset allowed")
+      .filter(|func| {
+         func.steps().iter().any(|step| {
+            matches!(
+               step.op,
+               Op::Offset { offset: 0x1fb8, .. }
+                  | Op::CmpMem { offset: 0x1fb8, .. }
+                  | Op::Load { offset: 0x1fb8, .. }
+            )
+         })
+      })
+      .one("go live start")?;
+   Ok(start.start)
+}

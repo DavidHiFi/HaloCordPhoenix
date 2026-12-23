@@ -90,25 +90,25 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "Welcome to Sunbird".to_owned(),
+      title:    "Welcome to HaloCord Phoenix".to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "Sunbird is running inside Discord. Choose how it starts; you can change this \
-                    any time in User Settings -> Sunbird -> General."
+            text:  "HaloCord Phoenix is running inside Discord. Choose how it starts; you can change this \
+                    any time in User Settings -> HaloCord Settings -> General."
                .to_owned(),
          },
          switch(
             "sunbird-onboard-auto-start",
-            "Start Sunbird on login",
-            "Open Discord with Sunbird when you sign in to your computer.",
+            "Start HaloCord Phoenix on login",
+            "Open Discord with HaloCord Phoenix when you sign in to your computer.",
             config.auto_start,
             |config, on| config.auto_start = on,
          ),
          switch(
             "sunbird-onboard-auto-update",
-            "Auto-update Sunbird on launch",
-            "Download the newest Sunbird loader each time the launcher starts Discord.",
+            "Check for updates automatically",
+            "Check plugins on launch. Windows installs made with Setup also ask before updating HaloCord.",
             config.auto_update,
             |config, on| config.auto_update = on,
          ),

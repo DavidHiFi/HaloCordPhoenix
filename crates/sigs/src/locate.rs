@@ -16,6 +16,8 @@ pub mod channel;
 #[cfg(desktop_locators)]
 pub mod chat;
 #[cfg(desktop_locators)]
+pub mod clear;
+#[cfg(desktop_locators)]
 pub mod clickable;
 #[cfg(desktop_locators)]
 pub mod commands;
@@ -69,7 +71,7 @@ pub mod message_fade;
 pub mod modal;
 pub mod menu;
 #[cfg(desktop_locators)]
-pub mod opus;
+pub mod mosaic;
 #[cfg(desktop_locators)]
 pub mod pending;
 #[cfg(desktop_locators)]
@@ -120,6 +122,10 @@ pub mod user_volume;
 pub mod video;
 #[cfg(desktop_locators)]
 pub mod viewer_wheel;
+#[cfg(desktop_locators)]
+pub mod voice_panel;
+#[cfg(desktop_locators)]
+pub mod voice_row;
 #[cfg(desktop_locators)]
 pub mod views;
 #[cfg(desktop_locators)]
@@ -778,6 +784,18 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "gif favorites first",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            gif_picker::favorites_first(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "stay after forward",
       families: DESKTOP,
       run:      |ix| forward::stay_after_forward(ix).map(|patch| format!("{patch:x?}")),
@@ -1076,6 +1094,20 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "window clear",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe
+            && ix.isa == (crate::index::Isa::X86_64 { win64: true })
+         {
+            clear::see_through(ix).map(|patch| format!("{patch:x?}"))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "titlebar rows",
       families: DESKTOP,
       run:      |ix| {
@@ -1197,6 +1229,18 @@ pub const LOCATORS: &[Locator] = &[
                hookable(ix, found.render)?,
                found.press
             ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "picture mosaic",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            hookable(ix, mosaic::mosaic(ix)?)
          } else {
             Ok("Windows x86-64 only".to_owned())
          }
@@ -1654,6 +1698,19 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "voice panel",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == crate::index::Isa::Aarch64 {
+            return Ok("arm64 not supported yet".to_owned());
+         }
+         let found = voice_panel::voice_panel(ix)?;
+         hookable(ix, found.render)
+            .map(|render| format!("render {render}, Div::id::<ElementId> {:#x}", found.element_id))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "streamer mode",
       families: DESKTOP,
       run:      |ix| {
@@ -1675,24 +1732,6 @@ pub const LOCATORS: &[Locator] = &[
          sounds::play(ix)
             .and_then(|play| hookable(ix, play))
             .map(|play| format!("play {play}"))
-      },
-   },
-   #[cfg(desktop_locators)]
-   Locator {
-      name:     "opus encoder",
-      families: DESKTOP,
-      run:      |ix| {
-         if !matches!(ix.isa, crate::index::Isa::X86_64 { win64: true }) {
-            return Ok("not used off Win64".to_owned());
-         }
-         let found = opus::encoder(ix)?;
-         Ok(format!(
-            "new {}, create {:#x}, ctl {}, encode_float {}",
-            hookable(ix, found.new)?,
-            found.create,
-            hookable(ix, found.ctl)?,
-            hookable(ix, found.encode_float)?
-         ))
       },
    },
    #[cfg(desktop_locators)]
@@ -1944,6 +1983,29 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, found.publish)?,
             found.rail
          ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "server rail height",
+      families: DESKTOP,
+      run:      |ix| {
+         let publish = channel::channel_sidebar(ix)?.publish;
+         match channel::rail_reserve(ix, publish) {
+            Ok(site) => Ok(format!("user panel check (call {site:#x})")),
+            Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
+            Err(err) => Err(err),
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "channel list reveal",
+      families: DESKTOP,
+      run:      |ix| match channel::channel_reveal(ix) {
+         Ok(found) => Ok(format!("{found:x?}")),
+         Err(err) if err == channel::WINDOWS_ONLY => Ok(err),
+         Err(err) => Err(err),
       },
    },
    #[cfg(desktop_locators)]

@@ -14,6 +14,8 @@ use std::path::{
 use phoenix_hook::image::Image;
 
 mod geometry;
+#[cfg(all(windows, x86_desktop))]
+mod meters;
 mod radius;
 
 /// Whether native libraries' draw callbacks run, as the renderer draw is

@@ -98,6 +98,7 @@ world plugin {
    export notification-handler;
    export gif-handler;
    export role-handler;
+   export click-handler;
    export decoration-handler;
    export shortcut-handler;
    export account-handler;

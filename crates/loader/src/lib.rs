@@ -261,7 +261,7 @@ fn home() -> PathBuf {
    {
       // Sits directly under Phoenix's data folder so its parent matches the
       // `store/<account>/cache.sqlite` root.
-      env::current_exe()
+      let parent = env::current_exe()
          .ok()
          .and_then(|exe| channel::data_dir(exe.parent()?))
          .unwrap_or_else(|| {
@@ -269,8 +269,12 @@ fn home() -> PathBuf {
                .filter(|dir| !dir.is_empty())
                .map_or_else(env::temp_dir, PathBuf::from)
                .join("DiscordPhoenix")
-         })
-         .join("sunbird")
+         });
+      // Sunbird's `sunbird` folder moves to `halocord` before anything reads
+      // it. Until a move finishes the old folder stays in use, so a move that
+      // half-fails loses no setting and never starts safe mode.
+      let _ = halocord_paths::move_data(&parent);
+      halocord_paths::data_dir(&parent)
    }
 }
 

@@ -50,6 +50,7 @@ use phoenix_sigs::{
 mod catalog;
 mod chrome;
 mod general;
+mod status;
 pub mod hosted;
 mod markup;
 mod page;
@@ -292,7 +293,7 @@ pub fn fraction(f: f32) -> u64 {
 /// `CursorStyle::PointingHand`.
 const CURSOR_POINTING_HAND: u8 = 5;
 /// `Position::Absolute`.
-const POSITION_ABSOLUTE: u8 = 1;
+pub const POSITION_ABSOLUTE: u8 = 1;
 
 /// A press on a plain element made clickable by [`Builder::clickable`]. It is
 /// zero-sized, so the action's id plus one rides in its data pointer, which
@@ -481,7 +482,7 @@ impl Tab {
 
    pub(crate) const fn title(self) -> &'static str {
       match self {
-         Self::General => "Sunbird",
+         Self::General => "HaloCord",
          Self::Plugins => "Plugins",
          Self::Themes => "Themes",
          Self::Catalog => "Plugin Catalog",
@@ -519,7 +520,9 @@ pub fn selected_tab() -> Tab {
 }
 
 pub fn select_tab(tab: Tab) {
-   UI_STATE.lock().unwrap_or_else(PoisonError::into_inner).tab = tab;
+   let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   ui.health = None;
+   ui.tab = tab;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -538,13 +541,20 @@ enum OpenMenu {
    Developer,
 }
 
+/// Cards the Plugins tab builds on one draw. Every card calls Discord's
+/// GPUI builders, so building all of them stalls the page at a few hundred
+/// installed plugins; the rest wait behind Show more.
+const PLUGINS_PAGE: usize = 40;
+
 #[derive(Clone)]
 struct UiState {
+   health:              Option<std::sync::Arc<status::Snapshot>>,
    tab:                 Tab,
    filter:              PluginFilter,
    open_menu:           OpenMenu,
    source_filter:       Option<String>,
    developer_filter:    Option<String>,
+   plugins_shown:       usize,
    catalog_filter:      Option<CatalogGroup>,
    catalog_filter_open: bool,
    #[cfg(any(windows, target_os = "linux"))]
@@ -567,10 +577,12 @@ impl Default for UiState {
    fn default() -> Self {
       Self {
          tab:                 Tab::General,
+         health:              None,
          filter:              PluginFilter::All,
          open_menu:           OpenMenu::None,
          source_filter:       None,
          developer_filter:    None,
+         plugins_shown:       PLUGINS_PAGE,
          catalog_filter:      None,
          catalog_filter_open: false,
          #[cfg(any(windows, target_os = "linux"))]
@@ -602,6 +614,9 @@ pub fn open_sunbird_settings(plugin: Option<&str>) {
 
 #[derive(Clone)]
 enum Action {
+   Health,
+   #[cfg(windows)]
+   SecondClient,
    SetTab(Tab),
    SetFilter(PluginFilter),
    ToggleFilterMenu,
@@ -636,6 +651,7 @@ enum Action {
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
    TogglePlugin(String),
+   ShowMorePlugins,
    EditPluginCode(String),
    OpenInstallUrl,
    InstallFromFile,
@@ -643,7 +659,6 @@ enum Action {
    InstallCatalog(String),
    /// A plugin a repository lists: the repository's index URL and the name.
    InstallFromRepo(String, String),
-   AddRepository,
    RemoveRepository(String),
    ToggleTheme(String),
    ImportThemeFile,
@@ -658,6 +673,8 @@ enum Action {
    ThemeCode(String),
    OpenThemesFolder,
    OpenPluginsFolder,
+   #[cfg(windows)]
+   OpenUserPluginsFolder,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
 }
@@ -733,6 +750,10 @@ unsafe fn switch_callback(
          },
          Action::SetStartupSetting(set) => {
             crate::config::update(|config| set(config, on));
+            #[cfg(windows)]
+            if !crate::config::load().auto_update {
+               crate::windows_updates::disabled();
+            }
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
@@ -811,12 +832,34 @@ unsafe extern "C" fn button_callback(
 fn run(action: Action, window: *mut c_void, app: *mut c_void) {
    let _ = std::panic::catch_unwind(move || {
       match action {
+         #[cfg(windows)]
+         Action::SecondClient => {
+            if std::thread::Builder::new()
+               .name("halocord-second-client".into())
+               .spawn(|| {
+                  if let Err(why) = halocord_paths::second_client::open(false) {
+                     phoenix_ui_desktop::toast(why);
+                  }
+               })
+               .is_err()
+            {
+               phoenix_ui_desktop::toast("Couldn't start the second client. Try again.");
+            }
+         },
+         Action::Health => {
+            let snapshot = std::sync::Arc::new(status::Snapshot::capture());
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.tab = Tab::General;
+            ui.open_menu = OpenMenu::None;
+            ui.health = Some(snapshot);
+         },
          Action::SetTab(tab) => {
             select_tab(tab);
          },
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter = filter;
+            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleFilterMenu => {
@@ -830,6 +873,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetSourceFilter(source) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.source_filter = source;
+            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleSourceMenu => {
@@ -843,6 +887,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetDeveloperFilter(developer) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.developer_filter = developer;
+            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleDeveloperMenu => {
@@ -862,6 +907,10 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.catalog_filter_open = !ui.catalog_filter_open;
          },
+         Action::ShowMorePlugins => {
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.plugins_shown = ui.plugins_shown.saturating_add(PLUGINS_PAGE);
+         },
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
          Action::SetAllPlugins(on) => set_all_plugins(on),
@@ -873,7 +922,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
-         Action::CheckUpdates => update::check_now(),
+         Action::CheckUpdates => crate::check_updates(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
          // Restarting exits the process, so it runs off Discord's UI thread.
@@ -886,7 +935,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             update::fetch_catalog();
             phoenix_runtime::repos::fetch_all(true);
          },
-         Action::AddRepository => open_add_repository(),
          Action::RemoveRepository(url) => {
             if let Err(err) = phoenix_runtime::repos::remove(&url) {
                log::warn!("sunbird settings: remove repository {url}: {err}");
@@ -938,6 +986,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ThemeCode(file) => themes::open_theme_code(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
+         #[cfg(windows)]
+         Action::OpenUserPluginsFolder => plugins::open_user_folder(),
          Action::InstallCatalog(name) => {
             std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
          },
@@ -946,25 +996,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          _ => {},
       }
-   });
-}
-
-/// Asks for a plugin repository to add to the catalog.
-fn open_add_repository() {
-   crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
-      on_submit: Arc::new(|text| {
-         match phoenix_runtime::repos::add(&text) {
-            Ok(url) => {
-               let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&format!("Added repository {label}"));
-            },
-            Err(err) => {
-               log::warn!("sunbird settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
-            },
-         }
-      }),
    });
 }
 
@@ -1158,6 +1189,19 @@ impl Style {
    /// An `Option<Length>` or similar 8-byte field, [`gpui_px`] or [`W_FULL`].
    pub fn length(&self, field: usize, value: u64) {
       self.put(field, value);
+   }
+
+   /// The pixels of a length field set to [`gpui_px`], None when it is unset
+   /// or any other kind of length.
+   pub fn px(&self, field: usize) -> Option<f32> {
+      if field + size_of::<u64>() > self.at.bytes {
+         return None;
+      }
+      // SAFETY: as in `put`, and the read is inside the refinement.
+      let raw = unsafe { self.ptr.add(field).cast::<u64>().read_unaligned() };
+      #[expect(clippy::cast_possible_truncation, reason = "the low half is the tag, the high half the f32")]
+      let (tag, bits) = (raw as u32, (raw >> 32) as u32);
+      (tag == 0).then(|| f32::from_bits(bits))
    }
 
    pub fn lengths(&self, fields: &[usize], value: u64) {
@@ -1726,16 +1770,119 @@ pub fn hover_style(div: &mut RawDiv, id: &str, f: impl FnOnce(&Style)) -> bool {
       if !slot.read_unaligned().is_null() {
          return false;
       }
-      let hover = (sym.alloc_or_oom)(8, sym.layout.style.bytes);
-      if let Some(init) = init {
-         init(hover);
-      } else if let Some(unset) = unset {
-         std::ptr::copy_nonoverlapping(unset.as_ptr(), hover, unset.len());
-      }
+      let hover = fresh_refinement(sym, init, unset);
       f(&Style { ptr: hover, at: &sym.layout.style });
       slot.write_unaligned(hover);
    }
    true
+}
+
+/// A new unset `StyleRefinement` on Discord's heap, which the `Div` whose
+/// slot takes it owns and drops.
+///
+/// # Safety
+///
+/// `init` or `unset` builds a `StyleRefinement` of `style.bytes` bytes.
+#[cfg(x86_desktop)]
+unsafe fn fresh_refinement(
+   sym: &GpuiSymbols,
+   init: Option<StyleDefaultFn>,
+   unset: Option<&[u8]>,
+) -> *mut u8 {
+   // SAFETY: Discord's allocator, sized and aligned for a `StyleRefinement`,
+   // which `init` or the unset copy fills.
+   unsafe {
+      let style = (sym.alloc_or_oom)(8, sym.layout.style.bytes);
+      if let Some(init) = init {
+         init(style);
+      } else if let Some(unset) = unset {
+         std::ptr::copy_nonoverlapping(unset.as_ptr(), style, unset.len());
+      }
+      style
+   }
+}
+
+/// Where a built `Div` keeps its styles: its boxed base `StyleRefinement`,
+/// and the `Interactivity` that holds its hover style. Both stay put while
+/// the `Div` moves on into its parent, so [`restyle`] can style it after the
+/// render that built it has set everything else.
+#[cfg(x86_desktop)]
+#[derive(Clone, Copy)]
+pub struct Styled {
+   base:  *mut u8,
+   inter: *mut u8,
+}
+
+/// The [`Styled`] of the `Div` at `div`.
+///
+/// # Safety
+///
+/// `div` is a live `Div`.
+#[cfg(x86_desktop)]
+pub unsafe fn styled(div: *mut RawDiv) -> Option<Styled> {
+   let sym = SYMBOLS.get()?;
+   // SAFETY: the caller's live `Div`, which `div_style_mut` takes and which
+   // holds its `Interactivity` pointer at the decoded offset.
+   unsafe {
+      let inter = (*div)
+         .as_ptr()
+         .add(sym.layout.div.interactivity)
+         .cast::<*mut u8>()
+         .read_unaligned();
+      let base = (sym.div_style_mut)(div);
+      (!inter.is_null() && !base.is_null()).then_some(Styled { base, inter })
+   }
+}
+
+/// Styles a `Div` noted by [`styled`] through `base` and leaves its hover style
+/// alone.
+///
+/// # Safety
+///
+/// As for [`restyle`].
+#[cfg(x86_desktop)]
+pub unsafe fn restyle_base(styled: Styled, base: impl FnOnce(&Style)) {
+   if let Some(sym) = SYMBOLS.get() {
+      base(&Style {
+         ptr: styled.base,
+         at:  &sym.layout.style,
+      });
+   }
+}
+
+/// Styles a `Div` noted by [`styled`] through `base`, and its hover style
+/// through `hover`, made when the `Div` has none.
+///
+/// # Safety
+///
+/// The `Div` behind `styled` is still alive, not dropped, and no one else
+/// touches it during the call.
+#[cfg(x86_desktop)]
+pub unsafe fn restyle(styled: Styled, base: impl FnOnce(&Style), hover: impl FnOnce(&Style)) {
+   let Some(sym) = SYMBOLS.get() else { return };
+   base(&Style {
+      ptr: styled.base,
+      at:  &sym.layout.style,
+   });
+   let Some((slot, init)) = sym.hover_style else { return };
+   let unset = if init.is_some() { None } else { unset_refinement() };
+   if init.is_none() && unset.is_none() {
+      return;
+   }
+   // SAFETY: the caller's live `Interactivity`, with the hover slot the
+   // locator bounded inside it, which owns a fresh box written there.
+   unsafe {
+      let slot = styled.inter.add(slot).cast::<*mut u8>();
+      let mut hover_box = slot.read_unaligned();
+      if hover_box.is_null() {
+         hover_box = fresh_refinement(sym, init, unset);
+         slot.write_unaligned(hover_box);
+      }
+      hover(&Style {
+         ptr: hover_box,
+         at:  &sym.layout.style,
+      });
+   }
 }
 
 pub fn v_stack(gap_px: f32) -> Option<RawDiv> {
@@ -1940,6 +2087,64 @@ pub fn push_child(children: *mut c_void, element: &mut RawAnyElement) -> bool {
    // SAFETY: the caller hands a live `Div`'s children; `push` moves the
    // element into them.
    unsafe { push(children, element) };
+   true
+}
+
+/// Adds `child` to `div` before its last `after` children, or first when it
+/// has fewer. False when `child` was not added, or was left last.
+pub fn insert_child(div: &mut RawDiv, child: RawDiv, after: usize) -> bool {
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   let Some(mut any) = div_any(child) else {
+      return false;
+   };
+   let pushed = any.0;
+   if !push_any(div, &mut any) {
+      return false;
+   }
+   // SAFETY: `children` is the `Div`'s `SmallVec<[AnyElement; 2]>`, decoded
+   // from `div_child_div` and inside the `Div`.
+   unsafe {
+      let children = div.as_mut_ptr().cast::<u8>().add(sym.layout.div.children);
+      move_last_before(children, &pushed, after)
+   }
+}
+
+/// Moves the last element of the `SmallVec<[AnyElement; 2]>` at `vec` before
+/// the `after` elements ahead of it. `last` is what that element must hold, so
+/// a build that lays the vector out differently is left as it was.
+///
+/// The vector is its data, then its capacity; up to two elements the data
+/// holds them and the capacity is their count, else it is a pointer and count.
+///
+/// # Safety
+/// `vec` points at a live `SmallVec<[AnyElement; 2]>`.
+unsafe fn move_last_before(
+   vec: *mut u8,
+   last: &[u8; layout::ANY_ELEMENT],
+   after: usize,
+) -> bool {
+   const INLINE: usize = 2;
+   type Element = [u8; layout::ANY_ELEMENT];
+   // SAFETY: the caller's vector, read as the layout above.
+   unsafe {
+      let word = |at: usize| vec.add(at).cast::<usize>().read_unaligned();
+      let capacity = word(INLINE * layout::ANY_ELEMENT);
+      let (data, len) = if capacity <= INLINE {
+         (vec.cast::<Element>(), capacity)
+      } else {
+         (ptr::with_exposed_provenance_mut::<Element>(word(0)), word(size_of::<usize>()))
+      };
+      if data.is_null() || len == 0 || len > capacity.max(INLINE) {
+         return false;
+      }
+      let elements = std::slice::from_raw_parts_mut(data, len);
+      if elements[len - 1] != *last {
+         return false;
+      }
+      elements[len - 1 - after.min(len - 1)..].rotate_right(1);
+   }
    true
 }
 
@@ -2148,7 +2353,7 @@ fn accessory_muted() -> [f32; 4] {
 
 /// One piece of an inline accessory: SVG icons when it has them and the build
 /// can draw them, else its text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,
@@ -2278,7 +2483,7 @@ pub fn locate_select(ix: &crate::located::LazyIndex<'_>) {
    let found = match located {
       Ok(found) => found,
       Err(err) => {
-         log::warn!("desktop gpui: {err}, selects stay Sunbird's");
+         log::warn!("desktop gpui: {err}, selects stay HaloCord's");
          return;
       },
    };
@@ -2680,10 +2885,21 @@ pub fn take_animation_drawn() -> bool {
    DREW_ANIMATED.replace(false)
 }
 
+/// Keeps `row` on one line at its full width, so the name beside it gives way
+/// instead of the pieces breaking into lines its fixed height cuts off.
+fn one_line(b: &Builder, row: &mut RawDiv) {
+   const WHITE_SPACE_NOWRAP: u8 = 1;
+   b.style_div(row, |s| {
+      s.float(s.at.flex_shrink, 0.0);
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+   });
+}
+
 /// Adds `pieces` as one more child of a `Div` Discord built by value, like the
 /// member name's row right after the name, `lead` pixels (at 100% zoom) after
-/// the child before them.
-pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
+/// the child before them. `keep_width` holds them on one line in a row of fixed
+/// height.
+pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32, keep_width: bool) -> bool {
    let Some(sym) = SYMBOLS.get() else {
       return false;
    };
@@ -2695,6 +2911,9 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
    }
    let b = Builder::new(sym);
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
+   if keep_width {
+      one_line(&b, &mut row);
+   }
    if lead > 0.0 {
       b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
    }
@@ -2709,6 +2928,42 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32) -> bool {
          .cast::<c_void>();
       push(children, any.as_mut_ptr());
    }
+   true
+}
+
+/// Adds the icons of `pieces` to a tile Discord built by value, as one dark
+/// badge in its bottom right corner, where Discord puts a tile's own status
+/// icons. Text is left out.
+pub fn append_corner_icons(div: *mut c_void, mut pieces: Vec<Piece>) -> bool {
+   const BADGE: u32 = 0xB300_0000;
+   pieces.retain(|piece| !piece.icons.is_empty());
+   let Some(sym) = SYMBOLS.get() else {
+      return false;
+   };
+   if pieces.is_empty() || div.is_null() || SVG.get().is_none() || sym.div_push_any.is_none() {
+      return false;
+   }
+   let b = Builder::new(sym);
+   let mut badge = inline_row(&b, &pieces, NAME_PIECE_PX);
+   b.style_div(&mut badge, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      let [_, right, bottom, _] = s.at.inset;
+      s.lengths(&[right, bottom], zoomed(8.0));
+      s.lengths(&s.at.padding, zoomed(4.0));
+      s.lengths(&s.at.corner_radii, zoomed(8.0));
+      s.solid_background(argb_to_hsla(BADGE));
+   });
+   let Some(mut element) = div_any(badge) else {
+      return false;
+   };
+   // SAFETY: `div` is a live `Div` that its builder call just returned, whose
+   // children sit at the decoded offset.
+   let children = unsafe {
+      div.cast::<u8>()
+         .add(sym.layout.div.children)
+         .cast::<c_void>()
+   };
+   push_child(children, &mut element);
    true
 }
 
@@ -2818,7 +3073,8 @@ pub unsafe fn wrap_with_channel_rows(
          {
             b.push_any(&mut row, &mut image);
          }
-         let name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         let mut name = inline_row_sized(&b, &row_render.pieces, 14.0, Some(500.0), 24.0);
+         one_line(&b, &mut name);
          b.push_div(row, name)
       } else {
          inline_row_sized(&b, &row_render.pieces, if row_render.category { 14.0 } else { 16.0 }, Some(600.0), 20.0)
@@ -2879,7 +3135,9 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
    let gap = zoomed(gap);
    let mut row = b.h_row_gap(gap, false);
    if !start.is_empty() {
-      row = b.push_div(row, inline_row(&b, start, 13.0));
+      let mut lead = inline_row(&b, start, 13.0);
+      one_line(&b, &mut lead);
+      row = b.push_div(row, lead);
    }
    // SAFETY: takes the element out of `slot`, which is written back before
    // returning whatever happens.
@@ -2899,7 +3157,7 @@ pub fn decorate_label(slot: *mut RawAnyElement, start: &[Piece], end: &[Piece], 
          s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       });
       let mut tail = inline_row(&b, end, 13.0);
-      b.style_div(&mut tail, |s| s.float(s.at.flex_shrink, 0.0));
+      one_line(&b, &mut tail);
       let mut spread = b.h_row_gap(gap, true);
       b.style_div(&mut spread, |s| s.length(s.at.size[0], W_FULL));
       spread = b.push_div(spread, row);
@@ -3047,7 +3305,7 @@ fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
 }
 
 /// Where `plugin` was ported from, from its catalog meta when it has one.
-/// A bundled plugin comes from Sunbird itself, and every `hc-` plugin
+/// A bundled plugin comes from HaloCord itself, and every `hc-` plugin
 /// arrived through the `HaloCord` catalog.
 fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
    plugin
@@ -3056,9 +3314,7 @@ fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
       .as_deref()
       .filter(|source| !source.trim().is_empty())
       .or_else(|| {
-         if !plugin.installed {
-            Some("Sunbird")
-         } else if plugin.name.starts_with("hc-") {
+         if !plugin.installed || plugin.name.starts_with("hc-") {
             Some("HaloCord")
          } else {
             None
@@ -3082,6 +3338,11 @@ fn developer_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
 /// names, so "message logger" and "messagelogger" both find
 /// `message-logger`.
 fn matches_query(name: &str, texts: &[Option<&str>], query: &str) -> bool {
+   // This runs per plugin per draw; the common empty search must not
+   // allocate a folded haystack for every plugin.
+   if query.trim().is_empty() {
+      return true;
+   }
    let fold = |text: &str| text.to_lowercase().replace(['-', '_'], " ");
    let mut haystack = fold(name);
    for text in texts.iter().flatten() {
@@ -3102,9 +3363,61 @@ mod tests {
       developer_of,
       display_title,
       humanize,
+      layout,
       matches_query,
+      move_last_before,
       source_of,
    };
+
+   /// A `SmallVec<[AnyElement; 2]>` holding `elements`, as Discord lays it out.
+   fn small_vec(elements: &mut [[u8; layout::ANY_ELEMENT]]) -> [usize; 9] {
+      let mut vec = [0usize; 9];
+      let len = elements.len();
+      if len <= 2 {
+         for (at, element) in elements.iter().enumerate() {
+            // SAFETY: two elements fit in the vector's first eight words.
+            unsafe {
+               vec.as_mut_ptr()
+                  .cast::<[u8; layout::ANY_ELEMENT]>()
+                  .add(at)
+                  .write(*element);
+            }
+         }
+         vec[8] = len;
+      } else {
+         vec[0] = elements.as_mut_ptr().expose_provenance();
+         vec[1] = len;
+         vec[8] = len;
+      }
+      vec
+   }
+
+   #[test]
+   fn the_last_child_moves_before_the_ones_ahead_of_it() {
+      let element = |n: u8| [n; layout::ANY_ELEMENT];
+      let mut heap = [1, 2, 3, 4, 5].map(element);
+      let mut vec = small_vec(&mut heap);
+      // SAFETY: `vec` is laid out as Discord's.
+      assert!(unsafe { move_last_before(vec.as_mut_ptr().cast(), &element(5), 2) });
+      assert_eq!(heap, [1, 2, 5, 3, 4].map(element));
+
+      let mut inline = [1, 2].map(element);
+      let mut vec = small_vec(&mut inline);
+      // SAFETY: as above.
+      assert!(unsafe { move_last_before(vec.as_mut_ptr().cast(), &element(2), 2) });
+      assert_eq!(vec[0].to_ne_bytes(), [2; 8]);
+      assert_eq!(vec[4].to_ne_bytes(), [1; 8]);
+   }
+
+   #[test]
+   fn an_unexpected_last_child_stays_put() {
+      let element = |n: u8| [n; layout::ANY_ELEMENT];
+      let mut heap = [1, 2, 3].map(element);
+      let mut vec = small_vec(&mut heap);
+      // SAFETY: `vec` is laid out as Discord's.
+      assert!(!unsafe { move_last_before(vec.as_mut_ptr().cast(), &element(9), 2) });
+      assert_eq!(heap, [1, 2, 3].map(element));
+   }
 
    #[test]
    fn staged_update_covers_only_the_same_release_and_plugin_contents() {
@@ -3139,6 +3452,8 @@ mod tests {
    fn search_ignores_dashes_and_word_order() {
       let desc = [Some("Keeps deleted messages and edit history")];
       for query in [
+         "",
+         "   ",
          "message logger",
          "messagelogger",
          "Message-Logger",
@@ -3179,6 +3494,6 @@ mod tests {
       assert_eq!(developer_of(&plugin), Some("zt"));
       plugin.installed = false;
       plugin.header.source = None;
-      assert_eq!(source_of(&plugin), Some("Sunbird"));
+      assert_eq!(source_of(&plugin), Some("HaloCord"));
    }
 }

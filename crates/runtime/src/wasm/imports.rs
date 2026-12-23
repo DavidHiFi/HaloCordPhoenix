@@ -290,12 +290,34 @@ pub(crate) fn stored(path: &Path) -> Arc<Mutex<Stored>> {
 static WRITERS: Mutex<usize> = Mutex::new(0);
 static WRITTEN: Condvar = Condvar::new();
 
+/// Writers pausing between writes, which [`flush`] wakes.
+static PAUSED: Condvar = Condvar::new();
+/// How many callers wait in [`flush`].
+static FLUSHING: Mutex<usize> = Mutex::new(0);
+/// The least time between two writes of one storage file, so a plugin that
+/// stores on every event costs a few writes a second. The first change still
+/// goes out at once.
+const WRITE_GAP: Duration = Duration::from_millis(150);
+
 /// Waits up to `wait` for queued storage writes to reach the disk.
 pub(crate) fn flush(wait: Duration) {
+   *lock(&FLUSHING) += 1;
+   PAUSED.notify_all();
    let writers = lock(&WRITERS);
    drop(
       WRITTEN
          .wait_timeout_while(writers, wait, |writers| *writers > 0)
+         .unwrap_or_else(PoisonError::into_inner),
+   );
+   *lock(&FLUSHING) -= 1;
+}
+
+/// Waits out [`WRITE_GAP`], or until a [`flush`] wants everything written.
+fn pause() {
+   let flushing = lock(&FLUSHING);
+   drop(
+      PAUSED
+         .wait_timeout_while(flushing, WRITE_GAP, |flushing| *flushing == 0)
          .unwrap_or_else(PoisonError::into_inner),
    );
 }
@@ -336,6 +358,8 @@ impl Writer {
             log::error!("[{}] storage: {err}", plugin.name);
             lock(&plugin.stored).failed = true;
          }
+         plugin.usage.storage_writes.add(1);
+         pause();
       }
       self.0 = None;
    }
@@ -414,7 +438,17 @@ impl storage::Host for Guest {
 
    fn set(&mut self, key: String, json: String) -> Result<(), storage::StorageError> {
       let value = RawValue::from_string(json).map_err(|_| storage::StorageError::BadJson)?;
-      self.with_stored(|values| values.insert(key, value))?;
+      // Storing what is already stored changes nothing on disk.
+      let same = self.with_stored(|values| {
+         let same = values.get(&key).is_some_and(|old| old.get() == value.get());
+         if !same {
+            values.insert(key, value);
+         }
+         same
+      })?;
+      if same && !lock(&self.plugin.stored).failed {
+         return Ok(());
+      }
       self.write_behind()
    }
 
@@ -591,41 +625,97 @@ struct Hook {
    id:      u64,
    session: Weak<Session>,
    tag:     u32,
-   event:   EventId,
    filter:  gateway::Filter,
-   rewrite: bool,
 }
 
-static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
+#[derive(Default)]
+struct EventHooks {
+   observers: Vec<Hook>,
+   rewriters: Vec<Hook>,
+}
+
+impl EventHooks {
+   fn is_empty(&self) -> bool {
+      self.observers.is_empty() && self.rewriters.is_empty()
+   }
+
+   fn phase(&self, rewrite: bool) -> &[Hook] {
+      if rewrite {
+         &self.rewriters
+      } else {
+         &self.observers
+      }
+   }
+
+   fn phase_mut(&mut self, rewrite: bool) -> &mut Vec<Hook> {
+      if rewrite {
+         &mut self.rewriters
+      } else {
+         &mut self.observers
+      }
+   }
+}
+
+/// Indexed by the live registry's dense event IDs. Events with no hooks
+/// avoid touching any other event's registrations on the dispatch path.
+struct GatewayHooks(Vec<EventHooks>);
+
+impl GatewayHooks {
+   /// Whether the gateway needs to start routing this event to Wasm.
+   fn add(&mut self, event: EventId, rewrite: bool, hook: Hook) -> bool {
+      let index = event.index();
+      if index >= self.0.len() {
+         self.0.resize_with(index + 1, EventHooks::default);
+      }
+      let hooks = &mut self.0[index];
+      let first = hooks.is_empty();
+      hooks.phase_mut(rewrite).push(hook);
+      first
+   }
+
+   /// Whether this removed the last registration across both phases.
+   fn remove(&mut self, event: EventId, rewrite: bool, id: u64) -> bool {
+      let Some(hooks) = self.0.get_mut(event.index()) else {
+         return false;
+      };
+      let phase = hooks.phase_mut(rewrite);
+      let before = phase.len();
+      phase.retain(|hook| hook.id != id);
+      phase.len() != before && hooks.is_empty()
+   }
+
+   fn phase(&self, event: EventId, rewrite: bool) -> &[Hook] {
+      self
+         .0
+         .get(event.index())
+         .map_or(&[], |hooks| hooks.phase(rewrite))
+   }
+
+   fn matching(&self, event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, u32)> {
+      self
+         .phase(event, rewrite)
+         .iter()
+         .filter(|hook| matches(&hook.filter, json))
+         .map(|hook| (hook.session.clone(), hook.tag))
+         .collect()
+   }
+}
+
+static HOOKS: Mutex<GatewayHooks> = Mutex::new(GatewayHooks(Vec::new()));
 
 pub struct Subscription {
-   id: u64,
+   id:      u64,
+   events:  Vec<EventId>,
+   rewrite: bool,
 }
 
 impl Drop for Subscription {
    fn drop(&mut self) {
-      remove_subscription(self.id);
-   }
-}
-
-/// Takes every hook registered under `id` out, and stops routing each event
-/// no other registration still hooks.
-fn remove_subscription(id: u64) {
-   let mut hooks = lock(&HOOKS);
-   let mut events: Vec<EventId> = Vec::new();
-   hooks.retain(|hook| {
-      if hook.id == id {
-         if !events.contains(&hook.event) {
-            events.push(hook.event);
+      let mut hooks = lock(&HOOKS);
+      for &event in &self.events {
+         if hooks.remove(event, self.rewrite, self.id) {
+            crate::gateway::uninstall(event, Owner::Wasm);
          }
-         false
-      } else {
-         true
-      }
-   });
-   for event in events {
-      if !hooks.iter().any(|hook| hook.event == event) {
-         crate::gateway::uninstall(event, Owner::Wasm);
       }
    }
 }
@@ -654,27 +744,37 @@ impl Guest {
       filter: gateway::Filter,
       rewrite: bool,
    ) -> Result<Resource<Subscription>, gateway::GatewayError> {
-      let all = crate::gateway::events();
+      let all = if name == "*" && !rewrite {
+         crate::gateway::events()
+      } else {
+         Vec::new()
+      };
       let events = expand(name, rewrite, crate::gateway::event(name), &all)?;
       let id = next_id();
-      lock(&HOOKS).extend(events.iter().map(|&event| Hook {
-         id,
-         session: self.session.clone(),
-         tag,
-         event,
-         filter,
-         rewrite,
-      }));
-      for &event in &events {
-         crate::gateway::install(event, Owner::Wasm);
+      {
+         let mut hooks = lock(&HOOKS);
+         for &event in &events {
+            let hook = Hook {
+               id,
+               session: self.session.clone(),
+               tag,
+               filter,
+            };
+            if hooks.add(event, rewrite, hook) {
+               // Keep the routing bit and empty-to-occupied transition under
+               // the same lock as the last subscription's removal.
+               crate::gateway::install(event, Owner::Wasm);
+            }
+         }
       }
-      self.table.push(Subscription { id }).map_or_else(
-         |_| {
-            remove_subscription(id);
-            Err(gateway::GatewayError::NotInThisBuild)
-         },
-         Ok,
-      )
+      self
+         .table
+         .push(Subscription {
+            id,
+            events,
+            rewrite,
+         })
+         .map_err(|_| gateway::GatewayError::NotInThisBuild)
    }
 }
 
@@ -907,6 +1007,14 @@ pub(crate) fn save_name(name: &str) -> Option<String> {
    (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Whether `name` can name a host state: 1 to 64 lowercase ASCII letters,
+/// digits or dashes.
+fn host_state_name(name: &str) -> bool {
+   (1..=64).contains(&name.len())
+      && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+
 /// Whether `shortcut` may be taken from every program: it needs Ctrl or Alt,
 /// or one of the function keys F13 to F24 that keyboards rarely type with.
 fn global_shortcut_ok(shortcut: &ui::Shortcut) -> bool {
@@ -989,18 +1097,12 @@ fn presence(json: &Json) -> Option<gateway::Presence> {
 
 /// Whether any plugin hooks `event` on that side, checked before parsing it.
 fn hooked(event: EventId, rewrite: bool) -> bool {
-   lock(&HOOKS)
-      .iter()
-      .any(|hook| hook.event == event && hook.rewrite == rewrite)
+   !lock(&HOOKS).phase(event, rewrite).is_empty()
 }
 
 /// The registrations for `event` on one side of the handler, by plugin.
 fn hooks_for(event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, u32)> {
-   lock(&HOOKS)
-      .iter()
-      .filter(|hook| hook.event == event && hook.rewrite == rewrite && matches(&hook.filter, json))
-      .map(|hook| (hook.session.clone(), hook.tag))
-      .collect()
+   lock(&HOOKS).matching(event, rewrite, json)
 }
 
 /// The links in the text the hooks so far accepted, once a check needed
@@ -1658,6 +1760,53 @@ fn multipart(
    Some(body)
 }
 
+/// Whether `method` on `path` uploads a server sticker, the one endpoint that
+/// takes its text as plain form fields beside a `file` part.
+fn is_sticker_form(method: &str, path: &str) -> bool {
+   let path = path.split('?').next().unwrap_or(path);
+   method == "POST"
+      && path
+         .trim_start_matches('/')
+         .strip_prefix("guilds/")
+         .and_then(|rest| rest.strip_suffix("/stickers"))
+         .is_some_and(|guild| !guild.is_empty() && guild.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `payload`'s text members and the one upload of `files` as the form Discord's
+/// sticker endpoint takes, or `None` when a part could break out of its header.
+fn sticker_form(
+   boundary: &str,
+   payload: Option<&str>,
+   files: &[discord_write::Upload],
+) -> Option<Vec<u8>> {
+   let [_] = files else {
+      return None;
+   };
+   let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(payload?).ok()?;
+   let mut body = Vec::new();
+   for (name, value) in &fields {
+      let value = value.as_str()?;
+      if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || value.contains(boundary) {
+         return None;
+      }
+      body.extend_from_slice(
+         format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+         )
+         .as_bytes(),
+      );
+   }
+   let file = String::from("name=\"files[0]\"");
+   let upload = multipart(boundary, None, files)?;
+   let at = upload
+      .windows(file.len())
+      .position(|window| window == file.as_bytes())?;
+   body.extend_from_slice(&upload[..at]);
+   body.extend_from_slice(b"name=\"file\"");
+   body.extend_from_slice(&upload[at + file.len()..]);
+   Some(body)
+}
+
 async fn api(
    plugin: &Arc<Shared>,
    method: &'static str,
@@ -1812,8 +1961,12 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
    ) -> Result<discord::Response, discord::RequestError> {
       let method = write_method(request.method);
       let boundary = boundary();
-      let body = multipart(&boundary, request.body.as_deref(), &files)
-         .ok_or(discord::RequestError::BadPath)?;
+      let body = if is_sticker_form(method, &request.path) {
+         sticker_form(&boundary, request.body.as_deref(), &files)
+      } else {
+         multipart(&boundary, request.body.as_deref(), &files)
+      }
+      .ok_or(discord::RequestError::BadPath)?;
       drop(files);
       let kind = format!("multipart/form-data; boundary={boundary}");
       api_bytes(&owner(accessor), None, method, request.path, Some((kind, body))).await
@@ -3163,6 +3316,7 @@ impl ui::Host for Guest {
          "account-actions" => MountSlot::AccountActions,
          "header-actions" => MountSlot::HeaderActions,
          "server-list" => MountSlot::ServerList,
+         "title-bar" => MountSlot::TitleBar,
          "gif-picker" => MountSlot::GifPicker,
          "settings-page" => return Err(ui::UiError::NotOnThisPlatform),
          _ => return Err(ui::UiError::NotFoundInThisBuild),
@@ -3303,11 +3457,29 @@ impl ui::Host for Guest {
       modifier: Option<ui::TapModifier>,
    ) -> Result<Resource<Mounted>, ui::UiError> {
       let id = next_id();
-      actions::add_tap(id, self.session.clone(), tag, modifier)?;
+      actions::add_tap(
+         id,
+         self.session.clone(),
+         tag,
+         actions::TapOn::Double(modifier),
+      )?;
       self
          .table
          .push(Mounted::DoubleTap(id))
          .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn add_click(&mut self, tag: u32) -> Result<Resource<Mounted>, ui::UiError> {
+      let id = next_id();
+      actions::add_tap(id, self.session.clone(), tag, actions::TapOn::Every)?;
+      self
+         .table
+         .push(Mounted::DoubleTap(id))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   fn pointer_held(&mut self) -> Option<bool> {
+      crate::platform()?.pointer_held()
    }
 
    fn set_folder_icon(
@@ -3541,10 +3713,17 @@ impl ui::Host for Guest {
    fn play_sound(&mut self, wav: Option<Vec<u8>>, volume: u8) -> Result<(), ui::UiError> {
       let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
       let wav = match wav {
-         Some(mut wav) => {
-            if volume > 100 || !crate::wav::check(&wav) {
+         Some(sound) => {
+            if volume > 100 {
                return Err(ui::UiError::Invalid);
             }
+            let mut wav = if crate::wav::check(&sound) {
+               sound
+            } else if crate::sound::is_compressed(&sound) {
+               crate::sound::to_wav(sound).ok_or(ui::UiError::Invalid)?
+            } else {
+               return Err(ui::UiError::Invalid);
+            };
             if volume < 100 && !crate::wav::scale(&mut wav, volume) {
                return Err(ui::UiError::Invalid);
             }
@@ -3594,7 +3773,7 @@ impl ui::Host for Guest {
 
    fn notify(&mut self, title: String, body: Option<String>, sticky: bool) {
       if let Some(platform) = crate::platform() {
-         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, None);
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, None, None);
       }
    }
 
@@ -3608,7 +3787,32 @@ impl ui::Host for Guest {
    ) {
       let picture = self.banner_picture(&url, shape);
       if let Some(platform) = crate::platform() {
-         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture);
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture, None);
+      }
+   }
+
+   fn notify_jump(
+      &mut self,
+      title: String,
+      body: Option<String>,
+      sticky: bool,
+      picture: Option<String>,
+      guild: Option<u64>,
+      channel: u64,
+      message: Option<u64>,
+   ) {
+      let picture = picture
+         .as_deref()
+         .and_then(|url| self.banner_picture(url, ui::PictureShape::Circle));
+      let jump = (channel != 0 && guild != Some(0) && message != Some(0)).then_some(
+         crate::platform::BannerJump {
+            guild,
+            channel,
+            message,
+         },
+      );
+      if let Some(platform) = crate::platform() {
+         platform.banner(&self.plugin.name, &title, body.as_deref(), sticky, picture, jump);
       }
    }
 
@@ -3684,11 +3888,25 @@ impl ui::Host for Guest {
          .map_err(refusal)
    }
 
+   fn memory_in_use(&mut self) -> Result<u64, ui::UiError> {
+      crate::platform()
+         .ok_or(ui::UiError::NotOnThisPlatform)?
+         .memory_in_use()
+         .map_err(refusal)
+   }
+
    fn seconds_since_input(&mut self) -> Result<u64, ui::UiError> {
       crate::platform()
          .ok_or(ui::UiError::NotOnThisPlatform)?
          .seconds_since_input()
          .map_err(refusal)
+   }
+
+   fn host_state(&mut self, name: String) -> Result<Option<String>, ui::UiError> {
+      if !host_state_name(&name) {
+         return Err(ui::UiError::Invalid);
+      }
+      Ok(crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?.host_state(&name))
    }
 }
 
@@ -3750,10 +3968,17 @@ fn send_mounted(id: u64, row: Option<u32>, event: UiEvent) {
 mod tests {
    use std::sync::Arc;
 
+   use phoenix_sigs::registry::{
+      GatewayEntry,
+      GatewayRegistry,
+   };
+
    use super::{
       Draft,
       FrameVerdict,
+      GatewayHooks,
       GatewaySendHook,
+      Hook,
       Json,
       Lease,
       Links,
@@ -3767,30 +3992,43 @@ mod tests {
       button_ids,
       drawn_of,
       expand,
+      gateway,
       remember,
       thread_send,
       written,
    };
 
+   fn event_registry() -> GatewayRegistry {
+      GatewayRegistry::from_entries(
+         ["MESSAGE_CREATE", "TYPING_START", "VOICE_STATE_UPDATE"]
+            .into_iter()
+            .map(|name| {
+               GatewayEntry {
+                  name:    name.to_owned(),
+                  slots:   vec![],
+                  handler: 0,
+               }
+            })
+            .collect(),
+      )
+   }
+
+   fn registration(id: u64, tag: u32, channel: Option<u64>) -> Hook {
+      Hook {
+         id,
+         session: Weak::new(),
+         tag,
+         filter: gateway::Filter {
+            channel,
+            guild: None,
+            author: None,
+         },
+      }
+   }
+
    #[test]
    fn star_subscribes_to_every_registry_event_but_intercept_refuses_it() {
-      use phoenix_sigs::registry::{
-         GatewayEntry,
-         GatewayRegistry,
-      };
-
-      let registry = GatewayRegistry::from_entries(vec![
-         GatewayEntry {
-            name:    "MESSAGE_CREATE".to_owned(),
-            slots:   vec![],
-            handler: 0,
-         },
-         GatewayEntry {
-            name:    "TYPING_START".to_owned(),
-            slots:   vec![],
-            handler: 0,
-         },
-      ]);
+      let registry = event_registry();
       let all: Vec<_> = registry.iter().map(|(id, _)| id).collect();
       let create = registry.id("MESSAGE_CREATE").unwrap();
       assert_eq!(expand("*", false, None, &all).unwrap(), all);
@@ -3801,6 +4039,63 @@ mod tests {
       assert!(expand("*", true, None, &all).is_err());
       assert!(expand("*", false, None, &[]).is_err());
       assert!(expand("NOPE", false, None, &all).is_err());
+   }
+
+   #[test]
+   fn incoming_callbacks_keep_phase_filters_and_registration_order() {
+      let registry = event_registry();
+      let create = registry.id("MESSAGE_CREATE").unwrap();
+      let typing = registry.id("TYPING_START").unwrap();
+      let voice = registry.id("VOICE_STATE_UPDATE").unwrap();
+      let mut hooks = GatewayHooks(Vec::new());
+      assert!(hooks.add(typing, false, registration(12, 1, None)));
+      assert!(hooks.phase(voice, false).is_empty());
+      assert!(hooks.add(create, false, registration(14, 2, Some(7))));
+      assert!(!hooks.add(create, false, registration(10, 3, Some(8))));
+      assert!(!hooks.add(create, true, registration(11, 4, Some(7))));
+      assert!(!hooks.add(create, false, registration(9, 5, None)));
+
+      let body = serde_json::json!({ "channel_id": "7" });
+      let tags = |event, rewrite| {
+         hooks
+            .matching(event, rewrite, &body)
+            .into_iter()
+            .map(|(_, tag)| tag)
+            .collect::<Vec<_>>()
+      };
+      assert_eq!(tags(create, false), [2, 5]);
+      assert_eq!(tags(create, true), [4]);
+      assert_eq!(tags(typing, false), [1]);
+      assert!(tags(typing, true).is_empty());
+   }
+
+   #[test]
+   fn removing_wildcard_keeps_other_hooks_and_routing_until_last() {
+      let registry = event_registry();
+      let all: Vec<_> = registry.iter().map(|(id, _)| id).collect();
+      let create = registry.id("MESSAGE_CREATE").unwrap();
+      let typing = registry.id("TYPING_START").unwrap();
+      let mut hooks = GatewayHooks(Vec::new());
+      assert!(!hooks.remove(typing, false, 1));
+      for event in expand("*", false, None, &all).unwrap() {
+         assert!(hooks.add(event, false, registration(1, 1, None)));
+      }
+      assert!(!hooks.add(create, true, registration(2, 2, None)));
+      assert!(!hooks.add(typing, false, registration(3, 3, None)));
+
+      for event in all {
+         assert_eq!(
+            hooks.remove(event, false, 1),
+            event != create && event != typing
+         );
+      }
+      assert!(hooks.phase(create, false).is_empty());
+      assert_eq!(hooks.phase(create, true)[0].tag, 2);
+      assert_eq!(hooks.phase(typing, false)[0].tag, 3);
+      assert!(hooks.remove(create, true, 2));
+      assert!(hooks.remove(typing, false, 3));
+      assert!(!hooks.remove(typing, false, 3));
+      assert!(hooks.add(typing, true, registration(4, 4, None)));
    }
 
    #[test]
@@ -3850,6 +4145,36 @@ mod tests {
    }
 
    #[test]
+   fn sticker_uploads_go_as_plain_form_fields() {
+      use super::{
+         discord_write::Upload,
+         is_sticker_form,
+         sticker_form,
+      };
+      assert!(is_sticker_form("POST", "/guilds/12/stickers"));
+      assert!(!is_sticker_form("PATCH", "/guilds/12/stickers"));
+      assert!(!is_sticker_form("POST", "/guilds/12/stickers/5"));
+      assert!(!is_sticker_form("POST", "/channels/12/messages"));
+      let file = Upload {
+         filename:     "a.png".to_owned(),
+         content_type: "image/png".to_owned(),
+         bytes:        b"PNG".to_vec(),
+      };
+      let files = [file];
+      let body = sticker_form("b", Some(r#"{"name":"wave","tags":"hi"}"#), &files).unwrap();
+      assert_eq!(
+         String::from_utf8(body).unwrap(),
+         "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nwave\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"tags\"\r\n\r\nhi\r\n\
+          --b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\
+          Content-Type: image/png\r\n\r\nPNG\r\n--b--\r\n"
+      );
+      assert!(sticker_form("b", Some(r#"{"na\"me":"x"}"#), &files).is_none());
+      assert!(sticker_form("b", None, &files).is_none());
+      assert!(sticker_form("b", Some("{}"), &[]).is_none());
+   }
+
+   #[test]
    fn plugins_set_only_values_that_fit_the_setting() {
       use super::{
          Chosen,
@@ -3877,6 +4202,19 @@ mod tests {
       assert!(chosen_for(&Kind::Text(String::new()), text(SETTING_TEXT_MOST + 1)).is_none());
       assert!(chosen_for(&Kind::Number(0.0), Value::Number(f64::NAN)).is_none());
       assert!(chosen_for(&Kind::Button(None), Value::Text(String::new())).is_none());
+   }
+
+   #[test]
+   fn host_state_names_are_short_lowercase_words() {
+      use super::host_state_name;
+      assert!(host_state_name("window-focused"));
+      assert!(host_state_name("system-theme"));
+      assert!(host_state_name("a1"));
+      assert!(!host_state_name(""));
+      assert!(!host_state_name("Window-Focused"));
+      assert!(!host_state_name("window focused"));
+      assert!(!host_state_name("../x"));
+      assert!(!host_state_name(&"a".repeat(65)));
    }
 
    #[test]

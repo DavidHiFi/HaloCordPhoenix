@@ -25,6 +25,7 @@ use phoenix_runtime::{
    PageSpec,
    PluginState,
    Rendered,
+   TapModifiers,
    Tweak,
    arguments::Input,
    discord::{
@@ -1006,6 +1007,13 @@ impl App {
       }
    }
 
+   /// The labels of every button the plugins mounted in `slot`, in the order
+   /// they were mounted.
+   #[must_use]
+   pub fn button_labels(&self, slot: MountSlot) -> Vec<String> {
+      RECORDER.button_labels(slot)
+   }
+
    /// A new server the account is in, with no channels.
    #[must_use]
    pub fn server(&self) -> Server {
@@ -1262,6 +1270,13 @@ impl App {
    #[must_use]
    pub fn double_tap(&self, message: &Message) -> Option<Gesture> {
       phoenix_runtime::wasm_double_tap(&message.json(), None)
+   }
+
+   /// What press `count` of a run of clicks on `message` starts, with the
+   /// keys in `held` down.
+   #[must_use]
+   pub fn click(&self, message: &Message, count: u32, held: TapModifiers) -> Option<Gesture> {
+      phoenix_runtime::wasm_click(&message.json(), count, held)
    }
 
    /// Has the user take option `option` of the next picker the plugin

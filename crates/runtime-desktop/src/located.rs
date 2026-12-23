@@ -382,6 +382,31 @@ pub static PENDING_COUNTS: Locator<PendingCounts> =
    Locator::new("counts::pending_counts", |ix| counts::pending_counts(ix));
 pub static SELECTABLE: Locator<Selectable> =
    Locator::new("selectable::selectable", |ix| selectable::selectable(ix));
+/// Reads the body of `Div::id`, which the composer buttons hook, so it runs
+/// in [`prefetch`].
+#[cfg(x86_desktop)]
+pub static VOICE_PANEL: Locator<phoenix_sigs::locate::voice_panel::VoicePanel> =
+   Locator::new("voice_panel::panel", |ix| {
+      phoenix_sigs::locate::voice_panel::voice_panel(ix)
+   });
+/// A person's row in a voice channel, which `voice_rows` decorates.
+#[cfg(x86_desktop)]
+pub static VOICE_ROW: Locator<phoenix_sigs::locate::voice_row::VoiceRow> =
+   Locator::new("voice_row::row", |ix| {
+      phoenix_sigs::locate::voice_row::voice_row(ix)
+   });
+/// A person's or a screen share's tile in a call, likewise.
+#[cfg(x86_desktop)]
+pub static CALL_TILE: Locator<phoenix_sigs::locate::voice_row::CallTile> =
+   Locator::new("voice_row::tile", |ix| {
+      phoenix_sigs::locate::voice_row::call_tile(ix)
+   });
+/// What fills a call tile, which `voice_tiles` redraws.
+#[cfg(x86_desktop)]
+pub static TILE_PICTURE: Locator<phoenix_sigs::locate::voice_row::TilePicture> =
+   Locator::new("voice_row::picture", |ix| {
+      phoenix_sigs::locate::voice_row::tile_picture(ix)
+   });
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
@@ -392,8 +417,14 @@ pub static CHANNEL_SIDEBAR: Locator<ChannelSidebar> =
    Locator::new("channel::channel_sidebar", |ix| {
       channel::channel_sidebar(ix)
    });
+#[cfg(x86_desktop)]
+pub static RAIL_RESERVE: Locator<usize> = Locator::new("channel::rail_reserve", |ix| {
+   channel::rail_reserve(ix, CHANNEL_SIDEBAR.get(ix)?.publish)
+});
 pub static STREAM_QUALITY: Locator<StreamQuality> =
    Locator::new("stream::stream_quality", |ix| stream::stream_quality(ix));
+pub static VIDEO_PICK: Locator<usize> =
+   Locator::new("stream::go_live_start", |ix| stream::go_live_start(ix));
 pub static SERVER_TOOLTIP: Locator<Tooltip> =
    Locator::new("server_tooltip::tooltip", |ix| server_tooltip::tooltip(ix));
 pub static MESSAGE_ROW: Locator<MessageRow> =
@@ -473,9 +504,18 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &DISMISS_STACK,
       &CHANNEL_SIDEBAR,
       &STREAM_QUALITY,
+      &VIDEO_PICK,
       &SERVER_TOOLTIP,
       #[cfg(x86_desktop)]
       &MESSAGE_ROW,
+      #[cfg(x86_desktop)]
+      &VOICE_PANEL,
+      #[cfg(x86_desktop)]
+      &VOICE_ROW,
+      #[cfg(x86_desktop)]
+      &CALL_TILE,
+      #[cfg(x86_desktop)]
+      &TILE_PICTURE,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
    ];

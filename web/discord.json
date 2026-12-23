@@ -9,13 +9,7 @@
       "version": "2.0.100825",
       "url": "https://development.dl2.discordapp.net/distro/phoenix/development/win/x64/2.0.100825/full.distro",
       "sha256": "ddce36b6ca80a8d71841552589835e4bccd0dcb2e5e96cc1a77e86c5dbfb512d",
-      "size": 230097030,
-      "previous": {
-        "version": "0.1.0.2498",
-        "url": "https://development.dl2.discordapp.net/distro/phoenix/development/win/x64/2.0.1/full.distro",
-        "sha256": "b059a27c8e245642946211e5d485df316e1b1e0dbb448ed145083e64baaab67a",
-        "size": 230508740
-      }
+      "size": 230097030
     },
     "windows-aarch64": {
       "version": "2.0.100825",

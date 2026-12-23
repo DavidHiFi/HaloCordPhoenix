@@ -44,6 +44,13 @@ pub struct ResolvedPalette {
 }
 
 impl ResolvedPalette {
+   /// Preserve a light theme's solid chat background when window glass is on.
+   #[must_use]
+   pub fn needs_opaque_canvas(&self) -> bool {
+      self.mode == ThemeMode::Light
+         && self.tokens.get("chat-background-default").is_some_and(|color| color.a == 255)
+   }
+
    #[must_use]
    #[allow(clippy::missing_const_for_fn)] // BTreeMap::is_empty is not const on stable
    pub fn is_active(&self) -> bool {

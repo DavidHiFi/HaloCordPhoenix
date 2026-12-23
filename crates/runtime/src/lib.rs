@@ -66,15 +66,19 @@ mod platform;
 mod plugin_platform;
 pub mod remote;
 pub mod repos;
+pub mod shipped;
 pub mod store;
 pub mod traffic;
 pub mod update;
+pub mod usage;
+pub mod sound;
 pub mod wasm;
 pub mod wav;
 pub mod websocket;
 
 pub use platform::{
    Align,
+   BannerJump,
    BannerPicture,
    BannerSpec,
    ButtonSpec,
@@ -177,6 +181,8 @@ pub enum Error {
    PluginGist { url: String, found: usize },
    #[error("{name}: plugin files are .js or .wasm files")]
    PluginFile { name: String },
+   #[error("{name}: move its component out of userplugins and restart first")]
+   UserPlugin { name: String },
    #[error("{name}: the download is a web page, not a plugin")]
    PluginPage { name: String },
    #[error("{name}: the download is JSON data, not a plugin")]
@@ -201,7 +207,7 @@ pub enum Error {
    NotUtf8 { url: String },
    #[error(transparent)]
    Fetch(#[from] fetch::FetchError),
-   #[error("update Sunbird to {version} first, the site's plugins need it")]
+   #[error("update HaloCord Phoenix to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {
@@ -753,6 +759,19 @@ pub fn wasm_double_tap(message: &str, modifiers: Option<TapModifiers>) -> Option
    wasm::actions::double_tapped(message, modifiers)
 }
 
+/// Whether a wasm plugin asks about single clicks on messages.
+#[must_use]
+pub fn wasm_watches_clicks() -> bool {
+   wasm::actions::watches_clicks()
+}
+
+/// What the wasm plugins watching clicks start on `message`, the message's
+/// JSON, for press `count` of a run. Blocks on each plugin in turn.
+#[must_use]
+pub fn wasm_click(message: &str, count: u32, held: TapModifiers) -> Option<Gesture> {
+   wasm::actions::clicked(message, count, held)
+}
+
 /// Passes what the user did on wasm page `page` to the plugin that opened it.
 pub fn wasm_page_event(page: u64, event: PageEvent) {
    wasm::pages::event(page, event);
@@ -849,6 +868,21 @@ pub fn plugins() -> Vec<PluginInfo> {
       }
    }
    plugins
+}
+
+/// Whether the plugin was loaded directly from the user's plugin folder.
+#[must_use]
+pub fn is_user_plugin(name: &str) -> bool {
+   wasm::host().is_some_and(|host| host.is_user_plugin(name))
+}
+
+fn reserve_managed_name(name: &str) -> Result<(), Error> {
+   if wasm::host().is_some_and(|host| host.user_plugin_conflicts(name)) {
+      return Err(Error::UserPlugin {
+         name: name.to_owned(),
+      });
+   }
+   Ok(())
 }
 
 /// The settings each plugin defined the last time it ran, in Sunbird's
@@ -1113,12 +1147,14 @@ fn add(
    origin: &str,
    repo: Option<&str>,
 ) -> Result<installer::Installed, Error> {
+   let _guard = initial_plugins::file_lock();
+   reserve_managed_name(&name)?;
    native::forget(&name);
    let previous = plugins().into_iter().find(|plugin| plugin.name == name);
    if bytes.starts_with(WASM_MAGIC) {
       {
          let replaced = installer::Replaced::of(previous.as_ref(), wasm::version_of(&bytes));
-         save_wasm(&name, bytes)?;
+         save_wasm_locked(&name, bytes)?;
          repos::record(&name, repo);
          return Ok(installer::Installed { name, replaced });
       }
@@ -1130,7 +1166,7 @@ fn add(
    })?;
    installer::check(&name, &source)?;
    let replaced = installer::Replaced::of(previous.as_ref(), Header::from(source.as_str()).version);
-   save_source(&name, source)?;
+   save_source_locked(&name, source, true)?;
    repos::record(&name, repo);
    Ok(installer::Installed { name, replaced })
 }
@@ -1143,6 +1179,7 @@ pub fn save_wasm(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
 }
 
 fn save_wasm_locked(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+   reserve_managed_name(name)?;
    let state = STATE.get().ok_or(Error::NotStarted)?;
    let host = wasm::host().ok_or(Error::Wasm(wasm::WasmError::NotStarted))?;
    let dir = state.plugins_dir();
@@ -1177,6 +1214,7 @@ pub fn save_source(name: &str, source: String) -> Result<(), Error> {
 }
 
 fn save_source_locked(name: &str, source: String, enable_new: bool) -> Result<(), Error> {
+   reserve_managed_name(name)?;
    let state = STATE.get().ok_or(Error::NotStarted)?;
    let dir = state.plugins_dir();
    let file = dir.join(format!("{name}.js"));
@@ -1254,6 +1292,7 @@ pub fn uninstall(name: &str) -> Result<Uninstalled, Error> {
 
 fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    let _guard = initial_plugins::file_lock();
+   reserve_managed_name(name)?;
    let state = STATE.get().ok_or(Error::NotStarted)?;
    initial_plugins::finish_pending(&state.home, name)?;
    update::discard_staged(&state.home, name)?;
@@ -1383,6 +1422,13 @@ pub fn start_hooked(
       }
    }
    js.retain(|(name, _)| !components.contains_key(name));
+   let bundled_js_names = if cfg!(windows) {
+      js.iter()
+         .map(|(name, _)| name.to_ascii_lowercase())
+         .collect()
+   } else {
+      BTreeSet::new()
+   };
    #[allow(unused_mut, reason = "iOS has no wasm plugins to add")]
    let mut plugins = js::load_plugins(state, js)?;
    match wasm::start(&state.home) {
@@ -1392,6 +1438,9 @@ pub fn start_hooked(
             &state.choices_path(),
             components,
          ));
+         if cfg!(windows) {
+            plugins.extend(host.load_user_plugins(state, bundled_js_names));
+         }
       },
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
@@ -1423,6 +1472,10 @@ impl State {
 
    pub fn plugins_dir(&self) -> PathBuf {
       self.home.join("plugins")
+   }
+
+   pub fn userplugins_dir(&self) -> PathBuf {
+      self.home.join("userplugins")
    }
 }
 

@@ -81,8 +81,12 @@ pub(super) fn render_tab(
 
    let (root, query) =
       super::page::toolbar(b, root, search, &dropdowns, toolbar_actions(b));
+   #[cfg(windows)]
+   let root = b.push_div(root, user_plugins_card(b));
 
-   let cards = plugins
+   // Only the first window of cards is built; building every card on every
+   // draw stalls the page at a few hundred installed plugins.
+   let kept: Vec<&PluginInfo> = plugins
       .iter()
       .filter(|plugin| {
          ui.filter.keeps(plugin)
@@ -105,6 +109,33 @@ pub(super) fn render_tab(
                &query,
             )
       })
+      .collect();
+   let total = kept.len();
+   // This is a built-in action, not a downloadable WASM. Surface it for
+   // searches without adding a phantom plugin to the installed count.
+   #[cfg(windows)]
+   let root = if !query.trim().is_empty()
+      && ui.filter == PluginFilter::All
+      && ui.source_filter.is_none()
+      && ui.developer_filter.is_none()
+      && matches_query(
+         "multi-instance",
+         &[Some("multi client second client another account Discord Web")],
+         &query,
+      )
+   {
+      let result = b.push_div(root, super::general::second_client_card(b));
+      if total == 0 {
+         return result;
+      }
+      result
+   } else {
+      root
+   };
+   let shown = ui.plugins_shown.min(total);
+   let cards: Vec<RawDiv> = kept
+      .into_iter()
+      .take(shown)
       .map(|plugin| card(b, plugin))
       .collect();
    let empty = if plugins.is_empty() {
@@ -112,7 +143,20 @@ pub(super) fn render_tab(
    } else {
       "No plugins match the current filters."
    };
-   b.push_div(root, grid(b, "Plugins", cards, empty))
+   let mut root = b.push_div(root, grid(b, "Plugins", cards, empty, total));
+   if shown < total {
+      let mut row = b.h_row(6.0, false);
+      row = b.push_button(
+         row,
+         "sunbird-plugins-show-more",
+         &format!("Show more ({shown} of {total})"),
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ShowMorePlugins,
+      );
+      root = b.push_div(root, row);
+   }
+   root
 }
 
 /// The source and developer filter dropdowns, each only when some plugin
@@ -195,10 +239,43 @@ pub(super) fn open_folder() {
    std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
 }
 
+#[cfg(windows)]
+pub(super) fn open_user_folder() {
+   let Some(dir) = phoenix_runtime::state().map(phoenix_runtime::State::userplugins_dir) else {
+      return;
+   };
+   std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
+}
+
+#[cfg(windows)]
+fn user_plugins_card(b: &Builder) -> RawDiv {
+   let card = b.push_div(
+      b.card(8.0, 12.0, 10.0, 0.22),
+      b.text_block(
+         "User plugins",
+         "Copy compiled HaloCord .wasm plugins into this profile's folder. Restart \
+          Discord, then turn them on in Plugins. To update or remove one, replace or delete its \
+          file and restart again.",
+      ),
+   );
+   let button = b.push_button(
+      b.h_row(0.0, false),
+      "sunbird-user-plugins-folder",
+      "Open user plugins folder",
+      BtnVariant::Secondary,
+      BtnSize::Small,
+      Action::OpenUserPluginsFolder,
+   );
+   b.push_div(card, button)
+}
+
 /// The install buttons, the folder button and the bulk switches beside the
 /// filter.
 fn toolbar_actions(b: &Builder) -> RawDiv {
    let mut actions = b.h_row(6.0, false);
+   // Five buttons can still be wider than a narrow page.
+   const FLEX_WRAP: u8 = 1;
+   b.style_div(&mut actions, |s| s.set(s.at.flex_wrap, FLEX_WRAP));
    actions = b.push_button(
       actions,
       "sunbird-toolbar-install-url",
@@ -324,13 +401,20 @@ pub(super) fn card_text(b: &Builder, name: &str, desc: &str, badge: Option<RawDi
    }
 }
 
-/// `title` and its count over `cards`, two to a row and as tall as the
-/// tallest in their row, or `empty` when there are none.
-pub(super) fn grid(b: &Builder, title: &str, cards: Vec<RawDiv>, empty: &str) -> RawDiv {
+/// `title` and `total` over `cards`, two to a row and as tall as the
+/// tallest in their row, or `empty` when there are none. `total` may exceed
+/// `cards.len()` when the caller builds only a window of them.
+pub(super) fn grid(
+   b: &Builder,
+   title: &str,
+   cards: Vec<RawDiv>,
+   empty: &str,
+   total: usize,
+) -> RawDiv {
    const ALIGN_STRETCH: u8 = 6;
    let mut body = b.v_stack(10.0);
    if let Some(label) = b.text_line_weighted(
-      &format!("{title} ({})", cards.len()),
+      &format!("{title} ({total})"),
       b.theme.text,
       16.0,
       Some(600.0),

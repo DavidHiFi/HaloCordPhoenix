@@ -15,9 +15,9 @@ use sunbird::plugin::{
 struct Options {
    #[setting(
       key = "volume",
-      title = "Volume",
+      title = "Notification volume",
       description = "How loud notification, call and other app sounds play, from 0 to 100 percent",
-      default = 50.0
+      default = 100.0
    )]
    volume: f64,
 }
@@ -46,7 +46,7 @@ struct NotificationVolume;
    settings: Options,
    grants: [],
    description: "Plays notification, call and other app sounds quieter",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "verstummter",
 )]
 impl Plugin for NotificationVolume {

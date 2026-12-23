@@ -10,9 +10,14 @@ use std::{
       MutexGuard,
       OnceLock,
       PoisonError,
+      atomic::{
+         AtomicUsize,
+         Ordering,
+      },
    },
 };
 
+use phoenix_runtime::usage;
 use phoenix_sigs::locate::gpui::{
    AppBorrow,
    EntitySlots,
@@ -41,6 +46,20 @@ pub enum Target {
    View(usize),
    Settings,
    Overlays,
+   /// The user area: plugin panels and the account row.
+   UserPanel,
+}
+
+impl Target {
+   /// Whether every view of this kind registers itself each time it renders,
+   /// once its capture is known to work. No registration then means no such
+   /// view is on screen, and the next one to open renders from scratch.
+   const fn always_captured(self) -> bool {
+      matches!(
+         self,
+         Self::Messages | Self::Members | Self::Dms | Self::Channels | Self::ServerRail
+      )
+   }
 }
 
 #[derive(Default)]
@@ -48,16 +67,25 @@ struct Queue {
    registrations: Vec<(Target, EntityId)>,
    pending:       HashSet<EntityId>,
    wake_pending:  bool,
+   /// The [`Target::always_captured`] kinds whose capture works in this build.
+   known:         HashSet<Target>,
+   /// Kinds that lost a registration to [`MAX_REGISTRATIONS`], so a view of
+   /// theirs may be on screen without one.
+   lost:          HashSet<Target>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Enqueue {
    Unavailable,
+   /// No view of these kinds is on screen, so there is nothing to redraw.
+   OffScreen,
    Coalesced,
    Post,
 }
 
 impl Queue {
    fn register(&mut self, key: Target, entity: EntityId) {
+      self.watch(key);
       if let Some((current, _)) = self.registrations.iter_mut().find(|(target, id)| {
          *id == entity
             && (*target == key
@@ -67,12 +95,34 @@ impl Queue {
          return;
       }
       if self.registrations.len() == MAX_REGISTRATIONS {
-         self.registrations.remove(0);
+         let (evicted, _) = self.registrations.remove(0);
+         if evicted.always_captured() {
+            self.lost.insert(evicted);
+         }
       }
       self.registrations.push((key, entity));
    }
 
+   fn watch(&mut self, target: Target) {
+      if target.always_captured() {
+         self.known.insert(target);
+      }
+   }
+
    fn enqueue(&mut self, targets: &[Target]) -> Enqueue {
+      // One whole redraw registers every view on screen again.
+      let before = self.lost.len();
+      self.lost.retain(|target| !targets.contains(target));
+      if self.lost.len() != before {
+         return Enqueue::Unavailable;
+      }
+      let registered = self
+         .registrations
+         .iter()
+         .any(|(target, _)| targets.contains(target));
+      if !registered && targets.iter().all(|target| self.known.contains(target)) {
+         return Enqueue::OffScreen;
+      }
       self.enqueue_matching(|target| targets.contains(&target))
    }
 
@@ -102,6 +152,15 @@ impl Queue {
    fn complete(&mut self) -> bool {
       self.wake_pending = !self.pending.is_empty();
       self.wake_pending
+   }
+
+   /// Whether views in `dead` may have left one of their kind on screen
+   /// without a registration.
+   fn needs_fallback(&self, dead: &HashSet<EntityId>) -> bool {
+      self
+         .registrations
+         .iter()
+         .any(|(target, id)| dead.contains(id) && !self.known.contains(target))
    }
 
    fn prune(&mut self, dead: &HashSet<EntityId>) {
@@ -261,7 +320,15 @@ pub unsafe fn observe_app(app: *mut c_void) {
       if let Some(wake) = transport::Wake::new() {
          let _ = WAKE.set(wake);
       }
+      // Views drawn before this one registered nothing.
+      crate::accessories::invalidate_discord_windows();
    }
+}
+
+/// Marks `target`'s views as captured on every render, once the hook that
+/// does it is in.
+pub fn watch(target: Target) {
+   queue().watch(target);
 }
 
 pub fn register(target: Target, entity: EntityId) {
@@ -279,8 +346,15 @@ fn invalidate_with(enqueue: impl FnOnce(&mut Queue) -> Enqueue) -> bool {
    let mut queue = queue();
    match enqueue(&mut queue) {
       Enqueue::Unavailable => false,
+      Enqueue::OffScreen => {
+         usage::REDRAWS.off_screen.add(1);
+         true
+      },
       Enqueue::Coalesced => true,
-      Enqueue::Post => post(wake, &mut queue),
+      Enqueue::Post => {
+         usage::REDRAWS.targeted.add(1);
+         post(wake, &mut queue)
+      },
    }
 }
 
@@ -302,7 +376,25 @@ pub fn invalidate_composers_or_fallback() {
 pub unsafe fn capture(target: Target, window: *mut c_void) {
    // SAFETY: the caller supplies the active Window on its UI thread.
    if let Some(entity) = unsafe { read_current_view(window) } {
+      WINDOW.store(window.expose_provenance(), Ordering::Relaxed);
       register(target, entity);
+   }
+}
+
+/// The last Window [`capture`] read.
+static WINDOW: AtomicUsize = AtomicUsize::new(0);
+
+/// [`capture`] for a render whose argument at `window` is only believed to be
+/// the Window: it is read when it equals the one a checked render just had.
+///
+/// # Safety
+///
+/// Called on GPUI's UI thread inside a render.
+pub unsafe fn capture_if_window(target: Target, window: usize) {
+   if window != 0 && window == WINDOW.load(Ordering::Relaxed) {
+      // SAFETY: this is the address of a Window a verified render passed, and
+      // a live render argument now.
+      unsafe { capture(target, ptr::with_exposed_provenance_mut(window)) };
    }
 }
 
@@ -355,18 +447,28 @@ impl AppGuard {
       }
    }
 
-   fn notify(&self, mut entities: HashSet<EntityId>) -> (HashSet<EntityId>, bool) {
+   /// Which of `ids` no longer exist.
+   fn dead(&self, ids: impl Iterator<Item = EntityId>) -> HashSet<EntityId> {
+      // SAFETY: the guard keeps App alive and exclusively borrowed on the UI
+      // thread.
+      ids.filter(|&id| !unsafe { is_live(self.app, &self.layout.app.entities, id) })
+         .collect()
+   }
+
+   /// Notifies the live views in `entities`. `false` when the host can't take
+   /// the update.
+   fn notify(&self, mut entities: HashSet<EntityId>) -> bool {
       let layout = self.layout;
       // SAFETY: the guard keeps App alive and exclusively borrowed on the UI
       // thread, with the exact update-depth field and calls verified in GPUI.
       unsafe {
-         let dead = remove_dead(&mut entities, |id| is_live(self.app, &layout.app.entities, id));
+         remove_dead(&mut entities, |id| is_live(self.app, &layout.app.entities, id));
          if entities.is_empty() {
-            return (dead, false);
+            return true;
          }
          let depth = self.app.cast::<usize>().byte_add(layout.app.update_depth);
          let Some(next) = depth.read().checked_add(1) else {
-            return (dead, false);
+            return false;
          };
          depth.write(next);
          for id in entities {
@@ -384,7 +486,7 @@ impl AppGuard {
             },
          };
          (layout.post_update)(arg);
-         (dead, true)
+         true
       }
    }
 }
@@ -454,14 +556,23 @@ fn drain() {
    let fallback = match AppGuard::acquire(layout, app) {
       Borrow::Ready(app) => {
          // GPUI callbacks can enqueue new work while effects are flushed.
-         let batch = mem::take(&mut queue().pending);
-         let (dead, notified) = app.notify(batch);
+         let (batch, registered) = {
+            let mut queue = queue();
+            (mem::take(&mut queue.pending), queue.registrations.clone())
+         };
+         // Closed views are dropped here, so later requests for them cost
+         // nothing.
+         let dead = app.dead(registered.iter().map(|&(_, id)| id));
+         let gone = batch.intersection(&dead).copied().collect::<HashSet<_>>();
+         let all_gone = gone.len() == batch.len();
+         let notified = app.notify(batch);
          drop(app);
          let mut queue = queue();
+         let uncaptured = all_gone && queue.needs_fallback(&gone);
          queue.prune(&dead);
          let post_failed = queue.complete() && !post(wake, &mut queue);
          drop(queue);
-         post_failed || !notified
+         post_failed || !notified || uncaptured
       },
       Borrow::Busy => {
          if wake.retry() {
@@ -471,7 +582,13 @@ fn drain() {
          }
       },
       Borrow::Gone => {
-         *queue() = Queue::default();
+         let mut queue = queue();
+         let known = mem::take(&mut queue.known);
+         *queue = Queue {
+            known,
+            ..Queue::default()
+         };
+         drop(queue);
          true
       },
    };
@@ -960,7 +1077,7 @@ mod tests {
    }
 
    #[test]
-   fn sidebar_union_uses_one_mounted_target_and_falls_back_after_pruning() {
+   fn sidebar_union_uses_one_mounted_target_and_rests_after_pruning() {
       let mut queue = Queue::default();
       let id = entity(1);
       let targets = &[Target::Members, Target::Dms];
@@ -978,8 +1095,40 @@ mod tests {
       let dead = remove_dead(&mut batch, |_| false);
       assert!(batch.is_empty());
       assert_eq!(dead, HashSet::from([id]));
+      assert!(!queue.needs_fallback(&dead));
       queue.prune(&dead);
       assert!(!queue.complete());
-      assert!(matches!(queue.enqueue(targets), Enqueue::Unavailable));
+      assert_eq!(queue.enqueue(targets), Enqueue::OffScreen);
+   }
+
+   #[test]
+   fn only_known_kinds_skip_the_whole_redraw() {
+      let mut queue = Queue::default();
+      assert_eq!(queue.enqueue(&[Target::Members]), Enqueue::Unavailable);
+      queue.watch(Target::Members);
+      assert_eq!(queue.enqueue(&[Target::Members]), Enqueue::OffScreen);
+      assert_eq!(
+         queue.enqueue(&[Target::Members, Target::Dms]),
+         Enqueue::Unavailable
+      );
+      // The other kinds are captured by some renders only.
+      for target in [KEY, Target::Settings, Target::UserPanel, Target::View(1)] {
+         queue.register(target, entity(1));
+         let dead = HashSet::from([entity(1)]);
+         assert!(queue.needs_fallback(&dead));
+         queue.prune(&dead);
+         assert_eq!(queue.enqueue(&[target]), Enqueue::Unavailable);
+      }
+   }
+
+   #[test]
+   fn an_evicted_view_gets_one_whole_redraw() {
+      let mut queue = Queue::default();
+      queue.register(Target::Messages, entity(u32::MAX));
+      for idx in 0..u32::try_from(MAX_REGISTRATIONS).unwrap() {
+         queue.register(KEY, entity(idx));
+      }
+      assert_eq!(queue.enqueue(&[Target::Messages]), Enqueue::Unavailable);
+      assert_eq!(queue.enqueue(&[Target::Messages]), Enqueue::OffScreen);
    }
 }

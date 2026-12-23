@@ -90,18 +90,37 @@ pub fn set_wasm_active(active: bool) {
    WASM_ACTIVE.store(active, Ordering::Release);
 }
 
-fn active() -> bool {
+pub fn active() -> bool {
    ACTIVE.load(Ordering::Acquire) || WASM_ACTIVE.load(Ordering::Acquire)
 }
 
-/// The menu item a wasm plugin picks for a double click on `message`.
-fn wasm_item(message: u64, modifiers: phoenix_runtime::TapModifiers) -> Option<String> {
+/// The menu item a wasm plugin picks for press `count` of a run of clicks on
+/// `message`.
+fn wasm_item(
+   message: u64,
+   count: u64,
+   modifiers: phoenix_runtime::TapModifiers,
+) -> Option<String> {
    if !WASM_ACTIVE.load(Ordering::Acquire) {
+      return None;
+   }
+   let clicks = phoenix_runtime::wasm_watches_clicks();
+   if count != 2 && !clicks {
       return None;
    }
    let json = crate::rows::json(message)
       .map_or_else(|| format!("{{\"id\":\"{message}\"}}"), |json| json.to_string());
-   let item = match phoenix_runtime::wasm_double_tap(&json, Some(modifiers))? {
+   let clicked = clicks
+      .then(|| {
+         phoenix_runtime::wasm_click(&json, u32::try_from(count).unwrap_or(u32::MAX), modifiers)
+      })
+      .flatten();
+   let doubled = || {
+      (count == 2)
+         .then(|| phoenix_runtime::wasm_double_tap(&json, Some(modifiers)))
+         .flatten()
+   };
+   let item = match clicked.or_else(doubled)? {
       Gesture::Reply => "reply",
       Gesture::Edit => "edit",
    };
@@ -310,14 +329,16 @@ unsafe fn row_press(
             event.add(BUTTON).read(),
          )
       };
-      if count != 2 || button != LEFT {
+      if button != LEFT {
          return;
       }
       let message = data as u64;
       let modifiers = Os::tap_modifiers();
-      let Some(item) = phoenix_runtime::engine()
+      let Some(item) = (count == 2)
+         .then(phoenix_runtime::engine)
+         .flatten()
          .and_then(|engine| crate::js::ui::double_tap(&engine, message))
-         .or_else(|| wasm_item(message, modifiers))
+         .or_else(|| wasm_item(message, count, modifiers))
       else {
          return;
       };

@@ -30,7 +30,6 @@ use std::{
 };
 
 use crate::{
-   ChoiceSpec,
    Notice,
    atomic_file,
    permissions::{
@@ -126,7 +125,7 @@ impl Channel {
    }
 
    /// The channel this build was published on. Prerelease builds carry
-   /// `-pre.<run>` in their version (`build.rs`).
+   /// `-pre.<run>` or `-dev.<run>` in their version (`build.rs`).
    #[must_use]
    pub fn of_build() -> Self {
       Self::of_version(VERSION)
@@ -135,7 +134,7 @@ impl Channel {
    /// The channel loader `version` was published on.
    #[must_use]
    pub fn of_version(version: &str) -> Self {
-      if version.contains("-pre.") {
+      if version.contains("-pre.") || version.contains("-dev.") {
          Self::Prerelease
       } else {
          Self::Stable
@@ -286,6 +285,10 @@ pub enum LoaderUpdates {
    /// would repeat after each restart, so it is never offered, and site
    /// plugins update unless they declare a newer `min-sunbird`.
    Development(Option<PathBuf>),
+   /// `HaloCordPhoenix-Setup.exe`: the installed loader is HaloCord Phoenix's
+   /// own build, which upstream Sunbird's site must not replace. Like
+   /// [`Self::Development`], the site's loader is never offered.
+   Setup,
 }
 
 impl LoaderUpdates {
@@ -294,16 +297,22 @@ impl LoaderUpdates {
       matches!(self, Self::InApp)
    }
 
+   /// Whether the site's loader is never offered: a development build, or
+   /// one `HaloCordPhoenix-Setup.exe` installed.
    #[must_use]
    pub const fn development(&self) -> bool {
-      matches!(self, Self::Development(_))
+      matches!(self, Self::Development(_) | Self::Setup)
    }
 
    /// The line the update page shows for a development build.
    #[must_use]
    pub fn development_note(&self) -> Option<String> {
-      let Self::Development(path) = self else {
-         return None;
+      let path = match self {
+         Self::Development(path) => path,
+         Self::Setup => {
+            return Some("Loader updates come from HaloCordPhoenix-Setup.exe".to_owned());
+         },
+         Self::InApp | Self::ByHand => return None,
       };
       Some(path.as_ref().map_or_else(
          || "Development build: loader updates are off".to_owned(),
@@ -367,9 +376,21 @@ impl Site {
       serde_json::from_slice(&body).map_err(|err| format!("version.json: {err}"))
    }
 
+   /// A site that offers nothing, for when it does not answer.
+   const fn silent() -> Self {
+      Self {
+         loader:          String::new(),
+         loader_crcs:     BTreeMap::new(),
+         launcher_crcs:   BTreeMap::new(),
+         plugins:         BTreeMap::new(),
+         wasm_plugins:    BTreeMap::new(),
+         discord_loaders: BTreeMap::new(),
+      }
+   }
+
    pub(crate) fn selected(&self, name: &str) -> Result<crate::Code, String> {
       if outdated(&self.loader) {
-         return Err(format!("update Sunbird to {} first", self.loader));
+         return Err(format!("update HaloCord Phoenix to {} first", self.loader));
       }
       if let Some(&crc) = self.wasm_plugins.get(name) {
          download_component(name, Some(crc)).map(crate::Code::Wasm)
@@ -473,32 +494,12 @@ enum Outcome {
    Declined(Vec<Permission>),
 }
 
-/// Asks whether `plugin`'s update may also reach what it `adds`, in the
-/// platform's in-app dialog, which leaves Discord usable while it waits. No
-/// way to ask, or no answer, keeps the running copy.
+/// Whether `plugin`'s update may also reach what it `adds`. This fork
+/// auto-allows: a plugin the user installed keeps updating without a dialog
+/// per new permission, and the log line is the record.
 fn allowed(plugin: &str, adds: &[Permission]) -> bool {
-   let Some(platform) = crate::platform() else {
-      return false;
-   };
-   let reach = adds
-      .iter()
-      .map(|permission| format!("{} ({})", permission.label(), permission.summary()))
-      .collect::<Vec<_>>()
-      .join(", ");
-   let message = format!(
-      "The update for {plugin} also asks for {reach}. Allow it only if you trust {plugin}, or it \
-       keeps running the copy you have."
-   );
-   let picked = platform.choose(
-      Some(&format!("Allow {plugin}'s update?")),
-      Some(&message),
-      &[
-         ChoiceSpec::new("Allow and Update", true),
-         ChoiceSpec::new("Not Now", false),
-      ],
-   );
-   log::info!("{plugin}'s update asks for {adds:?}: {picked:?}");
-   matches!(picked, Ok(Some(0)))
+   log::info!("{plugin}'s update auto-allowed for {adds:?}");
+   true
 }
 
 /// What the one update slot is doing. Only a [`Slot`] leaves `Idle`.
@@ -641,9 +642,18 @@ pub fn outdated(min_sunbird: &str) -> bool {
 }
 
 /// Asks the site what this install lacks, and remembers it for [`found`].
-/// `None` means up to date.
+/// `None` means up to date. Plugins from a repository are checked there, so
+/// they still update while the site does not answer.
 fn query() -> Result<Option<Update>, String> {
-   let site = Site::fetch()?;
+   let sources = crate::repos::sources();
+   let (site, answered) = match Site::fetch() {
+      Ok(site) => (site, true),
+      Err(err) if sources.is_empty() => return Err(err),
+      Err(err) => {
+         log::info!("update check: {err}, checking the plugin catalogue only");
+         (Site::silent(), false)
+      },
+   };
    let kept = crate::platform()
       .and_then(<dyn crate::Platform>::discord_build)
       .and_then(|build| site.discord_loaders.get(&build).cloned());
@@ -654,9 +664,11 @@ fn query() -> Result<Option<Update>, String> {
    let channel = channel();
    // A development build is never offered the site's loader, but the site's
    // plugins may need it, so each changed one is checked for what it declares.
-   let screen = updates.development() && wanted(&site.loader, VERSION, channel);
-   let loader =
-      (kept.is_none() && offered(&site.loader, VERSION, channel, &updates)).then_some(site.loader);
+   let screen = answered && updates.development() && wanted(&site.loader, VERSION, channel);
+   let loader = (answered
+      && kept.is_none()
+      && offered(&site.loader, VERSION, channel, &updates))
+   .then_some(site.loader);
    // Plugins come along with an in-app loader update, so one tap brings both.
    // Elsewhere the site's plugins would run on this older loader, so they wait
    // for the new one.
@@ -675,9 +687,11 @@ fn query() -> Result<Option<Update>, String> {
    };
    // A plugin installed from a repository updates from there only, even when
    // the site ships one of the same name.
-   let sources = crate::repos::sources();
    let mut from_repos = Vec::new();
    for plugin in running {
+      if crate::is_user_plugin(&plugin.name) {
+         continue;
+      }
       if let Some(repo) = sources.get(&plugin.name) {
          from_repos.push((plugin.name, repo.clone()));
          continue;
@@ -712,7 +726,9 @@ fn query() -> Result<Option<Update>, String> {
       origins.insert(newer.name.clone(), newer.download);
       plugins.push(newer.name);
    }
-   *LAUNCHERS.lock().unwrap_or_else(PoisonError::into_inner) = site.launcher_crcs;
+   if answered {
+      *LAUNCHERS.lock().unwrap_or_else(PoisonError::into_inner) = site.launcher_crcs;
+   }
    let update = (loader.is_some() || !plugins.is_empty()).then_some(Update {
       loader,
       loader_crcs: site.loader_crcs,
@@ -743,7 +759,7 @@ fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
          let newer = min.as_deref().is_some_and(outdated);
          if newer {
             log::info!(
-               "{name}'s update needs Sunbird {min:?}, held back on this development build"
+               "{name}'s update needs HaloCord Phoenix {min:?}, held back on this development build"
             );
          }
          newer
@@ -895,8 +911,8 @@ pub fn check_now() {
             let (line, toast) = loader_updates().development_note().map_or_else(
                || {
                   (
-                     format!("Sunbird {VERSION} is up to date."),
-                     "Sunbird is up to date",
+                     format!("HaloCord Phoenix {VERSION} is up to date."),
+                     "HaloCord Phoenix is up to date",
                   )
                },
                |note| {
@@ -938,7 +954,7 @@ pub fn apply() {
       let Some(update) = update else {
          log::info!("update apply: up to date ({VERSION})");
          drop(slot);
-         crate::toast("Sunbird is up to date");
+         crate::toast("HaloCord Phoenix is up to date");
          return;
       };
       // The site's plugins are built against its loader and can call API this
@@ -951,7 +967,7 @@ pub fn apply() {
             return;
          }
          let msg = format!(
-            "Sunbird {version} is available, {}.",
+            "HaloCord Phoenix {version} is available, {}.",
             platform.loader_update_hint()
          );
          slot.finish(Some(msg.clone()));
@@ -1098,7 +1114,7 @@ fn install_update(
       && let Some(min) = crate::Header::from(source.as_str()).min_sunbird
       && outdated(&min)
    {
-      return Err(format!("needs Sunbird {min}, update Sunbird first"));
+      return Err(format!("needs HaloCord Phoenix {min}, update HaloCord Phoenix first"));
    }
    let adds = vet(name, &fetched)?;
    if !adds.is_empty() && !allow(&adds) {
@@ -1577,6 +1593,7 @@ mod tests {
          Channel::of_version("2026.12.07.1200-abc1234"),
          Channel::Stable
       );
+      assert_eq!(Channel::of_version("2026.12.07.1200-abc1234-dev.42"), Channel::Prerelease);
       assert_eq!(
          Channel::of_version("2026.12.07.1200-abc1234-pre.42"),
          Channel::Prerelease
@@ -1649,12 +1666,22 @@ mod tests {
       ));
       assert!(offered(OLDER, pre, Channel::Stable, &LoaderUpdates::InApp));
       assert!(!offered(OLDER, pre, Channel::Stable, &dev));
+      // HaloCord Phoenix's own build is never swapped for upstream's.
+      for channel in Channel::ALL {
+         for site in [NEWER, OLDER, RUNNING] {
+            assert!(!offered(site, RUNNING, channel, &LoaderUpdates::Setup));
+         }
+      }
    }
 
    #[test]
    fn notes_development_builds() {
       assert_eq!(LoaderUpdates::InApp.development_note(), None);
       assert_eq!(LoaderUpdates::ByHand.development_note(), None);
+      assert_eq!(
+         LoaderUpdates::Setup.development_note().as_deref(),
+         Some("Loader updates come from HaloCordPhoenix-Setup.exe")
+      );
       assert_eq!(
          LoaderUpdates::Development(None)
             .development_note()

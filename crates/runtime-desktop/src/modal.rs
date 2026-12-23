@@ -2144,6 +2144,7 @@ pub fn refresh_overlays() {
 /// Forces every visible GPUI window in this process to re-render, from any
 /// thread.
 pub fn force_redraw() {
+   phoenix_runtime::usage::REDRAWS.window.add(1);
    Os::force_redraw(WINDOW_VAL_OFFSET.load(Ordering::Acquire));
 }
 
@@ -2997,7 +2998,7 @@ const CODE_PLACEHOLDER: &str = "// Plugin JavaScript source...";
 /// Rows of a multiline setting's field.
 const SETTING_ROWS: u8 = 8;
 
-fn set_mono_font(s: &Style, font_px: f32, line_px: f32) {
+pub fn set_mono_font(s: &Style, font_px: f32, line_px: f32) {
    s.length(s.at.font_size, gpui_px(font_px));
    s.length(s.at.line_height, gpui_px(line_px));
    s.shared_string(s.at.font_family, SharedString::from_static(MONO_FONT));
@@ -4543,7 +4544,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                (
                   "Install Plugin from URL".to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a Sunbird .js or .wasm plugin.".to_owned(),
+                     "Paste an https:// URL pointing to a HaloCord Phoenix .js or .wasm plugin.".to_owned(),
                   ),
                )
             },

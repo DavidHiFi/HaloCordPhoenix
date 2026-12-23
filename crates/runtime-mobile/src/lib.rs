@@ -214,7 +214,7 @@ impl Platform for Mobile {
          name:        phoenix_runtime::debug::COMMAND.to_owned(),
          description: phoenix_runtime::debug::DESCRIPTION.to_owned(),
          icon:        None,
-         plugin:      "Sunbird".to_owned(),
+         plugin:      "HaloCord Phoenix".to_owned(),
       });
       bridge::install(Box::new(socket::Socket));
    }
@@ -241,6 +241,7 @@ impl Platform for Mobile {
       body: Option<&str>,
       sticky: bool,
       _picture: Option<phoenix_runtime::BannerPicture<'_>>,
+      _jump: Option<phoenix_runtime::BannerJump>,
    ) {
       patches::banners::show_banner(
          title.to_owned(),
@@ -319,11 +320,19 @@ impl Platform for Mobile {
          | Tweak::AppLinks
          | Tweak::VolumeBoost
          | Tweak::AlwaysTrust
+         | Tweak::TrustDomains
+         | Tweak::TrustDownloads
          | Tweak::OriginalImages
+         | Tweak::FullImages
+         | Tweak::GifFavoritesFirst
+         | Tweak::BlockKrisp
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
+         | Tweak::NoMosaic
          | Tweak::SearchMessageActions
+         | Tweak::GpuPreference(_)
+         | Tweak::ViewerZoomSpeed(_)
          | Tweak::GifQuality(_) => Err(UiRefusal::NotOnThisPlatform),
       }
    }
@@ -419,7 +428,7 @@ impl Platform for Mobile {
                },
             );
             banners::show_banner(
-               "Sunbird update available".to_owned(),
+               "HaloCord Phoenix update available".to_owned(),
                Some(body),
                Some("res://ic_mana_puzzle_piece_retry".to_owned()),
                Some(ACCENT),
@@ -500,7 +509,7 @@ impl Platform for Mobile {
             ),
             (
                "Signed",
-               if loader::sunbird_signed() { "Sunbird" } else { "another key" }.to_owned(),
+               if loader::sunbird_signed() { "HaloCord Phoenix" } else { "another key" }.to_owned(),
             ),
          ]
       }

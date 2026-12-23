@@ -84,6 +84,84 @@ pub struct ChannelListHeights {
    pub category_tag: u8,
 }
 
+/// Discord's "bring the selected channel into view" routine, where it starts
+/// the animated scroll.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ChannelReveal {
+   /// The call: `(element id, &list handle, target: f64, window, app)`. The
+   /// id borrows static text, so skipping the call leaks nothing.
+   pub site:   usize,
+   pub scroll: usize,
+   /// The list's scroll position, an `f64` in the handle's `Rc` allocation.
+   pub offset: usize,
+   /// The list's `Bounds<Pixels>` as last laid out: four `f32`, origin first.
+   pub bounds: usize,
+}
+
+/// Finds [`ChannelReveal`]: of the functions that name `channel-list-scroll`,
+/// the one that reads the list's offset and bounds and passes a computed target
+/// on to a scroll call.
+pub fn channel_reveal(ix: &Index<'_>) -> Found<ChannelReveal> {
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
+   // `movapd xmm2, xmm6; mov r9, r..; call`.
+   const SCROLL: Pattern = Pattern::new("66 0F 28 D6 49 89 ?? E8");
+   // `movsd xmm0, [rax + disp32]; add rsp, 28h; ret`.
+   const OFFSET: Pattern = Pattern::new("F2 0F 10 80 ?? ?? ?? ?? 48 83 C4 28 C3");
+   // `movups xmm0, [rax + disp32]; movups [rcx], xmm0; mov rax, rcx`.
+   const BOUNDS: Pattern = Pattern::new("0F 10 80 ?? ?? ?? ?? 0F 11 01 48 89 C8");
+   /// How far a getter's one read may sit into it.
+   const GETTER: usize = 0x30;
+   // Getters are called through a `jmp` thunk in some modules.
+   let getter = |at: usize| {
+      let body = match ix.image.read(at, 5) {
+         Some(&[0xE9, a, b, c, d]) => {
+            at.checked_add(5)?.checked_add_signed(i32::from_le_bytes([a, b, c, d]) as isize)?
+         },
+         _ => at,
+      };
+      ix.image.read(body, GETTER)
+   };
+   let mut matches = Vec::new();
+   for func in ix.literal(b"channel-list-scroll") {
+      let Some(code) = ix.image.read(func.start, func.size()) else {
+         continue;
+      };
+      let [scroll_at] = SCROLL.find_in(code)[..] else {
+         continue;
+      };
+      let site = func.start + scroll_at + 7;
+      let calls = func.calls_at();
+      let field = |pattern: &Pattern, disp: usize| {
+         let mut found = calls
+            .iter()
+            .filter_map(|&(_, callee)| {
+               let code = getter(callee)?;
+               let at = *pattern.find_in(code).first()?;
+               disp32(code, at + disp)
+            })
+            .collect::<Vec<usize>>();
+         found.sort_unstable();
+         found.dedup();
+         found
+      };
+      let (offset, bounds) = (field(&OFFSET, 4), field(&BOUNDS, 3));
+      let (&[offset], &[bounds]) = (&offset[..], &bounds[..]) else {
+         continue;
+      };
+      if let Some(&(_, scroll)) = calls.iter().find(|&&(at, _)| at == site) {
+         matches.push(ChannelReveal {
+            site,
+            scroll,
+            offset,
+            bounds,
+         });
+      }
+   }
+   one("channel list reveal", &matches)
+}
+
 /// The disp32 a step's bytes carry at `at`, as the field offset it names.
 fn disp32(bytes: &[u8], at: usize) -> Option<usize> {
    usize::try_from(i32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?)).ok()
@@ -691,18 +769,7 @@ fn passes_stack(ix: &Index<'_>, func: &Func<'_>, width: usize, arg: Reg) -> bool
 /// `sidebar_resize` helper that `Workspace::render` alone calls there), and
 /// its site.
 fn covered(ix: &Index<'_>, publish: usize) -> Found<HandleGate> {
-   let (mut load, id) = exact_load(ix, SIDEBAR_HANDLE_ID)?;
-   let mut render = ix
-      .function(load)
-      .ok_or_else(|| format!("the sidebar handle id load at {load:#x} is in no function"))?;
-   if !render.calls().contains(&publish)
-      && let [site] = ix.call_sites(render.start)[..]
-   {
-      load = site;
-      render = ix
-         .function(site)
-         .ok_or_else(|| format!("the sidebar handle helper's call {site:#x} is in no function"))?;
-   }
+   let (render, load, id) = handle_render(ix, publish)?;
    let steps = render.steps();
    let calls = steps
       .iter()
@@ -743,6 +810,66 @@ fn covered(ix: &Index<'_>, publish: usize) -> Found<HandleGate> {
       ));
    }
    Ok(HandleGate::Call { covered, site })
+}
+
+/// `Workspace::render`, where it loads the resize handle's id (or calls the
+/// helper that does), and that id.
+fn handle_render<'ix>(ix: &'ix Index<'_>, publish: usize) -> Found<(Func<'ix>, usize, usize)> {
+   let (mut load, id) = exact_load(ix, SIDEBAR_HANDLE_ID)?;
+   let mut render = ix
+      .function(load)
+      .ok_or_else(|| format!("the sidebar handle id load at {load:#x} is in no function"))?;
+   if !render.calls().contains(&publish)
+      && let [site] = ix.call_sites(render.start)[..]
+   {
+      load = site;
+      render = ix
+         .function(site)
+         .ok_or_else(|| format!("the sidebar handle helper's call {site:#x} is in no function"))?;
+   }
+   Ok((render, load, id))
+}
+
+/// The call in the server rail's height that asks whether the user panel is
+/// missing from this view.
+///
+/// The workspace hands the rail a fixed height: the window less the title bar
+/// and, unless a predicate answers true, less the user panel, which Discord
+/// lays across the rail's foot.
+///
+/// ```text
+/// mov rcx,workspace
+/// mov rdx,cx
+/// call no_panel             ; the workspace's caller asks it too
+/// test al,al
+/// jne skip                  ; height less the panel
+/// ```
+///
+/// `publish` is [`ChannelSidebar::publish`].
+pub fn rail_reserve(ix: &Index<'_>, publish: usize) -> Found<usize> {
+   /// The most bytes the rail's height function takes.
+   const HEIGHT: usize = 0x180;
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err(WINDOWS_ONLY.to_owned());
+   }
+   let (render, ..) = handle_render(ix, publish)?;
+   let outer = render.callers().one("workspace render caller")?;
+   let calls = outer.calls();
+   let mut heights = calls
+      .iter()
+      .filter_map(|&callee| ix.func(callee).ok())
+      .filter(|func| func.size() <= HEIGHT)
+      .filter(|func| func.callers().one("").is_ok_and(|only| only.start == outer.start))
+      .filter_map(|func| {
+         // The predicate is the height's first call, and only these two ask it.
+         let &(site, asked) = func.calls_at().first()?;
+         let askers = ix.func(asked).ok()?.callers();
+         (calls.contains(&asked) && askers.len() == 2).then_some(site)
+      })
+      .collect::<Vec<_>>();
+   heights.sort_unstable();
+   heights.dedup();
+   one("server rail height", &heights)
 }
 
 /// The inlined gate: right after the publish at `publish_at` the render loads
@@ -1120,13 +1247,13 @@ const LIST_ITEM_SOURCE: &str = "list_item.rs";
 /// Label setters are a few dozen instructions.
 const MAX_LABEL_SETTER: usize = 0x100;
 /// How far from the name id's load the row keys it by the channel.
-const ID_WINDOW: usize = 8;
+pub(super) const ID_WINDOW: usize = 8;
 /// How far back a register is traced to the instruction setting it.
 const TRACE: usize = 64;
 /// Win64 frames address their slots from `rbp`.
-const RBP: Reg = 5;
+pub(super) const RBP: Reg = 5;
 /// How many instructions into the row its prologue spills its arguments.
-const PROLOGUE: usize = 32;
+pub(super) const PROLOGUE: usize = 32;
 
 /// The channel list's row renderer, and where the channel's name joins it.
 ///
@@ -1538,7 +1665,7 @@ fn label_call(
 
 /// The index of the instruction that last set `reg` before `at`, or `None`
 /// when a call clobbering it comes first or nothing does within [`TRACE`].
-fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usize> {
+pub(super) fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usize> {
    let bit = 1 << reg;
    let clobbered = ix.isa.caller_saved() & bit != 0;
    (at.saturating_sub(TRACE)..at).rev().find_map(|before| {
@@ -1552,7 +1679,7 @@ fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usiz
 
 /// The frame slot whose address `reg` holds at `at`: `lea reg,[rbp+slot]`,
 /// directly or through one `mov`.
-fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
+pub(super) fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
    let set = setter_of(ix, steps, at, reg)?;
    match steps[set].op {
       Op::Offset {

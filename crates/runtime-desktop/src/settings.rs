@@ -81,7 +81,7 @@ const MAX_CLOSURE: usize = 0x40;
 
 /// The Sunbird category's key and label in the sidebar.
 const SECTION_KEY: &CStr = c"SUNBIRD_SETTINGS_SECTION";
-const SECTION_TEXT: &CStr = c"Sunbird Settings";
+const SECTION_TEXT: &CStr = c"HaloCord Settings";
 
 /// `host::section`'s render shape.
 type RenderFn = unsafe extern "C" fn(
@@ -308,7 +308,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    if install_entry(image, ix, page_offset) {
       let _ = MODE.set(Mode::Entry);
       log::info!(
-         "desktop settings: Sunbird has its own entry, page {} stays Phoenix",
+         "desktop settings: HaloCord Phoenix has its own entry, page {} stays Phoenix",
          phoenix_page()
       );
    } else {
@@ -323,10 +323,11 @@ fn found<T>(result: Found<T>) -> Option<T> {
       .ok()
 }
 
-/// Falls back to page 24 as Sunbird: its `Phoenix` name and the `PHOENIX` that
-/// ends its id replaced in place.
+/// Falls back to page 24 as HaloCord Phoenix's page: its name, under the
+/// HaloCord Settings section, stays `Phoenix` (a new name must keep its 7
+/// bytes), and the `PHOENIX` that ends its id is replaced in place.
 fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   const NAME: &[u8] = b"Sunbird";
+   const NAME: &[u8] = b"Phoenix";
    const SUFFIX: &[u8] = b"SUNBIRD";
    const _: () = assert!(NAME.len() == b"Phoenix".len());
    const _: () = assert!(SUFFIX.len() == b"PHOENIX".len());
@@ -347,7 +348,7 @@ fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    match written {
       Ok(()) => {
          let _ = MODE.set(Mode::TakeOver);
-         log::info!("desktop settings: page {} is Sunbird", phoenix_page());
+         log::info!("desktop settings: page {} is HaloCord Phoenix", phoenix_page());
       },
       Err(err) => log::warn!("desktop settings: relabel failed: {err}"),
    }
@@ -549,9 +550,9 @@ fn install_entry(
       rows.push
    );
    if !hook_unselect(image, ix, &rows) {
-      log::warn!("desktop settings: the active page stays selected beside Sunbird");
+      log::warn!("desktop settings: the active page stays selected beside HaloCord Phoenix");
    } else if !hook_title(image, ix, page_offset) {
-      log::warn!("desktop settings: the active page's title stays beside Sunbird");
+      log::warn!("desktop settings: the active page's title stays beside HaloCord Phoenix");
    }
    true
 }
@@ -560,7 +561,7 @@ fn install_entry(
 /// own row, which changes no page under Sunbird, closes it too.
 fn hook_select(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>, select: usize) {
    if found(ix.hookable(select)).is_none() {
-      log::warn!("desktop settings: page 24's own row stays under Sunbird");
+      log::warn!("desktop settings: page 24's own row stays under HaloCord Phoenix");
       return;
    }
    // SAFETY: runs from `prepare` before Discord's threads; the detour forwards
@@ -1132,7 +1133,7 @@ fn plugin_rows(page: u8) -> Vec<RawAnyElement> {
             icons: item.icons,
          };
          let mut row = gpui::h_row(4.0, false)?;
-         if !gpui::append_pieces((&raw mut row).cast(), &[piece], 0.0) {
+         if !gpui::append_pieces((&raw mut row).cast(), &[piece], 0.0, false) {
             return None;
          }
          gpui::div_any(row)

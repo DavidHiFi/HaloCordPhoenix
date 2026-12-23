@@ -66,6 +66,16 @@ impl<V> BoundedCache<V> {
       Some(std::mem::replace(old, value))
    }
 
+   /// Changes every entry in place. Each counts as replaced, so no worker
+   /// publishes a result it started before this.
+   pub fn change_all(&mut self, mut change: impl FnMut(&mut V)) {
+      for (revision, value) in self.entries.values_mut() {
+         self.next = self.next.wrapping_add(1);
+         *revision = self.next;
+         change(value);
+      }
+   }
+
    pub fn remove(&mut self, key: u64) {
       if self.entries.remove(&key).is_some() {
          self.order.retain(|entry| *entry != key);
@@ -110,6 +120,18 @@ mod tests {
       cache.insert(6, 6);
       assert_eq!(cache.get(2), None);
       assert_eq!(cache.order.len(), 3);
+   }
+
+   #[test]
+   fn changing_every_entry_keeps_them_and_invalidates_revisions() {
+      let mut cache = BoundedCache::new(2);
+      cache.insert(1, 10);
+      cache.insert(2, 20);
+      let first = cache.revision(1).unwrap();
+      cache.change_all(|value| *value += 1);
+      assert_eq!((cache.get(1), cache.get(2)), (Some(&11), Some(&21)));
+      assert_eq!(cache.replace_at(1, first, 99), None);
+      assert_ne!(cache.revision(1), cache.revision(2));
    }
 
    #[test]

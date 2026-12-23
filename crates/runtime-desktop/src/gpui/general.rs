@@ -31,9 +31,24 @@ use super::{
    register_action,
 };
 
-pub(super) const SERVER_INVITE: &str = "https://discord.gg/HuJbSbZctZ";
+pub(super) const SERVER_INVITE: &str = "https://discord.gg/PETWgTfS9x";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let row = b.action_row(
+      "halocord-health",
+      "Health & performance",
+      "Check this Discord build, memory, CPU, plugins and recent errors.",
+      "View health",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::Health,
+   );
+   root = b.push_div(root, b.push_div(card, row));
+   #[cfg(windows)]
+   {
+      root = b.push_div(root, second_client_card(b));
+   }
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
@@ -44,6 +59,21 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
       root = b.push_div(root, super::window_card::card(b));
    }
    root
+}
+
+#[cfg(windows)]
+pub(super) fn second_client_card(b: &Builder) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let row = b.action_row(
+      "halocord-second-client",
+      "Multi Instance",
+      "Open Discord Web in its own window. Sign in once with another account.",
+      "Open second client",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::SecondClient,
+   );
+   b.push_div(card, row)
 }
 
 /// A muted heading above a card, so a long tab reads as groups.
@@ -150,8 +180,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "sunbird-auto-start",
-         "Start Sunbird on login",
-         Some("Open Discord with Sunbird when you sign in to your computer."),
+         "Start HaloCord on login",
+         Some("Open Discord with HaloCord when you sign in to your computer."),
          config.auto_start,
          Action::SetStartupSetting(|config, on| config.auto_start = on),
       ),
@@ -164,7 +194,7 @@ fn startup_card(b: &Builder) -> RawDiv {
          b.switch_row(
             "sunbird-start-minimized",
             "Start minimized on login",
-            Some("Open Discord in the system tray when Sunbird starts at Windows sign-in."),
+            Some("Open Discord in the system tray when HaloCord starts at Windows sign-in."),
             config.start_minimized,
             Action::SetStartupSetting(|config, on| config.start_minimized = on),
          ),
@@ -175,8 +205,8 @@ fn startup_card(b: &Builder) -> RawDiv {
       start_card,
       b.switch_row(
          "sunbird-auto-update",
-         "Auto-update Sunbird on launch",
-         Some("Download the newest Sunbird loader each time the launcher starts Discord."),
+         "Check for updates automatically",
+         Some("Check plugins on launch. Windows installs made with Setup also ask before updating HaloCord."),
          config.auto_update,
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
@@ -195,7 +225,7 @@ fn startup_card(b: &Builder) -> RawDiv {
             "Patch Health",
             &format!(
                "Some features did not hook on this Discord build and are off: {names}. The rest \
-                of Sunbird works."
+                of HaloCord works."
             ),
          ),
       );
@@ -212,7 +242,7 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       card,
       b.action_row(
          "sunbird-updates",
-         "Sunbird Updates",
+         "HaloCord Updates",
          &desc,
          button,
          variant,
@@ -232,10 +262,10 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
             b.push_div(card, b.divider()),
             b.switch_row(
                "sunbird-hold-discord-pin",
-               "Keep Discord on Sunbird's build",
+               "Keep Discord on HaloCord's build",
                Some(
-                  "Don't install a Discord build newer than the one Sunbird is checked against. \
-                   Newer builds can break Sunbird's patches until it supports them.",
+                  "Don't install a Discord build newer than the one HaloCord is checked against. \
+                   Newer builds can break HaloCord's patches until it supports them.",
                ),
                crate::config::load().hold_discord_at_pin,
                Action::SetStartupSetting(|config, on| config.hold_discord_at_pin = on),
@@ -266,8 +296,8 @@ fn channel_row(b: &Builder) -> RawDiv {
    let desc = match (&gate, chosen, active) {
       (Gate::Checking, ..) => "Checking which Discord build Prerelease needs...".to_owned(),
       (_, Channel::Stable, Channel::Stable) => {
-         "Get Sunbird builds from the prerelease branch before they reach a release. They can \
-          break: if one won't start, run Sunbird's installer or launcher with --channel stable."
+         "Get HaloCord builds from the prerelease branch before they reach a release. They can \
+          break: if one won't start, run HaloCord's installer or launcher with --channel stable."
             .to_owned()
       },
       (_, Channel::Prerelease, Channel::Prerelease) => {
@@ -316,7 +346,7 @@ fn channel_row(b: &Builder) -> RawDiv {
          "sunbird-channel-restart",
          "Restart Needed",
          &format!(
-            "The launcher fetches Sunbird from {} when it starts Discord again.",
+            "The launcher fetches HaloCord from {} when it starts Discord again.",
             chosen.label()
          ),
          "Restart Discord",
@@ -394,13 +424,13 @@ pub(super) fn confirm_developer_mode() {
    let page_id = Arc::new(OnceLock::<u64>::new());
    let close_id = Arc::clone(&page_id);
    let id = crate::modal::open_page(PageModalSpec {
-      title:    "Enable Sunbird Developer Mode?".to_owned(),
+      title:    "Enable HaloCord Developer Mode?".to_owned(),
       sections: vec![
          ModalSection::Text {
             title: Some("No support while enabled".to_owned()),
             text:  "Developer Mode unlocks unsupported tools such as installing unverified or \
                     older Discord builds from manifests. Builds installed this way can break \
-                    Sunbird patches or crash Discord.\n\nYou will not receive support while \
+                    HaloCord patches or crash Discord.\n\nYou will not receive support while \
                     Developer Mode is enabled."
                .to_owned(),
          },
@@ -473,7 +503,7 @@ fn discord_manifest_row(b: &Builder) -> RawDiv {
             b.action_row(
                "sunbird-discord-manifest-loading",
                "Discord Manifest Builds",
-               "Fetching live Discord manifests (canary, development, ptb, stable) and Sunbird's \
+               "Fetching live Discord manifests (canary, development, ptb, stable) and HaloCord's \
                 pinned build...",
                "Loading...",
                BtnVariant::Secondary,
@@ -674,7 +704,7 @@ fn discord_info_row(b: &Builder) -> Option<RawDiv> {
 fn server_row(b: &Builder) -> RawDiv {
    b.action_row(
       "sunbird-join-server",
-      "Sunbird Discord Server",
+      "Davy Jones' Locker",
       "Get help, report bugs, and follow new releases.",
       "Join Server",
       BtnVariant::Secondary,
@@ -698,8 +728,8 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          && crate::update_is_staged(&found)
       {
          return (
-            format!("Sunbird {version} is ready. Restart to apply it."),
-            "Restart Sunbird",
+            format!("HaloCord {version} is ready. Restart to apply it."),
+            "Restart HaloCord",
             BtnVariant::Primary,
             Action::RestartSunbird,
          );
@@ -711,7 +741,7 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          return (
             status.unwrap_or_else(|| {
                format!(
-                  "Sunbird {version} was installed, but the restart did not load it: {}.",
+                  "HaloCord {version} was installed, but the restart did not load it: {}.",
                   why.describe()
                )
             }),
@@ -737,7 +767,7 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
                } else {
                   " (restart to update)"
                };
-               format!("Plugin updates ready: {plugins} · Sunbird {version} available{hint}")
+               format!("Plugin updates ready: {plugins} · HaloCord {version} available{hint}")
             },
          );
          return (
@@ -750,14 +780,14 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
       if let Some(version) = found.loader {
          if crate::recovery::installs_loader() {
             return (
-               status.unwrap_or_else(|| format!("Sunbird {version} is available.")),
+               status.unwrap_or_else(|| format!("HaloCord {version} is available.")),
                "Apply Updates",
                BtnVariant::Primary,
                Action::ApplyUpdates,
             );
          }
          return (
-            format!("Sunbird {version} is available — restart Sunbird to update."),
+            format!("HaloCord {version} is available — restart HaloCord to update."),
             "Check for Updates",
             BtnVariant::Secondary,
             Action::CheckUpdates,
@@ -769,11 +799,11 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
          development_note().map_or_else(
             || {
                format!(
-                  "Sunbird {RELEASE} is up to date (build {}).",
+                  "HaloCord {RELEASE} is up to date (build {}).",
                   update::VERSION
                )
             },
-            |note| format!("{note}. Sunbird {RELEASE} (build {}).", update::VERSION),
+            |note| format!("{note}. HaloCord {RELEASE} (build {}).", update::VERSION),
          )
       }),
       "Check for Updates",

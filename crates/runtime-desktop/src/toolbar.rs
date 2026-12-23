@@ -139,6 +139,11 @@ pub fn ready() -> bool {
 pub fn set(id: u64, icon: u16, label: String, priority: i32) {
    let mut buttons = BUTTONS.write().unwrap_or_else(PoisonError::into_inner);
    match buttons.iter_mut().find(|button| button.id == id) {
+      Some(button)
+         if button.icon == icon && button.label == label && button.priority == priority =>
+      {
+         return;
+      },
       Some(button) => {
          button.icon = icon;
          button.label = label;
@@ -171,11 +176,14 @@ pub fn get(id: u64) -> Option<HeaderButton> {
 
 /// Stops drawing `id`'s button.
 pub fn remove(id: u64) {
-   BUTTONS
-      .write()
-      .unwrap_or_else(PoisonError::into_inner)
-      .retain(|button| button.id != id);
-   crate::accessories::invalidate_discord_windows();
+   let mut buttons = BUTTONS.write().unwrap_or_else(PoisonError::into_inner);
+   let before = buttons.len();
+   buttons.retain(|button| button.id != id);
+   let removed = buttons.len() != before;
+   drop(buttons);
+   if removed {
+      crate::accessories::invalidate_discord_windows();
+   }
 }
 
 unsafe extern "C" fn button_detour(

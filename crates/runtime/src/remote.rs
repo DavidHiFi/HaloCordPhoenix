@@ -609,6 +609,7 @@ fn dispatch(req: &Request) -> Reply {
             version:      crate::update::VERSION,
             staff:        crate::staff_enabled(),
             remote_shell: enabled(),
+            redraws:      crate::usage::REDRAWS.totals(),
             plugins:      plugins.iter().map(PluginJson::from).collect(),
          })
       },
@@ -716,6 +717,7 @@ struct Status<'a> {
    version:      &'static str,
    staff:        bool,
    remote_shell: bool,
+   redraws:      crate::usage::RedrawTotals,
    plugins:      Vec<PluginJson<'a>>,
 }
 
@@ -735,6 +737,8 @@ struct PluginJson<'a> {
    description: Option<&'a str>,
    settings:    Vec<SettingJson<'a>>,
    permissions: Vec<GrantJson>,
+   /// What it has cost since it loaded, for a wasm plugin that is on.
+   usage:       Option<crate::usage::UsageTotals>,
 }
 
 #[derive(Serialize)]
@@ -862,6 +866,9 @@ impl<'a> From<&'a PluginInfo> for PluginJson<'a> {
                }
             })
             .collect(),
+         usage:       crate::wasm::host()
+            .filter(|_| plugin.state.is_on())
+            .and_then(|host| host.usage(&plugin.name)),
       }
    }
 }

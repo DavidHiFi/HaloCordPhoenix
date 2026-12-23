@@ -153,6 +153,18 @@ interface ui {
       edit,
    }
 
+   /// A left press on a message. `count` is 1 for a single click, 2 for the second press of a
+   /// double click, 3 for the third of a triple one. The rest are the keys held with it; macOS
+   /// answers Command for `ctrl`, and Linux never sets `backspace` or `delete`.
+   record click {
+      count: u32,
+      ctrl: bool,
+      shift: bool,
+      alt: bool,
+      backspace: bool,
+      delete: bool,
+   }
+
    /// A node stays on screen while it is in a mounted tree, whether or not the plugin keeps its
    /// handle. Changes made during one guest call reach the screen together when it returns.
    resource node {
@@ -235,7 +247,8 @@ interface ui {
    record rendered {
       pieces: list<piece>,
       /// Under a message's content, also the color of its author and text. At `message-text`,
-      /// mixed into the body text's own color with its alpha as the share.
+      /// mixed into the body text's own color with its alpha as the share. At `author-name`,
+      /// the author's name color on Desktop, where the message has no tint of its own.
       tint: option<argb>,
    }
 
@@ -465,9 +478,11 @@ interface ui {
    /// plugin with a switch to turn it on or off and a button to each one's settings. A name no
    /// plugin has opens nothing. Desktop only.
    open-sunbird-settings: func(plugin: option<string>) -> result<_, ui-error>;
-   /// Plays `wav` (a WAV file of at most 4 MiB) at `volume` percent, from 0 to 100, through the
-   /// default output device, cutting off the last sound any plugin played; without `wav`, stops
-   /// that sound. A volume under 100 needs PCM or float samples. Desktop on Windows only.
+   /// Plays `wav` (a WAV, MP3 or Ogg Vorbis file of at most 4 MiB) at `volume` percent, from 0
+   /// to 100, through the default output device, cutting off the last sound any plugin played;
+   /// without `wav`, stops that sound. A volume under 100 needs PCM or float samples, which MP3
+   /// and Ogg give. An MP3 or Ogg longer than 4 MiB of 16-bit WAV plays as one channel, then
+   /// cut short. Loaders before MP3 and Ogg answer `invalid` for them. Desktop on Windows only.
    play-sound: func(wav: option<list<u8>>, volume: u8) -> result<_, ui-error>;
    /// One voice the operating system's speech voices offer.
    record speech-voice {
@@ -506,6 +521,12 @@ interface ui {
    enum tap-modifier { ctrl, shift }
    /// Requires this key on desktop (Ctrl means Command on macOS). Touch gestures ignore it.
    add-double-tap-with-modifier: func(tag: u32, modifier: option<tap-modifier>) -> result<mounted, ui-error>;
+   /// Asks `click-handler.clicked` on each left press on a message. Desktop only: a phone takes
+   /// it and never asks.
+   add-click: func(tag: u32) -> result<mounted, ui-error>;
+   /// Whether the left mouse button is down right now, so a plugin can tell a click from the
+   /// start of a text selection. `none` where the system cannot say.
+   pointer-held: func() -> option<bool>;
    /// A user panel showing `panel`, or hidden until its first `update` with `none`. Desktop
    /// only.
    add-user-panel: func(panel: option<panel>) -> result<user-panel, ui-error>;
@@ -557,6 +578,18 @@ interface ui {
    /// `notify` with the `https` picture at `url` on the banner's left, like an avatar or a server
    /// icon, when the plugin may load images from its host. Phones show the banner without it.
    notify-picture: func(title: string, body: option<string>, sticky: bool, url: string, shape: picture-shape);
+   /// `notify` with a Jump button that opens `channel`, at `message` with one, and closes the
+   /// banner. `picture` is an `https` picture as in `notify-picture`, cut to a circle. Desktop
+   /// draws the button; phones and a build with no banners show the text alone.
+   notify-jump: func(
+      title: string,
+      body: option<string>,
+      sticky: bool,
+      picture: option<string>,
+      guild: option<snowflake>,
+      channel: snowflake,
+      message: option<snowflake>,
+   );
    /// The window corner a `banner` sits in.
    enum corner { bottom-right, bottom-left, top-right, top-left }
    record banner {
@@ -583,10 +616,19 @@ interface ui {
    /// so `arg` reaches the program as one argument however it is spelled. Desktop on Windows
    /// only.
    launch-program: func(program: string, arg: string) -> result<_, ui-error>;
+   /// Bytes of memory Discord itself holds right now (its working set). Desktop on Windows
+   /// only for now.
+   memory-in-use: func() -> result<u64, ui-error>;
    /// Whole seconds since the keyboard or mouse was last used anywhere on this
    /// machine, for idle checks like "restart after an hour untouched". `failed`
    /// where the host cannot tell. Desktop on Windows only for now.
    seconds-since-input: func() -> result<u64, ui-error>;
+   /// The host's answer to the state `name`, or none for a name this loader doesn't answer
+   /// (older loaders answer fewer). `window-focused`: `true` while one of Discord's windows
+   /// is the foreground window, else `false`. `system-theme`: `light` or `dark`, as Windows
+   /// shows apps. A name is 1 to 64 lowercase letters, digits or dashes, else `invalid`.
+   /// Desktop on Windows only for now.
+   host-state: func(name: string) -> result<option<string>, ui-error>;
    /// Opens `url` through the OS: `https`, `http` (on a host the plugin may reach) and
    /// `discord://`. On desktop also a `https://discord.com/channels/...` link, in Discord itself;
    /// `spotify:`, `music:`, `itms:`, `tidal:` and `deezer:` links; and Steam's
@@ -605,6 +647,17 @@ interface role-handler {
    use types.{snowflake};
 
    on-role-press: async func(tag: u32, role: snowflake);
+}
+
+/// Apart from `ui-handler` so a plugin built before it existed still loads.
+interface click-handler {
+   use entities.{message};
+   use ui.{click, gesture};
+
+   /// A left press on `message`, while a click from `ui.add-click` is held. The first plugin to
+   /// name a gesture has it run. Asked on Discord's UI thread, so anything slow belongs in
+   /// `lifecycle.deferred`.
+   clicked: func(tag: u32, message: borrow<message>, click: click) -> option<gesture>;
 }
 
 interface decoration-handler {

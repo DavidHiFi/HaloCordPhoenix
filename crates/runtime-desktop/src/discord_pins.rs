@@ -145,18 +145,18 @@ impl Pins {
       };
       match installed {
          Some(installed) if self.is_tested(installed) => {
-            format!("Discord {installed} is installed, a build Sunbird {SUNBIRD} is tested with.")
+            format!("Discord {installed} is installed, a build HaloCord Phoenix {SUNBIRD} is tested with.")
          },
          Some(installed) => {
             let kept = phoenix_runtime::update::kept_loader().map_or_else(String::new, |kept| {
-               format!(" Sunbird runs its {} loader on it.", kept.release)
+               format!(" HaloCord Phoenix runs its {} loader on it.", kept.release)
             });
             format!(
-               "Discord {installed} is installed. Sunbird {SUNBIRD} is tested with {list}, so \
+               "Discord {installed} is installed. HaloCord Phoenix {SUNBIRD} is tested with {list}, so \
                 some features may be off.{kept}"
             )
          },
-         None => format!("Sunbird {SUNBIRD} is tested with Discord {list}."),
+         None => format!("HaloCord Phoenix {SUNBIRD} is tested with Discord {list}."),
       }
    }
 }
@@ -171,14 +171,22 @@ pub fn fetch() -> Result<Pins, String> {
    Ok(pins)
 }
 
-/// Reads `channel`'s `discord.json`, which [`last`] doesn't keep. Blocks on
-/// the network.
+/// Setup and the Windows launcher ship together. Only use a moving pin
+/// when the launcher can update with it, or a local test server was requested.
+#[cfg(windows)]
+fn bundled() -> Result<Pins, String> {
+   Pins::parse(include_bytes!("../../../web/discord.json"))
+}
+
+/// Reads the pins without changing [`last`]. May block on the network.
 pub fn fetch_for(channel: Channel) -> Result<Pins, String> {
    let body = match local_origin() {
       Some(_) => {
          let url = std::env::var(LOCAL_BUILDS).unwrap_or_default();
          phoenix_runtime::fetch::get(&local_url(&url, channel))
       },
+      #[cfg(windows)]
+      None if !halocord_paths::upstream_updates() => return bundled(),
       None => phoenix_runtime::update::discord_builds_of(channel),
    }
    .map_err(|err| err.to_string())?;
@@ -270,6 +278,17 @@ mod tests {
    }
 
    #[test]
+   #[cfg(windows)]
+   fn setup_pin_has_a_checked_package_for_this_platform() {
+      let pins = bundled().unwrap();
+      let pin = pins.pin.as_ref().unwrap();
+      assert_eq!(pins.supported.as_deref(), Some(pin.version.as_str()));
+      assert!(pin.url.starts_with("https://"));
+      assert_eq!(pin.sha256.len(), 64);
+      assert!(pin.size > 0);
+   }
+
+   #[test]
    fn reads_this_platforms_pin_and_previous() {
       let body = format!(
          r#"{{
@@ -305,7 +324,7 @@ mod tests {
       let pins = pins(Some("0.1.0.2498"));
       assert_eq!(
          pins.summary(Some("0.1.0.2498")),
-         format!("Discord 0.1.0.2498 is installed, a build Sunbird {SUNBIRD} is tested with.")
+         format!("Discord 0.1.0.2498 is installed, a build HaloCord Phoenix {SUNBIRD} is tested with.")
       );
       assert!(
          pins
@@ -314,7 +333,7 @@ mod tests {
       );
       assert_eq!(
          pins.summary(None),
-         format!("Sunbird {SUNBIRD} is tested with Discord 2.0.100825 and 0.1.0.2498.")
+         format!("HaloCord Phoenix {SUNBIRD} is tested with Discord 2.0.100825 and 0.1.0.2498.")
       );
       assert_eq!(Pins::default().summary(None), "");
    }

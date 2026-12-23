@@ -437,6 +437,7 @@ const fn api_name(place: Place) -> &'static str {
       Place::Headers => "addMessageHeaderDecoration",
       Place::Channels => "addChannelDecoration",
       Place::Settings => "addSettingsPageDecoration",
+      Place::Voice | Place::Tiles | Place::Streams => "ui.decorate",
    }
 }
 
@@ -1164,7 +1165,7 @@ fn open_page<'js>(
    let page_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
    let title = options
       .get::<_, Option<String>>("title")?
-      .unwrap_or_else(|| "Sunbird".to_owned());
+      .unwrap_or_else(|| "HaloCord Phoenix".to_owned());
    let sections_js = options.get::<_, Option<Array<'js>>>("sections")?;
 
    let mut sections = Vec::new();
@@ -1789,12 +1790,15 @@ fn add_composer_button<'js>(
       .push((id, plugin.to_owned(), on_press));
    drop(registry);
    let state = Rc::new(RefCell::new((label.clone(), tint, icon)));
+   let owner = plugin.to_owned();
    buttons::set(place, Button {
       id,
+      owner: owner.clone(),
       label,
       tint,
       background: None,
       icon,
+      active: false,
    });
 
    let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
@@ -1853,10 +1857,12 @@ fn add_composer_button<'js>(
                }
                Button {
                   id,
+                  owner: owner.clone(),
                   label: state.0.clone(),
                   tint: state.1,
                   background: None,
                   icon: state.2,
+                  active: false,
                }
             });
             Ok(())
@@ -2199,6 +2205,7 @@ fn add_server_list_button<'js>(
       drop(registry);
       server_list::remove(&[id]);
    })?;
+   let owner = plugin.to_owned();
    remove.set(
       "update",
       Function::new(
@@ -2213,6 +2220,7 @@ fn add_server_list_button<'js>(
                   id,
                   label,
                   icon: None,
+                  name: owner.clone(),
                });
             }
             Ok(())
@@ -2232,6 +2240,7 @@ fn add_server_list_button<'js>(
       id,
       label,
       icon: None,
+      name: plugin.to_owned(),
    });
    Ok(remove)
 }
@@ -2867,7 +2876,7 @@ fn choose_dialog<'js>(
       ));
    }
    let body = message.map(|text| ModalSection::Text { title: None, text });
-   let title = title.unwrap_or_else(|| "Sunbird".to_owned());
+   let title = title.unwrap_or_else(|| "HaloCord Phoenix".to_owned());
    in_background(ctx, plugin, move || answer(title, body, items))
 }
 
@@ -2892,7 +2901,7 @@ fn sheet_dialog<'js>(
       monospace,
       highlight,
    };
-   let title = title.unwrap_or_else(|| "Sunbird".to_owned());
+   let title = title.unwrap_or_else(|| "HaloCord Phoenix".to_owned());
    in_background(ctx, plugin, move || answer(title, Some(body), items))
 }
 

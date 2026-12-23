@@ -15,6 +15,7 @@ use crate::{
       Native,
       Op,
       Reg,
+      Value,
       flow::{
          self,
          Val,
@@ -382,4 +383,67 @@ pub fn gif_send(ix: &Index<'_>) -> Found<usize> {
       })?;
    let update = span.callers().one("GIF send update")?;
    update.callers().one("GIF send").map(|func| func.start)
+}
+
+/// Where the GIF picker's constructor asks for the favorites behind its
+/// category list, hook point found by Equicord 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FavoritesFirst {
+   /// The constructor's one call to `load_favorites(picker, query: &String,
+   /// track: bool, cx)`, with `picker` still on the stack.
+   pub site: usize,
+   /// Where the picker keeps its view, two bytes.
+   pub view: usize,
+}
+
+/// The view a click on the Favorites category stores: the fourth view and a
+/// set flag after it.
+pub const FAVORITES_VIEW: u16 = 0x0104;
+
+/// The constructor and `load_favorites` each spawn an async block whose type
+/// name one function loads. The Favorites category's click is the one other
+/// caller of `load_favorites` storing a view first.
+pub fn favorites_first(ix: &Index<'_>) -> Found<FavoritesFirst> {
+   if ix.isa != (Isa::X86_64 { win64: true }) {
+      return Err("Windows x86-64 only".to_owned());
+   }
+   let owner = |span: &[u8], what: &str| {
+      let spawn = ix.literal(span).one(what)?.callers().one(what)?;
+      spawn.callers().one(what)
+   };
+   let load = owner(
+      b"discord_desktop_expressions::chat::gif_picker::GifPicker::load_favorites::{{closure}}",
+      "GIF favorites load",
+   )?;
+   let new = owner(
+      b"discord_desktop_expressions::chat::gif_picker::GifPicker::fetch_front_page::{{closure}}",
+      "GIF picker constructor",
+   )?;
+   let sites = new
+      .calls_at()
+      .into_iter()
+      .filter_map(|(site, callee)| (callee == load.start).then_some(site))
+      .collect::<Vec<usize>>();
+   let site = crate::one("favorites call in the GIF picker constructor", &sites)?;
+   let mut views = load
+      .callers()
+      .iter()
+      .filter(|func| func.start != new.start)
+      .flat_map(Func::steps)
+      .filter_map(|step| {
+         match step.op {
+            Op::Store {
+               value: Value::Imm(value),
+               offset,
+               size: 2,
+               ..
+            } if value == u64::from(FAVORITES_VIEW) => usize::try_from(offset).ok(),
+            _ => None,
+         }
+      })
+      .collect::<Vec<usize>>();
+   views.sort_unstable();
+   views.dedup();
+   let view = crate::one("favorites view of the GIF picker", &views)?;
+   Ok(FavoritesFirst { site, view })
 }

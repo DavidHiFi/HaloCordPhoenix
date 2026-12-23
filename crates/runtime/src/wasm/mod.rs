@@ -22,6 +22,7 @@ pub mod decorations;
 pub mod endpoint;
 pub mod entities;
 pub mod imports;
+mod pace;
 pub mod json;
 pub mod notifications;
 pub mod pages;
@@ -29,6 +30,7 @@ pub mod picks;
 pub mod regex;
 pub mod session;
 pub mod tabs;
+mod userplugins;
 pub mod voice;
 
 use std::{
@@ -126,11 +128,11 @@ pub enum WasmError {
    UnknownImport { name: String, import: String },
    #[error("{name}: the sunbird:manifest section is missing or not JSON")]
    Manifest { name: String },
-   #[error("{name}: needs Sunbird {min} or newer")]
+   #[error("{name}: needs HaloCord Phoenix {min} or newer")]
    TooOld { name: String, min: String },
    /// The plugin imports a function or type this host lacks. The WIT only
    /// grows, so the plugin was built for a newer Sunbird.
-   #[error("{name}: needs a newer Sunbird ({detail})")]
+   #[error("{name}: needs a newer HaloCord Phoenix ({detail})")]
    Outdated { name: String, detail: String },
    #[error("{name}: {message}")]
    Start { name: String, message: String },
@@ -228,6 +230,8 @@ pub struct Shared {
    storage:     PathBuf,
    io:          Mutex<Io>,
    stored:      Arc<Mutex<imports::Stored>>,
+   usage:       crate::usage::Usage,
+   pace:        pace::Pace,
 }
 
 /// The handler interfaces a plugin exports. Only `lifecycle` is required,
@@ -251,6 +255,7 @@ pub struct Exports {
    option_hints:  Option<handlers::option_suggestions_handler::Guest>,
    gif:           Option<handlers::gif_handler::Guest>,
    role:          Option<handlers::role_handler::Guest>,
+   click:         Option<handlers::click_handler::Guest>,
    decoration:    Option<handlers::decoration_handler::Guest>,
    shortcut:      Option<handlers::shortcut_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
@@ -294,6 +299,7 @@ impl Exports {
          option_hints:  optional!(option_suggestions_handler),
          gif:           optional!(gif_handler),
          role:          optional!(role_handler),
+         click:         optional!(click_handler),
          decoration:    optional!(decoration_handler),
          shortcut:      optional!(shortcut_handler),
          account:       optional!(account_handler),
@@ -331,13 +337,14 @@ fn token() -> u64 {
 }
 
 pub(crate) struct Plugin {
-   shared:   Arc<Shared>,
-   bytes:    Arc<[u8]>,
-   header:   Header,
+   shared:    Arc<Shared>,
+   bytes:     Arc<[u8]>,
+   user_path: Option<PathBuf>,
+   header:    Header,
    /// The settings it defined the last time it ran, shown while it is off
    /// and has defined none this time.
-   declared: Vec<Setting>,
-   state:    Mutex<Lifecycle>,
+   declared:  Vec<Setting>,
+   state:     Mutex<Lifecycle>,
 }
 
 pub(super) struct Checked {
@@ -689,6 +696,18 @@ impl Host {
       checked: Checked,
       storage: PathBuf,
    ) -> bool {
+      self.install_checked(name, bytes, choices, checked, storage, None)
+   }
+
+   fn install_checked(
+      &'static self,
+      name: &str,
+      bytes: Vec<u8>,
+      choices: Choices,
+      checked: Checked,
+      storage: PathBuf,
+      user_path: Option<PathBuf>,
+   ) -> bool {
       let Checked {
          manifest,
          code,
@@ -717,8 +736,11 @@ impl Host {
             stored:      imports::stored(&storage),
             storage,
             io:          Mutex::default(),
+            usage:       crate::usage::Usage::default(),
+            pace:        pace::Pace::default(),
          }),
          bytes: bytes.into(),
+         user_path,
          header,
          declared: crate::saved_settings(name),
          state: Mutex::new(if matches!(code, Code::Foreign) {
@@ -835,6 +857,12 @@ impl Host {
       lock(&self.bundled).get(name).cloned()
    }
 
+   /// What plugin `name` has cost since it loaded.
+   #[must_use]
+   pub fn usage(&self, name: &str) -> Option<crate::usage::UsageTotals> {
+      self.plugin(name).map(|plugin| plugin.shared.usage.totals())
+   }
+
    /// The component plugin `name` runs.
    #[must_use]
    pub fn code(&self, name: &str) -> Option<Arc<[u8]>> {
@@ -854,6 +882,18 @@ impl Host {
       lock(&self.plugins).contains_key(name)
    }
 
+   pub(super) fn is_user_plugin(&self, name: &str) -> bool {
+      self
+         .plugin(name)
+         .is_some_and(|plugin| plugin.user_path.is_some())
+   }
+
+   pub(super) fn user_plugin_conflicts(&self, name: &str) -> bool {
+      lock(&self.plugins)
+         .iter()
+         .any(|(known, plugin)| known.eq_ignore_ascii_case(name) && plugin.user_path.is_some())
+   }
+
    #[must_use]
    pub fn plugins(&self) -> Vec<PluginInfo> {
       lock(&self.plugins)
@@ -863,6 +903,9 @@ impl Host {
    }
 
    pub fn set_enabled(&'static self, name: &str, enabled: bool) -> Result<(), crate::ToggleError> {
+      let _guard = self
+         .is_user_plugin(name)
+         .then(crate::initial_plugins::file_lock);
       let plugin = self.plugin(name).ok_or(crate::ToggleError::Missing)?;
       if !plugin.header.platform.supported() {
          return Err(crate::ToggleError::Unsupported);
@@ -951,11 +994,153 @@ impl Host {
       names
    }
 
+   pub(super) fn load_user_plugins(
+      &'static self,
+      state: &crate::State,
+      mut reserved: BTreeSet<String>,
+   ) -> Vec<String> {
+      let _guard = crate::initial_plugins::file_lock();
+      let dir = state.userplugins_dir();
+      if let Err(err) = std::fs::create_dir_all(&dir) {
+         log::warn!("could not create {}: {err}", dir.display());
+         return Vec::new();
+      }
+      reserved.extend(
+         lock(&self.bundled)
+            .keys()
+            .map(|name| name.to_ascii_lowercase()),
+      );
+      reserved.extend(
+         lock(&self.plugins)
+            .keys()
+            .map(|name| name.to_ascii_lowercase()),
+      );
+      for entry in std::fs::read_dir(state.plugins_dir())
+         .into_iter()
+         .flatten()
+         .flatten()
+      {
+         let path = entry.path();
+         if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("js"))
+            && let Some(name) = path.file_stem().and_then(|name| name.to_str())
+         {
+            reserved.insert(name.to_ascii_lowercase());
+         }
+      }
+      let entries = match userplugins::discover(&dir, &reserved) {
+         Ok(entries) => entries,
+         Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+               log::warn!("could not scan {}: {err}", dir.display());
+            }
+            return Vec::new();
+         },
+      };
+      if entries.is_empty() {
+         return Vec::new();
+      }
+      let mut saved = match SavedChoices::read(&state.choices_path()) {
+         Ok(saved) => saved,
+         Err(err) => {
+            log::error!("could not load userplugins: {err}");
+            return Vec::new();
+         },
+      };
+      let mut started = Vec::new();
+      for (name, path) in entries {
+         let choices = saved.take(&name);
+         let loaded = self.user_component(&name, &dir, &path, choices.enabled);
+         match loaded {
+            Ok((bytes, checked)) => {
+               if self.install_checked(
+                  &name,
+                  bytes,
+                  choices,
+                  checked,
+                  state.storage_path(&name),
+                  Some(path),
+               ) {
+                  started.push(name);
+               }
+            },
+            Err(err) => log::warn!("{err}, loading the other user plugins"),
+         }
+      }
+      started
+   }
+
+   fn user_component(
+      &self,
+      name: &str,
+      dir: &Path,
+      path: &Path,
+      enabled: Option<bool>,
+   ) -> Result<(Vec<u8>, Checked), WasmError> {
+      let fail = |message: String| {
+         WasmError::Start {
+            name: name.to_owned(),
+            message,
+         }
+      };
+      let bytes = userplugins::read(dir, path).map_err(|err| fail(err.to_string()))?;
+      if !wasmparser::Parser::is_component(&bytes) {
+         return Err(fail("expected a WebAssembly component".to_owned()));
+      }
+      let permissions = grants_of(name, &bytes)?;
+      if permissions.allows(Permission::Native) {
+         return Err(fail("userplugins cannot import native code".to_owned()));
+      }
+      let mut manifest = vet(name, &bytes)?;
+      manifest.enabled = Some(false);
+      let checked = if manifest.platform.supported() && !manifest.starts(enabled) {
+         Checked {
+            manifest,
+            code: Code::Deferred,
+            permissions,
+         }
+      } else {
+         self.checked(name, &bytes, manifest)?
+      };
+      Ok((bytes, checked))
+   }
+
    /// Starts `name` again from its file, with its settings kept.
    pub fn reload(&'static self, name: &str) {
+      let _guard = self
+         .is_user_plugin(name)
+         .then(crate::initial_plugins::file_lock);
       let Some(plugin) = self.plugin(name) else {
          return;
       };
+      if let Some(path) = &plugin.user_path
+         && let Some(state) = crate::state()
+      {
+         if plugin.requested() && plugin.header.platform.supported() {
+            let choices = Choices {
+               enabled: Some(true),
+               chosen:  lock(&plugin.shared.chosen).clone(),
+            };
+            match self.user_component(name, &state.userplugins_dir(), path, choices.enabled) {
+               Ok((bytes, checked))
+                  if checked.permissions.declared() == plugin.shared.permissions.declared() =>
+               {
+                  self.install_checked(
+                     name,
+                     bytes,
+                     choices,
+                     checked,
+                     state.storage_path(name),
+                     Some(path.clone()),
+                  );
+               },
+               Ok(_) => log::warn!("[{name}] the new component requests different permissions"),
+               Err(err) => log::warn!("[{name}] could not reload user plugin: {err}"),
+            }
+         }
+         return;
+      }
       let token = token();
       let old = {
          let mut state = lock(&plugin.state);
@@ -995,6 +1180,9 @@ impl Host {
    }
 
    pub fn set_setting(&self, name: &str, key: &str, value: Chosen) {
+      let _guard = self
+         .is_user_plugin(name)
+         .then(crate::initial_plugins::file_lock);
       let Some(plugin) = self.plugin(name) else {
          return;
       };

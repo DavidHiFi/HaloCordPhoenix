@@ -1,10 +1,11 @@
 //! Opens links without the Leaving Discord and suspicious download prompts
-//! for the `always-trust` tweak ([`phoenix_sigs::locate::link_trust`]).
+//! for the `always-trust`, `trust-domains` and `trust-downloads` tweaks
+//! ([`phoenix_sigs::locate::link_trust`]).
 //!
-//! Each check's entry goes through a shim. While on, the trusted domain
-//! check answers `true` and the suspicious download check answers `None`,
-//! so the link opens as a trusted, harmless one would. Off, each shim jumps
-//! to its check untouched. The blocked domain and protocol checks still run.
+//! Each check's entry goes through a shim with its own switch. While on, the
+//! trusted domain check answers `true` and the suspicious download check
+//! answers `None`, so the link opens as a trusted, harmless one would. Off,
+//! each shim jumps to its check untouched. The blocked domain and protocol checks still run.
 
 use std::sync::atomic::{
    AtomicBool,
@@ -18,8 +19,9 @@ use phoenix_sigs::locate::link_trust;
 /// The checks' trampolines, which the shims jump to while off.
 static TRUSTED_DOMAIN: AtomicUsize = AtomicUsize::new(0);
 static SUSPICIOUS_DOWNLOAD: AtomicUsize = AtomicUsize::new(0);
-/// Read by the shims as a byte.
-static ON: AtomicBool = AtomicBool::new(false);
+/// Each shim reads its own as a byte.
+static DOMAINS: AtomicBool = AtomicBool::new(false);
+static DOWNLOADS: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -71,8 +73,10 @@ pub fn ready() -> bool {
    READY.load(Ordering::Acquire)
 }
 
-pub fn enable(on: bool) {
-   ON.store(on, Ordering::Release);
+/// Skips the untrusted domain prompt, the suspicious download prompt, or both.
+pub fn enable(domains: bool, downloads: bool) {
+   DOMAINS.store(domains, Ordering::Release);
+   DOWNLOADS.store(downloads, Ordering::Release);
 }
 
 /// `is_trusted_domain(store: rcx, url: rdx, len: r8) -> bool`.
@@ -85,7 +89,7 @@ extern "C" fn domain_shim() {
       "ret",
       "2:",
       "jmp qword ptr [rip + {original}]",
-      on = sym ON,
+      on = sym DOMAINS,
       original = sym TRUSTED_DOMAIN,
    );
 }
@@ -102,7 +106,7 @@ extern "C" fn download_shim() {
       "ret",
       "2:",
       "jmp qword ptr [rip + {original}]",
-      on = sym ON,
+      on = sym DOWNLOADS,
       original = sym SUSPICIOUS_DOWNLOAD,
    );
 }

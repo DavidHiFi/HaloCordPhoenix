@@ -471,6 +471,33 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "click-handler",
+         grant:   None,
+         methods: &["clicked"],
+         items:   quote! {
+            /// A left press on `message`, while a click from `add_click` is
+            /// held, and what it starts, if this plugin decides it.
+            fn clicked(
+               _tag: Tag,
+               _message: &#imports::entities::Message,
+               _click: #imports::ui::Click,
+            ) -> Option<#imports::ui::Gesture> {
+               None
+            }
+         },
+         forward: quote! {
+            impl #handlers::click_handler::Guest for SunbirdExports {
+               fn clicked(
+                  tag: u32,
+                  message: &#imports::entities::Message,
+                  click: #imports::ui::Click,
+               ) -> Option<#imports::ui::Gesture> {
+                  <#ty as Plugin>::clicked(Tag::try_from(tag).ok()?, message, click)
+               }
+            }
+         },
+      },
+      Handler {
          export:  "gif-handler",
          grant:   None,
          methods: &["gif_action"],

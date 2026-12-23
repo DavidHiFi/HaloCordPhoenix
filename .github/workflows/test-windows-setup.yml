@@ -1,0 +1,91 @@
+name: Test Windows Setup
+on:
+  push:
+    branches: ['qa/windows-setup/**']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  install:
+    if: github.repository == 'DavidHiFi/HaloCordPhoenix'
+    runs-on: windows-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Get the candidate build for this exact source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = ($env:GITHUB_REF_NAME -split '/')[-1]
+          if ($sha -notmatch '^[a-f0-9]{40}$') { throw 'Use the full candidate SHA' }
+          $run = gh run list --workflow temp-build.yml --commit $sha --event push --limit 1 --json databaseId --jq '.[0].databaseId'
+          if (!$run) { throw 'No candidate build' }
+          gh run download $run --name setup --dir package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash package/HaloCordPhoenix-Setup.exe | Format-List
+          # Optional upgrade test. Pin both the source run and the previous EXE
+          # in the QA ref so the test never silently changes its baseline.
+          # An optional test revision lets us correct the harness without
+          # rebuilding either installer. The last component still pins Setup.
+          if ($env:GITHUB_REF_NAME -cmatch '^qa/windows-setup/from-(\d+)-([a-fA-F0-9]{64})/(?:test-[0-9]+/)?[a-f0-9]{40}$') {
+            $oldRun = $Matches[1]
+            $expected = $Matches[2]
+            gh run download $oldRun --name setup --dir previous
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $file = Get-Item previous/HaloCordPhoenix-Setup.exe
+            if ((Get-FileHash $file.FullName).Hash -ne $expected) { throw 'Unexpected previous Setup' }
+            "BASELINE_SETUP=$($file.FullName)" >> $env:GITHUB_ENV
+          } elseif ($env:GITHUB_REF_NAME -like 'qa/windows-setup/from-*') {
+            throw 'Expected from-<run>-<exe sha256>/[test-N/]<candidate sha>'
+          }
+      - name: Capture Setup at common Windows display scales
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          New-Item -Type Directory -Path screens
+          foreach ($dpi in 96,120,144,192) {
+            foreach ($screen in 'install','available','current','downloading','update','repair','busy','uninstall','removed','failed','move','badfolder') {
+              $bmp = "$PWD/setup.bmp"
+              $options = @('--render',$bmp,$screen,$dpi)
+              if ($screen -eq 'move') { $options += '--dir','C:\Games' }
+              $app = Start-Process -FilePath "$PWD/package/HaloCordPhoenix-Setup.exe" -ArgumentList $options -PassThru -Wait -WindowStyle Hidden
+              if ($app.ExitCode -ne 0) { throw "Render failed for $screen, $dpi" }
+              $image = [Drawing.Bitmap]::FromFile($bmp)
+              try { $image.Save("$PWD/screens/$screen-$dpi.png",[Drawing.Imaging.ImageFormat]::Png) } finally { $image.Dispose() }
+              Remove-Item -LiteralPath $bmp
+            }
+          }
+      - name: Open and close the real first-run window
+        shell: powershell
+        run: ./scripts/capture-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -OutputDir "$PWD/screens" -Name first
+      - name: Check the portable CLI offline
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/test-HaloCord.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -File scripts/test-HaloCord.ps1
+      - name: Test a clean install, repair, removal and reinstall
+        shell: pwsh
+        run: |
+          curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o package/DiscordSetup.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -PreviousSetup $env:BASELINE_SETUP -Launch
+      - name: Capture the real window with HaloCord installed
+        shell: powershell
+        run: |
+          $setup = "$PWD/package/HaloCordPhoenix-Setup.exe"
+          foreach ($step in '--install','--remove') {
+            if ($step -eq '--remove') { ./scripts/capture-setup.ps1 -Setup $setup -OutputDir "$PWD/screens" -Name installed }
+            $app = Start-Process -FilePath $setup -ArgumentList $step,'--quiet' -PassThru -Wait -WindowStyle Hidden
+            if ($app.ExitCode) { throw "Setup $step returned $($app.ExitCode)" }
+          }
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: screens
+          path: screens/*.png
+          if-no-files-found: error

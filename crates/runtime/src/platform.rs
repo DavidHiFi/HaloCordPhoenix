@@ -50,6 +50,8 @@ pub enum MountSlot {
    AccountActions,
    HeaderActions,
    ServerList,
+   /// The title bar row over the window's content, at its right end. Desktop only.
+   TitleBar,
    /// Beside the search bar in the GIF picker.
    GifPicker,
 }
@@ -195,9 +197,23 @@ pub enum Tweak {
    /// Links open without the Leaving Discord prompt for untrusted domains
    /// and the suspicious download prompt. Windows only.
    AlwaysTrust,
+   /// Links open without the Leaving Discord prompt for untrusted domains,
+   /// and keep the suspicious download prompt. Windows only.
+   TrustDomains,
+   /// Links open without the suspicious download prompt, and keep the Leaving
+   /// Discord prompt for untrusted domains. Windows only.
+   TrustDownloads,
    /// Chat images load at the size they were uploaded at instead of the
    /// size they are drawn at. Windows only.
    OriginalImages,
+   /// Chat images load at the size they were uploaded at, scaled down to the
+   /// area of a 2000 by 1200 picture when larger. Windows only.
+   FullImages,
+   /// The GIF picker opens on its Favorites category. Windows only.
+   GifFavoritesFirst,
+   /// Krisp's noise suppression never loads, from Discord's next start.
+   /// Windows only.
+   BlockKrisp,
    /// The channel permissions page opens in its advanced view until the
    /// user picks a view with its toggle. Windows only.
    AdvancedPermissions,
@@ -207,6 +223,9 @@ pub enum Tweak {
    /// The mouse wheel zooms the picture in the media viewer, and Ctrl with the
    /// wheel pans it. Windows only.
    ViewerWheelZoom,
+   /// The pictures of one message stand under each other instead of in a grid.
+   /// Windows only.
+   NoMosaic,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -217,6 +236,13 @@ pub enum Tweak {
    /// The GIF picker asks Discord for smaller GIFs: Discord's `tiny` size at
    /// level 1, `nano` at level 2. Windows only.
    GifQuality(u8),
+   /// Windows runs Discord on this graphics processor from its next start: 0
+   /// lets Windows decide, 1 saves power, 2 is the fastest. Stays after the
+   /// hold ends. Windows only.
+   GpuPreference(u8),
+   /// The wheel zooms the media viewer at this percentage of Discord's speed, the other way
+   /// round below zero. Windows only.
+   ViewerZoomSpeed(i16),
 }
 
 /// The name of [`Tweak::QuickReactions`] before its count, like
@@ -224,6 +250,8 @@ pub enum Tweak {
 const QUICK_REACTIONS: &str = "quick-reactions-";
 const SOUND_VOLUME: &str = "sound-volume-";
 const GIF_QUALITY: &str = "gif-quality-";
+const GPU_PREFERENCE: &str = "gpu-preference-";
+const VIEWER_ZOOM_SPEED: &str = "viewer-zoom-speed-";
 
 /// The names wasm plugins take tweaks by, in `tweaks.take`.
 impl FromStr for Tweak {
@@ -258,10 +286,16 @@ impl FromStr for Tweak {
          "app-links" => Self::AppLinks,
          "volume-boost" => Self::VolumeBoost,
          "always-trust" => Self::AlwaysTrust,
+         "trust-domains" => Self::TrustDomains,
+         "trust-downloads" => Self::TrustDownloads,
          "original-images" => Self::OriginalImages,
+         "full-images" => Self::FullImages,
+         "gif-favorites-first" => Self::GifFavoritesFirst,
+         "block-krisp" => Self::BlockKrisp,
          "advanced-permissions" => Self::AdvancedPermissions,
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,
+         "no-mosaic" => Self::NoMosaic,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
@@ -269,6 +303,12 @@ impl FromStr for Tweak {
             }
             if let Some(level) = name.strip_prefix(GIF_QUALITY) {
                return level.parse().map(Self::GifQuality).map_err(drop);
+            }
+            if let Some(level) = name.strip_prefix(GPU_PREFERENCE) {
+               return level.parse().map(Self::GpuPreference).map_err(drop);
+            }
+            if let Some(percent) = name.strip_prefix(VIEWER_ZOOM_SPEED) {
+               return percent.parse().map(Self::ViewerZoomSpeed).map_err(drop);
             }
             let count = name.strip_prefix(QUICK_REACTIONS).ok_or(())?;
             return count.parse().map(Self::QuickReactions).map_err(drop);
@@ -305,6 +345,14 @@ pub enum Decoration {
    /// At the top of Discord's settings page, by page number, which
    /// [`crate::platform::Platform::settings_page_name`] names. Desktop only.
    SettingsPage,
+   /// At the end of a person's row in a voice channel, by user id. Windows
+   /// desktop only.
+   VoiceUser,
+   /// Over a person's tile in a call, by user id. Windows desktop only.
+   CallTile,
+   /// Over a screen share's tile in a call, by the streamer's user id.
+   /// Windows desktop only.
+   StreamTile,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show
@@ -772,8 +820,11 @@ pub enum Gesture {
 /// Keyboard state captured before dispatching a desktop double click.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TapModifiers {
-   pub ctrl:  bool,
-   pub shift: bool,
+   pub ctrl:      bool,
+   pub shift:     bool,
+   pub alt:       bool,
+   pub backspace: bool,
+   pub delete:    bool,
 }
 
 /// What a phone draws in place of gg sans.
@@ -816,6 +867,15 @@ pub struct BannerPicture<'a> {
    pub url:   &'a str,
    /// A circle, else a square with rounded corners.
    pub round: bool,
+}
+
+/// What a plugin's banner opens when its Jump button is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BannerJump {
+   /// The server, or `None` for a DM.
+   pub guild:   Option<u64>,
+   pub channel: u64,
+   pub message: Option<u64>,
 }
 
 /// The window corner a [`BannerSpec`] sits in.
@@ -1000,7 +1060,8 @@ pub trait Platform: Sync {
    fn notify(&self, notice: Notice<'_>);
 
    /// Shows plugin `plugin`'s banner, closing it after a few seconds unless
-   /// `sticky`, with `picture` on its left where the platform draws one.
+   /// `sticky`, with `picture` on its left and a button to `jump` where the
+   /// platform draws them.
    fn banner(
       &self,
       _plugin: &str,
@@ -1008,6 +1069,7 @@ pub trait Platform: Sync {
       _body: Option<&str>,
       _sticky: bool,
       _picture: Option<BannerPicture<'_>>,
+      _jump: Option<BannerJump>,
    ) {
    }
 
@@ -1033,7 +1095,7 @@ pub trait Platform: Sync {
    /// How the user gets a newer loader when [`Self::loader_updates`] is
    /// [`LoaderUpdates::ByHand`].
    fn loader_update_hint(&self) -> &'static str {
-      "restart Sunbird to update"
+      "restart HaloCord Phoenix to update"
    }
 
    /// Installs the site's loader `version`, with `update`'s plugins, and
@@ -1194,6 +1256,11 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Bytes of memory Discord itself holds right now.
+   fn memory_in_use(&self) -> Result<u64, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Whole seconds since the keyboard or mouse was last used anywhere on
    /// this machine.
    fn seconds_since_input(&self) -> Result<u64, UiRefusal> {
@@ -1255,9 +1322,15 @@ pub trait Platform: Sync {
 
    fn let_go(&self, _holding: Holding) {}
 
-   /// Turns double taps on messages on or off. On, each reaches [`crate::wasm_double_tap`].
+   /// Turns presses on messages on or off. On, each double tap reaches
+   /// [`crate::wasm_double_tap`], and on Desktop each left press [`crate::wasm_click`].
    fn double_taps(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Whether the left mouse button is down right now, where the system can say.
+   fn pointer_held(&self) -> Option<bool> {
+      None
    }
 
    /// Turns left clicks on profile roles and the member list's role headings on or off. On, each
@@ -1275,7 +1348,7 @@ pub trait Platform: Sync {
    }
 
    /// Shows `look` until [`Self::drop_look`] with the same `id`, or a newer look of its kind.
-   fn set_look(&self, _id: u64, _look: &Look) -> Result<(), LookError> {
+   fn set_look(&self, _plugin: &str, _id: u64, _look: &Look) -> Result<(), LookError> {
       Err(LookError::NotOnThisPlatform)
    }
 
@@ -1355,6 +1428,12 @@ pub trait Platform: Sync {
    /// it off Discord's UI threads.
    fn save_file(&self, _name: &str, _bytes: &[u8]) -> Result<bool, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The answer to the host state `name`, or `None` for a name this
+   /// platform doesn't answer.
+   fn host_state(&self, _name: &str) -> Option<String> {
+      None
    }
 
    /// Whether pages can hold `control`, drawn by the client's own component.

@@ -193,9 +193,20 @@ names! {
       /// Links open without the Leaving Discord prompt for untrusted domains and the
       /// suspicious download prompt (Windows).
       AlwaysTrust = "always-trust",
+      /// Links open without the Leaving Discord prompt for untrusted domains (Windows).
+      TrustDomains = "trust-domains",
+      /// Links open without the suspicious download prompt (Windows).
+      TrustDownloads = "trust-downloads",
       /// Chat images load at the size they were uploaded at instead of the size they are
       /// drawn at (Windows).
       OriginalImages = "original-images",
+      /// Chat images load at the size they were uploaded at, scaled down to the area of a
+      /// 2000 by 1200 picture when larger (Windows).
+      FullImages = "full-images",
+      /// The GIF picker opens on its Favorites category (Windows).
+      GifFavoritesFirst = "gif-favorites-first",
+      /// Krisp's noise suppression never loads, from Discord's next start (Windows).
+      BlockKrisp = "block-krisp",
       /// The channel permissions page opens in its advanced view until the user picks a
       /// view with its toggle (Windows).
       AdvancedPermissions = "advanced-permissions",
@@ -205,6 +216,9 @@ names! {
       /// The mouse wheel zooms the picture in the media viewer, and Ctrl with the wheel
       /// pans it (Windows).
       ViewerWheelZoom = "viewer-wheel-zoom",
+      /// The pictures of one message stand under each other at their own shape instead of
+      /// in Discord's grid (Windows).
+      NoMosaic = "no-mosaic",
       /// The menu on a message search result also shows the rows plugins add to the message
       /// menu (Windows and x86-64 Linux).
       SearchMessageActions = "search-message-actions",
@@ -232,6 +246,23 @@ pub fn sound_volume(percent: u8) -> String {
 #[must_use]
 pub fn gif_quality(level: u8) -> String {
    format!("gif-quality-{level}")
+}
+
+/// The `tweaks.take` name that has Windows run Discord on a chosen graphics
+/// processor from its next start: `level` 0 lets Windows decide, 1 saves
+/// power, 2 is the fastest. The choice stays after the plugin lets go.
+#[must_use]
+pub fn gpu_preference(level: u8) -> String {
+   format!("gpu-preference-{level}")
+}
+
+/// The `tweaks.take` name that has the wheel zoom the media viewer at `percent` (-1000 to 1000,
+/// not 0) of Discord's speed on Windows. Below zero the wheel zooms the other way round. It
+/// covers Ctrl with the wheel, and the wheel alone while `viewer-wheel-zoom` is held. The last
+/// one taken wins.
+#[must_use]
+pub fn viewer_zoom_speed(percent: i16) -> String {
+   format!("viewer-zoom-speed-{percent}")
 }
 
 names! {
@@ -269,6 +300,9 @@ names! {
       AccountActions = "account-actions",
       HeaderActions = "header-actions",
       ServerList = "server-list",
+      /// The title bar row over the window's content, at its right end, on Desktop. Hosts from
+      /// before it refuse it as `not-found-in-this-build`.
+      TitleBar = "title-bar",
       GifPicker = "gif-picker",
       SettingsPage = "settings-page",
    }
@@ -292,7 +326,8 @@ names! {
       MessageText = "message-text",
       /// After a name in the member and DM lists. The id is the user's.
       MemberName = "member-name",
-      /// After the author's name in message headers. The id is the user's.
+      /// After the author's name in message headers, on Desktop. The id is the user's.
+      /// A tint colors the name itself where the message has no tint of its own.
       AuthorName = "author-name",
       /// Before a channel's name in the channel list, on Desktop. The id is the channel's.
       ChannelStart = "channel-start",
@@ -303,5 +338,11 @@ names! {
       /// At the top of Discord's settings page, on Desktop. The id is the page's
       /// number, which `platform::settings_page_name` names.
       SettingsPage = "settings-page",
+      /// At the end of a person's row in a voice channel, on Windows. The id is the user's.
+      VoiceUser = "voice-user",
+      /// Over a person's tile in a call, on Windows. The id is the user's.
+      CallTile = "call-tile",
+      /// Over a screen share's tile in a call, on Windows. The id is the streamer's.
+      StreamTile = "stream-tile",
    }
 }

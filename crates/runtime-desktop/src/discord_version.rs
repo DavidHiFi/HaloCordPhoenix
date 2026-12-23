@@ -68,11 +68,11 @@ pub fn check() {
    if dismissed(&supported) {
       return;
    }
-   let body = format!("Running {installed}, Sunbird is tested with {supported}. {advice}");
+   let body = format!("Running {installed}, HaloCord Phoenix is tested with {supported}. {advice}");
    let actions = actions(prerelease, installable.as_ref(), supported);
    // Stays until closed, and comes back each start until it is dismissed.
    let notice = Notice {
-      source: "Sunbird".to_owned(),
+      source: "HaloCord Phoenix".to_owned(),
       title: title.to_owned(),
       body: Some(body.clone()),
       accent: Some(WARNING),
@@ -99,14 +99,14 @@ fn wording(
    match order {
       Some(Ordering::Greater) if prerelease => {
          (
-            "Discord is newer than Sunbird Stable supports",
+            "Discord is newer than HaloCord Phoenix Stable supports",
             if installable {
                format!(
-                  "Sunbird Prerelease is tested with this build. Switch to it, or install \
+                  "HaloCord Phoenix Prerelease is tested with this build. Switch to it, or install \
                    Discord {supported} to stay on Stable."
                )
             } else {
-               "Sunbird Prerelease is tested with this build. Switch to it to keep every \
+               "HaloCord Phoenix Prerelease is tested with this build. Switch to it to keep every \
                 feature on."
                   .to_owned()
             },
@@ -114,7 +114,7 @@ fn wording(
       },
       Some(Ordering::Less) => {
          (
-            "Discord is older than Sunbird supports",
+            "Discord is older than HaloCord Phoenix supports",
             if installable {
                format!("Install Discord {supported} to update it.")
             } else {
@@ -124,7 +124,7 @@ fn wording(
       },
       Some(Ordering::Greater) => {
          (
-            "Discord is newer than Sunbird supports",
+            "Discord is newer than HaloCord Phoenix supports",
             if installable {
                format!(
                   "Some features may not work on this build. Install Discord {supported} to go \
@@ -137,7 +137,7 @@ fn wording(
       },
       Some(Ordering::Equal) | None => {
          (
-            "Discord is not a build Sunbird supports",
+            "Discord is not a build HaloCord Phoenix supports",
             "Some features may not work.".to_owned(),
          )
       },

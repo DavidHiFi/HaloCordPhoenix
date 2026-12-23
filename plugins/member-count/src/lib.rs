@@ -26,6 +26,17 @@ use sunbird::plugin::{
 };
 use sunbird_sdk::Decoration;
 
+#[derive(sunbird_sdk::Settings)]
+struct Options {
+   #[setting(
+      key = "toolTip",
+      title = "Tool tip",
+      description = "If the member count should be displayed on the server tooltip",
+      default = true
+   )]
+   tool_tip: bool,
+}
+
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
 enum Hook {
    Tooltip,
@@ -222,9 +233,10 @@ struct MemberCount;
 
 #[sunbird_sdk::plugin(
    platform: "desktop",
+   settings: Options,
    grants: [discord_write],
    description: "Shows how many members a server has, and how many are online, in its tooltip in the server list",
-   version: "1.0.0",
+   version: "1.1.0",
    author: "acasamit",
    tags: Hook,
 )]
@@ -235,7 +247,18 @@ impl Plugin for MemberCount {
       Ok(())
    }
 
+   async fn setting_changed(_key: OptionsKey, _options: Options) {
+      STATE.with_borrow(|state| {
+         if let Some(tooltip) = &state.tooltip {
+            tooltip.invalidate(None);
+         }
+      });
+   }
+
    fn render(_tag: Hook, id: u64) -> Option<Rendered> {
+      if !Options::load().tool_tip {
+         return None;
+      }
       let stale = STATE.with_borrow_mut(|state| {
          let stale = !state.fetching && now().saturating_sub(state.fetched_at) > FRESH_MS;
          state.fetching |= stale;
