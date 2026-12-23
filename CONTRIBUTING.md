@@ -32,4 +32,4 @@ Open a GitHub pull request against `main` with one focused change. List the plat
 
 ## Licence
 
-HaloCord and contributions are covered by the [EUPL-1.2 licence](LICENSE), the same licence as Sunbird.
+HaloCord and contributions are covered by the [EUPL-1.2 licence](LICENSE).
