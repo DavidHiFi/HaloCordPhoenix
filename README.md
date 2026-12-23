@@ -36,7 +36,7 @@
 
 <br><br>
 
-<img src="docs/images/halocord-setup.png" alt="HaloCord Setup with a version picker and Install, Repair and Uninstall buttons" width="640">
+<img src="docs/images/halocord-setup.png" alt="HaloCord Setup with a version picker and Check for updates, Repair and Uninstall buttons" width="640">
 
 </div>
 
