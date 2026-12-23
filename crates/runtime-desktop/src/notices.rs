@@ -682,6 +682,26 @@ fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
    gpui::push_any(&mut div, &mut any).then_some(div)
 }
 
+/// A banner's title. Mana's own `TextBlock` leaves a line for a subtitle even
+/// when it has none, so it only stands in where text has no weight to set.
+fn title(words: &str, argb: u32) -> Option<RawDiv> {
+   const MEDIUM: f32 = 500.0;
+   let mut line = text(words, argb, 16.0)?;
+   let mut weighted = false;
+   gpui::style_div(&mut line, |s| {
+      if let Some(field) = s.at.font_weight {
+         // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
+         s.float(field, MEDIUM);
+         weighted = true;
+      }
+   });
+   if weighted {
+      Some(line)
+   } else {
+      gpui::text_block(words, "")
+   }
+}
+
 /// One banner. Button IDs go by `slot`, so they stay a handful however many
 /// banners come and go.
 fn banner(slot: usize, card: &Card) -> Option<RawDiv> {
@@ -694,13 +714,12 @@ fn banner(slot: usize, card: &Card) -> Option<RawDiv> {
       argb_to_hsla,
    );
 
-   // Mana's own title and subtitle, the only text Discord draws bold.
    let mut words = gpui::raw_div()?;
    gpui::style_div(&mut words, |s| {
       s.length(s.at.min_size[0], gpui_px(0.0));
       s.float(s.at.flex_shrink, 1.0);
    });
-   words = gpui::push_div(words, gpui::text_block(&notice.title, "")?);
+   words = gpui::push_div(words, title(&notice.title, crate::mana_theme::color_to_argb(pal.text))?);
    if let Some(body) = notice.body.as_deref().filter(|body| !body.is_empty()) {
       let mut body = text(body, body_text(&pal), 14.0)?;
       gpui::style_div(&mut body, |s| s.length(s.at.padding[0], gpui_px(4.0)));

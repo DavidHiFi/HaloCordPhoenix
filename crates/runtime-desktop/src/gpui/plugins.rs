@@ -401,7 +401,12 @@ fn card(
          ),
       );
    }
-   b.style_div(&mut controls, |s| s.float(s.at.flex_shrink, 0.0));
+   // The switch comes in a row made for a label and its description, taller
+   // than it draws, which would push the last line onto the card's edge.
+   b.style_div(&mut controls, |s| {
+      s.float(s.at.flex_shrink, 0.0);
+      s.length(s.at.size[1], gpui_px(28.0));
+   });
 
    let mut head = b.h_row(10.0, true);
    if let Some(mut name) = b.text_line_weighted(title, b.theme.text, 15.0, Some(600.0)) {
