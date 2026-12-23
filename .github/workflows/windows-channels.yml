@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           api="repos/$GITHUB_REPOSITORY"
-          branch=live/all
+          branch=main
           case "$CHANNEL" in
             nightly) ;;
             stable)
@@ -53,7 +53,7 @@ jobs:
           esac
           sha=$(gh api "$api/branches/$branch" --jq .commit.sha)
           if [[ "$CHANNEL" == stable && "$REVIEWED_SHA" != "$sha" ]]; then
-            echo 'Stable requires the exact tested commit on live/all.' >&2
+            echo 'Stable requires the exact tested commit on main.' >&2
             exit 1
           fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
@@ -185,12 +185,15 @@ jobs:
   publish:
     needs: [source, compatibility, loader]
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     timeout-minutes: 10
     permissions:
       actions: read
       contents: write
     steps:
       - name: Publish tested Setup and verify the public download
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -221,6 +224,7 @@ jobs:
           esac
           printf 'Run %s and choose Install, then open HaloCord from Start. Every HaloCord plugin is included. Run Setup again to repair, uninstall or switch %s.\n\nSHA-256\n\n    %s  %s\n    %s  %s\n' "$asset" "$switch_channels" "$hash" "$asset" "$ziphash" "$portable" > notes.md
           gh release create "$TAG" "package/$asset" "package/$portable" --target "$SHA" --title "HaloCord · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$portable" -o public.zip
           cmp "package/$portable" public.zip
           curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$asset" -o public.exe
@@ -231,3 +235,14 @@ jobs:
             digest=$(gh api "$api/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$asset\") | .digest")
             test "$digest" = "sha256:$hash"
           fi
+  scan:
+    name: Checksums and VirusTotal
+    needs: publish
+    if: needs.publish.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: DavidHiFi/.github/.github/workflows/release-scan.yml@main
+    with:
+      tag: ${{ needs.publish.outputs.tag }}
+    secrets:
+      VT_API_KEY: ${{ secrets.VT_API_KEY }}

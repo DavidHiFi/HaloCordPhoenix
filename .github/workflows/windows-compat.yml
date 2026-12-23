@@ -21,7 +21,6 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.ref == 'refs/heads/main' && 'live/all' || github.sha }}
           path: candidate
           persist-credentials: false
       - name: Check the official Windows update feed

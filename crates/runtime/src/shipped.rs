@@ -231,10 +231,11 @@ fn seed_from(home: &Path, reader: impl Read) -> Result<usize, String> {
 fn unseen<'a>(
    offered: &BTreeMap<String, String>,
    listed: &'a [Listed],
-) -> impl Iterator<Item = &'a Listed> {
+) -> Vec<&'a Listed> {
    listed
       .iter()
       .filter(|item| item.platform.supported() && !offered.contains_key(&item.name))
+      .collect()
 }
 
 /// Installs plugins the catalogue gained since the pack was built. It
@@ -424,6 +425,7 @@ mod tests {
       .unwrap();
       let offered = BTreeMap::from([("hc-old".to_owned(), String::new())]);
       let names = unseen(&offered, &listed)
+         .iter()
          .map(|item| item.name.as_str())
          .collect::<Vec<_>>();
       assert_eq!(names, ["hc-new"]);
