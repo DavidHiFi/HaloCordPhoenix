@@ -708,6 +708,26 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
 pub fn open_gate_only(_home: &Path) -> Result<(), Error> {
    Ok(())
 }
+/// Puts the plugins that came with this loader into `home`. A failure leaves
+/// the plugins already there, and the next start tries again.
+fn seed_plugins(home: &Path) {
+   let pack = match managed::loaded_path() {
+      Ok(loader) => loader.with_file_name(phoenix_runtime::shipped::PACK),
+      Err(err) => return log::warn!("finding the included plugins: {err}"),
+   };
+   let begun = std::time::Instant::now();
+   match phoenix_runtime::shipped::seed(home, &pack) {
+      Ok(0) => {},
+      Ok(written) => {
+         log::info!(
+            "wrote {written} included plugins in {} ms",
+            begun.elapsed().as_millis()
+         );
+      },
+      Err(err) => log::error!("the included plugins: {err}"),
+   }
+}
+
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    safe_mode::begin(&home);
@@ -717,6 +737,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
+   seed_plugins(&home);
    let prepared = PREPARED
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -1630,6 +1651,11 @@ impl Platform for Desktop {
       windows_updates::start();
       if config.auto_update {
          std::thread::spawn(|| {
+            match phoenix_runtime::shipped::follow() {
+               Ok(0) => {},
+               Ok(added) => log::info!("added {added} new HaloCord plugins"),
+               Err(err) => log::info!("looking for new HaloCord plugins: {err}"),
+            }
             phoenix_runtime::update::check_and_notify();
             recovery::refresh_launcher();
          });

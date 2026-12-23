@@ -48,7 +48,7 @@ jobs:
           Add-Type -AssemblyName System.Drawing
           New-Item -Type Directory -Path screens
           foreach ($dpi in 96,120,144,192) {
-            foreach ($screen in 'install','update','repair','busy','uninstall','removed','failed','move','badfolder') {
+            foreach ($screen in 'install','available','current','downloading','update','repair','busy','uninstall','removed','failed','move','badfolder') {
               $bmp = "$PWD/setup.bmp"
               $options = @('--render',$bmp,$screen,$dpi)
               if ($screen -eq 'move') { $options += '--dir','C:\Games' }
@@ -59,14 +59,9 @@ jobs:
               Remove-Item -LiteralPath $bmp
             }
           }
-      - name: Open and close the real first-run and build selection windows
+      - name: Open and close the real first-run window
         shell: powershell
-        run: ./scripts/capture-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -OutputDir "$PWD/screens"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: screens
-          path: screens/*.png
-          if-no-files-found: error
+        run: ./scripts/capture-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -OutputDir "$PWD/screens" -Name first
       - name: Check the portable CLI offline
         shell: pwsh
         run: |
@@ -79,3 +74,18 @@ jobs:
           curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o package/DiscordSetup.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/test-windows-setup.ps1 -Setup "$PWD/package/HaloCordPhoenix-Setup.exe" -DiscordSetup "$PWD/package/DiscordSetup.exe" -PreviousSetup $env:BASELINE_SETUP -Launch
+      - name: Capture the real window with HaloCord installed
+        shell: powershell
+        run: |
+          $setup = "$PWD/package/HaloCordPhoenix-Setup.exe"
+          foreach ($step in '--install','--remove') {
+            if ($step -eq '--remove') { ./scripts/capture-setup.ps1 -Setup $setup -OutputDir "$PWD/screens" -Name installed }
+            $app = Start-Process -FilePath $setup -ArgumentList $step,'--quiet' -PassThru -Wait -WindowStyle Hidden
+            if ($app.ExitCode) { throw "Setup $step returned $($app.ExitCode)" }
+          }
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: screens
+          path: screens/*.png
+          if-no-files-found: error

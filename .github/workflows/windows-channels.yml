@@ -60,9 +60,9 @@ jobs:
           # Older sources can overwrite Discord shortcuts. Never package those
           # as a compatible ZIP, even if a scheduled build sees a source change.
           gh api "$api/git/trees/$sha?recursive=1" --jq '.tree[].path' > paths.txt
-          for required in scripts/test-HaloCord.ps1 scripts/test-windows-setup.ps1 crates/setup/src/discord.rs; do
+          for required in scripts/test-HaloCord.ps1 scripts/test-windows-setup.ps1 scripts/build-setup.sh crates/setup/src/discord.rs; do
             if ! grep -Fxq "$required" paths.txt; then
-              echo "This source predates the separate Windows install. Skipping $CHANNEL."
+              echo "This source predates the Setup that carries the plugins. Skipping $CHANNEL."
               if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then exit 0; fi
               exit 1
             fi
@@ -155,11 +155,9 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --locked --release -p phoenix-loader -p phoenix-inject
-      - name: Build HaloCordPhoenix-Setup.exe around the launcher and loader
+      - name: Build HaloCordPhoenix-Setup.exe with every plugin inside
         run: |
-          mkdir -p payload
-          cp target/release/phoenix.dll target/release/HaloCordPhoenix.exe payload/
-          HCP_PAYLOAD_DIR="$PWD/payload" cargo build --locked --release -p halocord-setup
+          bash scripts/build-setup.sh
           printf '%s' "$SUNBIRD_VERSION" > payload/version.txt
       - name: Check the portable installer and package the same build
         shell: pwsh
@@ -221,7 +219,7 @@ jobs:
           case "$CHANNEL" in
             stable) options=(--latest) ;;
           esac
-          printf 'Run %s and choose Install. Open HaloCord from Start. Discord controls access to Phoenix. Open HaloCord Updates to switch %s.\n\nSHA-256\n\n    %s  %s\n    %s  %s\n' "$asset" "$switch_channels" "$hash" "$asset" "$ziphash" "$portable" > notes.md
+          printf 'Run %s and choose Install, then open HaloCord from Start. Every HaloCord plugin is included. Run Setup again to repair, uninstall or switch %s.\n\nSHA-256\n\n    %s  %s\n    %s  %s\n' "$asset" "$switch_channels" "$hash" "$asset" "$ziphash" "$portable" > notes.md
           gh release create "$TAG" "package/$asset" "package/$portable" --target "$SHA" --title "HaloCord · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
           curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$portable" -o public.zip
           cmp "package/$portable" public.zip

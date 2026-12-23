@@ -376,6 +376,18 @@ impl Site {
       serde_json::from_slice(&body).map_err(|err| format!("version.json: {err}"))
    }
 
+   /// A site that offers nothing, for when it does not answer.
+   const fn silent() -> Self {
+      Self {
+         loader:          String::new(),
+         loader_crcs:     BTreeMap::new(),
+         launcher_crcs:   BTreeMap::new(),
+         plugins:         BTreeMap::new(),
+         wasm_plugins:    BTreeMap::new(),
+         discord_loaders: BTreeMap::new(),
+      }
+   }
+
    pub(crate) fn selected(&self, name: &str) -> Result<crate::Code, String> {
       if outdated(&self.loader) {
          return Err(format!("update HaloCord Phoenix to {} first", self.loader));
@@ -630,9 +642,18 @@ pub fn outdated(min_sunbird: &str) -> bool {
 }
 
 /// Asks the site what this install lacks, and remembers it for [`found`].
-/// `None` means up to date.
+/// `None` means up to date. Plugins from a repository are checked there, so
+/// they still update while the site does not answer.
 fn query() -> Result<Option<Update>, String> {
-   let site = Site::fetch()?;
+   let sources = crate::repos::sources();
+   let (site, answered) = match Site::fetch() {
+      Ok(site) => (site, true),
+      Err(err) if sources.is_empty() => return Err(err),
+      Err(err) => {
+         log::info!("update check: {err}, checking the plugin catalogue only");
+         (Site::silent(), false)
+      },
+   };
    let kept = crate::platform()
       .and_then(<dyn crate::Platform>::discord_build)
       .and_then(|build| site.discord_loaders.get(&build).cloned());
@@ -643,9 +664,11 @@ fn query() -> Result<Option<Update>, String> {
    let channel = channel();
    // A development build is never offered the site's loader, but the site's
    // plugins may need it, so each changed one is checked for what it declares.
-   let screen = updates.development() && wanted(&site.loader, VERSION, channel);
-   let loader =
-      (kept.is_none() && offered(&site.loader, VERSION, channel, &updates)).then_some(site.loader);
+   let screen = answered && updates.development() && wanted(&site.loader, VERSION, channel);
+   let loader = (answered
+      && kept.is_none()
+      && offered(&site.loader, VERSION, channel, &updates))
+   .then_some(site.loader);
    // Plugins come along with an in-app loader update, so one tap brings both.
    // Elsewhere the site's plugins would run on this older loader, so they wait
    // for the new one.
@@ -664,7 +687,6 @@ fn query() -> Result<Option<Update>, String> {
    };
    // A plugin installed from a repository updates from there only, even when
    // the site ships one of the same name.
-   let sources = crate::repos::sources();
    let mut from_repos = Vec::new();
    for plugin in running {
       if crate::is_user_plugin(&plugin.name) {
@@ -704,7 +726,9 @@ fn query() -> Result<Option<Update>, String> {
       origins.insert(newer.name.clone(), newer.download);
       plugins.push(newer.name);
    }
-   *LAUNCHERS.lock().unwrap_or_else(PoisonError::into_inner) = site.launcher_crcs;
+   if answered {
+      *LAUNCHERS.lock().unwrap_or_else(PoisonError::into_inner) = site.launcher_crcs;
+   }
    let update = (loader.is_some() || !plugins.is_empty()).then_some(Update {
       loader,
       loader_crcs: site.loader_crcs,

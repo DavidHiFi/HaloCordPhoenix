@@ -659,7 +659,6 @@ enum Action {
    InstallCatalog(String),
    /// A plugin a repository lists: the repository's index URL and the name.
    InstallFromRepo(String, String),
-   AddRepository,
    RemoveRepository(String),
    ToggleTheme(String),
    ImportThemeFile,
@@ -936,7 +935,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             update::fetch_catalog();
             phoenix_runtime::repos::fetch_all(true);
          },
-         Action::AddRepository => open_add_repository(),
          Action::RemoveRepository(url) => {
             if let Err(err) = phoenix_runtime::repos::remove(&url) {
                log::warn!("sunbird settings: remove repository {url}: {err}");
@@ -998,25 +996,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          _ => {},
       }
-   });
-}
-
-/// Asks for a plugin repository to add to the catalog.
-fn open_add_repository() {
-   crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
-      on_submit: Arc::new(|text| {
-         match phoenix_runtime::repos::add(&text) {
-            Ok(url) => {
-               let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&format!("Added repository {label}"));
-            },
-            Err(err) => {
-               log::warn!("sunbird settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
-            },
-         }
-      }),
    });
 }
 

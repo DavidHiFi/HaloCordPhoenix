@@ -257,7 +257,7 @@ pub fn run(command: Command<'_>, dir: Option<&Path>) -> i32 {
       },
       Command::Install(target) => {
          (
-            updates::resolve(target).and_then(|release| release.install()),
+            updates::resolve(target).and_then(|release| release.install(None)),
             Some("Install"),
             false,
          )

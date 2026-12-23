@@ -5,6 +5,7 @@ use std::{
    fs,
    io::Write,
    os::windows::process::CommandExt,
+   path::Path,
    process::{
       Command,
       Stdio,
@@ -45,7 +46,7 @@ pub enum Channel {
    Developer,
 }
 impl Channel {
-   const ALL: [Self; 3] = [Self::Stable, Self::Nightly, Self::Developer];
+   pub const ALL: [Self; 3] = [Self::Stable, Self::Nightly, Self::Developer];
 
    pub fn name(self) -> &'static str {
       match self {
@@ -53,6 +54,20 @@ impl Channel {
          Self::Nightly => "Nightly",
          Self::Developer => "Developer",
       }
+   }
+
+   /// One line for the version picker.
+   pub fn about(self) -> &'static str {
+      match self {
+         Self::Stable => "Stable is the tested version. Best for most people.",
+         Self::Nightly => "Nightly has the newest changes. Some may still have bugs.",
+         Self::Developer => "Developer is for early testing. It can break.",
+      }
+   }
+
+   /// The channel `version` was published on.
+   pub fn of(version: &str) -> Option<Self> {
+      identity(version).map(|(channel, _)| channel)
    }
 
    const fn prefix(self) -> &'static str {
@@ -343,7 +358,7 @@ pub fn desktop(args: &[String]) -> Result<String, String> {
    if args[1] != release.tag || args[2] != release.digest {
       return Err("Offer changed.".into());
    }
-   let (_, warning) = release.install_checked(Some(version))?;
+   let (_, warning) = release.install_checked(Some(version), None)?;
    if !actions::installed()
       .as_deref()
       .and_then(identity)
@@ -428,11 +443,12 @@ impl Release {
             .is_ok_and(|bytes| self.matches(&bytes))
          && fs::read(actions::folder().join(SETUP)).is_ok_and(|bytes| self.matches(&bytes))
    }
-   pub fn install(&self) -> Result<String, String> {
-      self.install_checked(None).map(|(message, _)| message)
+   /// `target` is a newly chosen install folder.
+   pub fn install(&self, target: Option<&Path>) -> Result<String, String> {
+      self.install_checked(None, target).map(|(message, _)| message)
    }
 
-   fn install_checked(&self, expected: Option<&str>) -> Result<(String, bool), String> {
+   fn install_checked(&self, expected: Option<&str>, target: Option<&Path>) -> Result<(String, bool), String> {
       let bytes = get(
          &format!(
             "https://github.com/{REPO}/releases/download/{}/{SETUP}",
@@ -446,9 +462,9 @@ impl Release {
       // A Setup from before folders could be chosen would install a second copy
       // in the default one. A newer one carries the choice file's name.
       let choice = halocord_paths::CHOICE.as_bytes();
-      if actions::custom_folder() && !bytes.windows(choice.len()).any(|part| part == choice) {
+      if (target.is_some() || actions::custom_folder()) && !bytes.windows(choice.len()).any(|part| part == choice) {
          return Err(
-            "That build is too old for your chosen folder. Pick another channel. Nothing was changed."
+            "That build is too old for your chosen folder. Pick another version. Nothing was changed."
                .into(),
          );
       }
@@ -468,8 +484,11 @@ impl Release {
          if let Some(build) = expected {
             command.env("HALOCORD_UPDATE_FROM", build);
          }
+         command.args(["--install", "--quiet"]);
+         if let Some(target) = target {
+            command.arg("--dir").arg(target);
+         }
          let status = command
-            .args(["--install", "--quiet"])
             .current_dir(&dir)
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::null())

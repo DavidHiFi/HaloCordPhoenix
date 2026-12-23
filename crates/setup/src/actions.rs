@@ -20,6 +20,7 @@ use crate::{
 
 static LAUNCHER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/HaloCordPhoenix.exe"));
 static LOADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/phoenix.dll"));
+static PLUGINS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugins.pack"));
 static VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/version.txt"));
 
 /// Setup's own copy and its folder, deleted once this process exits.
@@ -41,7 +42,7 @@ pub enum Task {
 }
 
 const fn payload() -> Payload<'static> {
-   Payload { launcher: LAUNCHER, loader: LOADER, version: VERSION }
+   Payload { launcher: LAUNCHER, loader: LOADER, plugins: PLUGINS, version: VERSION }
 }
 
 /// The HaloCord Phoenix build inside this Setup.

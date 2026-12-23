@@ -21,14 +21,18 @@ pub const ASIDE: &str = ".old";
 /// Setup's own copy in the install folder, which the Apps entry runs.
 pub const SETUP: &str = "HaloCordPhoenix-Setup.exe";
 pub const LOADER: &str = "phoenix.dll";
+/// Every HaloCord plugin, which the client unpacks when it starts.
+pub const PLUGINS: &str = "plugins.pack";
 pub const VERSION: &str = "version.txt";
-const MANAGED: [&str; 4] = [halocord_paths::LAUNCHER, LOADER, SETUP, VERSION];
+const MANAGED: [&str; 5] = [halocord_paths::LAUNCHER, LOADER, PLUGINS, SETUP, VERSION];
 const MAX_ASIDES: u8 = 64;
 
 /// The files Setup carries.
 pub struct Payload<'a> {
    pub launcher: &'a [u8],
    pub loader:   &'a [u8],
+   /// Empty in a local build made without the plugin pack.
+   pub plugins:  &'a [u8],
    pub version:  &'a str,
 }
 
@@ -43,6 +47,7 @@ impl Payload<'_> {
          && (self.version.is_empty() || fs::read(dir.join(VERSION)).is_ok_and(|v| v == self.version.as_bytes()))
          && fs::read(dir.join(halocord_paths::LAUNCHER)).is_ok_and(|v| v == self.launcher)
          && fs::read(dir.join(LOADER)).is_ok_and(|v| v == self.loader)
+         && (self.plugins.is_empty() || fs::read(dir.join(PLUGINS)).is_ok_and(|v| v == self.plugins))
    }
 }
 
@@ -198,7 +203,10 @@ pub fn install(dir: &Path, payload: &Payload<'_>, setup: &Path) -> io::Result<()
       if !same_file(setup, &dir.join(SETUP)) {
          place(dir, SETUP, &fs::read(setup)?, &mut changes)?;
       }
-      // Only advertise the new channel after all three binaries are ready.
+      if !payload.plugins.is_empty() {
+         place(dir, PLUGINS, payload.plugins, &mut changes)?;
+      }
+      // Only advertise the new channel after every other file is ready.
       if !payload.version.is_empty() {
          place(dir, VERSION, payload.version.as_bytes(), &mut changes)?;
       }
@@ -396,6 +404,7 @@ mod tests {
       Payload {
          launcher: b"MZ launcher",
          loader:   b"MZ loader",
+         plugins:  b"HCPACK1\n plugins",
          version:  "2026.12.18-test",
       }
    }
@@ -450,7 +459,7 @@ mod tests {
       let root = scratch("repair");
       let setup = setup_exe(&root);
       let dir = root.join("HaloCordPhoenix");
-      for name in [LOADER, halocord_paths::LAUNCHER, VERSION] {
+      for name in [LOADER, halocord_paths::LAUNCHER, PLUGINS, VERSION] {
          install(&dir, &payload(), &setup).unwrap();
          assert!(payload().matches(&dir));
          fs::write(dir.join(name), b"wrong").unwrap();
@@ -471,7 +480,7 @@ mod tests {
       assert_eq!(fs::read(dir.join(SETUP)).unwrap(), b"MZ setup");
       assert_eq!(installed(&dir).as_deref(), Some("2026.12.18-test"));
       let names: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
-      assert_eq!(names.len(), 4, "no temporary files left: {names:?}");
+      assert_eq!(names.len(), 5, "no temporary files left: {names:?}");
       fs::remove_dir_all(root).unwrap();
    }
 
@@ -634,22 +643,22 @@ mod tests {
    fn failed_setup_copy_restores_every_binary_and_version() {
       let root = scratch("rollback");
       let dir = root.join("app");
-      let old = Payload { launcher: b"original", loader: b"old", version: "stable" };
+      let old = Payload { launcher: b"original", loader: b"old", plugins: b"old pack", version: "stable" };
       install(&dir, &old, &setup_exe(&root)).unwrap();
       assert!(install(&dir, &payload(), &root.join("missing")).is_err());
       assert_eq!(fs::read(dir.join(LOADER)).unwrap(), b"old");
       assert_eq!(fs::read(dir.join(halocord_paths::LAUNCHER)).unwrap(), b"original");
       assert_eq!(installed(&dir).as_deref(), Some("stable"));
-      assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+      assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
       fs::remove_dir_all(root).unwrap();
    }
 
    #[test]
-   fn blocked_version_write_restores_all_three_binaries() {
+   fn blocked_version_write_restores_every_file() {
       let root = scratch("late-rollback");
       let dir = root.join("app");
       let setup = setup_exe(&root);
-      let old = Payload { launcher: b"original", loader: b"old", version: "stable" };
+      let old = Payload { launcher: b"original", loader: b"old", plugins: b"old pack", version: "stable" };
       install(&dir, &old, &setup).unwrap();
       fs::write(&setup, b"new setup").unwrap();
       let blocker = dir.join(format!("{VERSION}{FRESH}"));
@@ -659,7 +668,7 @@ mod tests {
       assert!(old.matches(&dir));
       assert_eq!(fs::read(dir.join(SETUP)).unwrap(), b"MZ setup");
       assert!(blocker.is_dir());
-      assert_eq!(fs::read_dir(&dir).unwrap().count(), 5);
+      assert_eq!(fs::read_dir(&dir).unwrap().count(), 6);
       fs::remove_dir_all(root).unwrap();
    }
 
@@ -744,7 +753,7 @@ mod tests {
    fn an_empty_payload_installs_nothing() {
       let root = scratch("empty");
       let dir = root.join("HaloCordPhoenix");
-      let empty = Payload { launcher: b"", loader: b"", version: "" };
+      let empty = Payload { launcher: b"", loader: b"", plugins: b"", version: "" };
       assert!(install(&dir, &empty, &setup_exe(&root)).is_err());
       assert!(!dir.exists());
       fs::remove_dir_all(root).unwrap();

@@ -72,6 +72,9 @@ fn main() {
       let screen = match args.get(2).map(String::as_str) {
          Some("update") => Screen::Update,
          Some("repair") => Screen::Repair,
+         Some("available") => Screen::Available,
+         Some("current") => Screen::Current,
+         Some("downloading") => Screen::Downloading,
          Some("uninstall") => Screen::Uninstall,
          Some("busy") => Screen::Busy(Task::Install),
          Some("done") => Screen::Done(Task::Install),
@@ -95,6 +98,13 @@ fn main() {
              untouched."
                .into()
          },
+         Screen::Available => {
+            "Installed: Stable   2026.12.19.0912-bc1d54a61892\nNew: Nightly   nightly-348fa12e61f6\n\n\
+             This replaces the installed version. Your plugins and settings stay in place. \
+             Restart HaloCord after installing."
+               .into()
+         },
+         Screen::Current => "You have the newest Stable version (halocord-bc1d54a61892).".into(),
          Screen::BadFolder => r"D:\Games\HaloCordPhoenix already has other files in it. Pick an empty folder.".into(),
          _ => "Discord is still using phoenix.dll. Close Discord, then uninstall again.".into(),
       };
@@ -110,11 +120,7 @@ fn main() {
    if target.is_some() && !cli::takes_dir(&command) {
       std::process::exit(cli::invalid("--dir only works when installing this Setup's own build."));
    }
-   let cli::Command::Gui {
-      task,
-      channels,
-      cleanup,
-   } = command
+   let cli::Command::Gui { task, cleanup, .. } = command
    else {
       std::process::exit(cli::run(command, target.as_deref()));
    };
@@ -126,13 +132,7 @@ fn main() {
 
    let screen = match task {
       Task::Uninstall => Screen::Uninstall,
-      Task::Install if channels => Screen::Channels,
-      Task::Install
-         if actions::installed().is_some()
-            || env::current_exe().is_ok_and(|exe| files::inside(&exe, &actions::folder())) =>
-      {
-         Screen::Update
-      },
+      Task::Install if actions::installed().is_some() => Screen::Update,
       Task::Install => Screen::Install,
    };
    ui::show(screen, target);

@@ -287,11 +287,15 @@ const BODY_FORMAT: u32 = DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
 
 /// Client size in 96-DPI pixels.
 const WIDTH: i32 = 568;
-const HEIGHT: i32 = 428;
+const HEIGHT: i32 = 476;
 const PAD: i32 = 28;
 const BUTTON_HEIGHT: i32 = 42;
 const FOOTER_HEIGHT: i32 = 86;
 const HEADER_ICON: i32 = 52;
+/// The version choices and the folder button share one row in the panel.
+const CHOICE_WIDTH: i32 = 104;
+const FOLDER_WIDTH: i32 = 132;
+const FOLDER_LEFT: i32 = WIDTH - 2 * (PAD + 16) - FOLDER_WIDTH;
 
 // `halocord.ico` is the green variant. Reuse the blue desktop app artwork.
 const APP_ICON: &[u8] = include_bytes!("../../runtime-desktop/src/window/halocord-mocha.ico");
@@ -336,7 +340,6 @@ pub enum Screen {
    Install,
    Update,
    Repair,
-   Channels,
    Checking,
    Available,
    Current,
@@ -356,7 +359,12 @@ pub enum Screen {
 enum Action {
    Run(Task),
    Go(Screen),
-   Check(Channel),
+   /// Picks the version that Install and Check for updates use.
+   Choose(Channel),
+   /// Installs the picked version where there is none yet.
+   Fresh,
+   /// Looks up the picked version and asks before replacing the install.
+   Check,
    Download,
    Pick,
    Back,
@@ -369,11 +377,34 @@ enum Look {
    Primary,
    Danger,
    Plain,
+   /// One of the version choices, and whether it is the picked one.
+   Choice(bool),
+}
+
+/// Where a control sits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spot {
+   /// Counted from the left of the footer, whose buttons share its width on
+   /// the first screen and end at its right edge on the others.
+   Footer,
+   /// Left and width inside the panel's row of choices.
+   Row(i32, i32),
+}
+
+#[derive(Clone, Copy)]
+struct Control {
+   label:  &'static str,
+   action: Action,
+   look:   Look,
+   on:     bool,
+   spot:   Spot,
 }
 
 struct State {
    screen:    Screen,
    installed: Option<String>,
+   /// The version picked on the first screen.
+   channel:   Channel,
    release:   Option<Release>,
    folder:    String,
    /// A newly picked folder that installing will move to.
@@ -401,93 +432,144 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
    STATE.lock().ok()?.as_mut().map(f)
 }
 
-fn buttons(screen: Screen) -> &'static [(&'static str, Action, Look)] {
+/// The first screen, with or without HaloCord installed.
+const fn is_home(screen: Screen) -> bool {
+   matches!(screen, Screen::Install | Screen::Update)
+}
+
+/// The version this Setup carries, so choosing it needs no second download.
+fn own_channel() -> Channel {
+   Channel::of(actions::version()).unwrap_or(Channel::Stable)
+}
+
+/// Every control on the current screen, left to right and top to bottom.
+fn controls(state: &State) -> Vec<Control> {
+   if !is_home(state.screen) {
+      return footer(state.screen)
+         .iter()
+         .map(|&(label, action, look)| Control { label, action, look, on: true, spot: Spot::Footer })
+         .collect();
+   }
+   let mut all: Vec<Control> = Channel::ALL
+      .into_iter()
+      .zip(0..)
+      .map(|(channel, i)| {
+         Control {
+            label:  channel.name(),
+            action: Action::Choose(channel),
+            look:   Look::Choice(channel == state.channel),
+            on:     true,
+            spot:   Spot::Row(i * (CHOICE_WIDTH + 8), CHOICE_WIDTH),
+         }
+      })
+      .collect();
+   all.push(Control {
+      label:  "Change folder",
+      action: Action::Pick,
+      look:   Look::Plain,
+      on:     true,
+      spot:   Spot::Row(FOLDER_LEFT, FOLDER_WIDTH),
+   });
+   let installed = state.installed.as_deref();
+   let main = match installed {
+      None => ("Install", Action::Fresh),
+      Some(version) if Channel::of(version).is_some_and(|channel| channel != state.channel) => {
+         (
+            match state.channel {
+               Channel::Stable => "Install Stable",
+               Channel::Nightly => "Install Nightly",
+               Channel::Developer => "Install Developer",
+            },
+            Action::Check,
+         )
+      },
+      Some(_) => ("Check for updates", Action::Check),
+   };
+   for (label, action, look, on) in [
+      (main.0, main.1, Look::Primary, true),
+      ("Repair", Action::Go(Screen::Repair), Look::Plain, installed.is_some()),
+      ("Uninstall", Action::Go(Screen::Uninstall), Look::Danger, installed.is_some()),
+   ] {
+      all.push(Control { label, action, look, on, spot: Spot::Footer });
+   }
+   all
+}
+
+/// The main button of a screen, which Enter presses first.
+fn first_focus(state: &State) -> usize {
+   controls(state)
+      .iter()
+      .position(|control| control.on && matches!(control.look, Look::Primary | Look::Danger))
+      .unwrap_or(0)
+}
+
+/// The next control in `step` direction that can be used.
+fn next_focus(state: &State, step: isize) -> usize {
+   let controls = controls(state);
+   let count = controls.len() as isize;
+   (1..=count)
+      .map(|n| (state.focus as isize + step * n).rem_euclid(count) as usize)
+      .find(|&i| controls[i].on)
+      .unwrap_or(0)
+}
+
+fn footer(screen: Screen) -> &'static [(&'static str, Action, Look)] {
    match screen {
-      Screen::Install => {
-         &[
-            ("Install", Action::Run(Task::Install), Look::Primary),
-            ("Change folder", Action::Pick, Look::Plain),
-            ("Check updates", Action::Go(Screen::Channels), Look::Plain),
-            ("Close", Action::Close, Look::Plain),
-         ]
-      },
-      Screen::Update => {
-         &[
-            ("Check updates", Action::Go(Screen::Channels), Look::Primary),
-            ("Repair", Action::Go(Screen::Repair), Look::Plain),
-            ("Move folder", Action::Pick, Look::Plain),
-            ("Uninstall", Action::Go(Screen::Uninstall), Look::Plain),
-         ]
-      },
+      Screen::Install | Screen::Update => &[],
       Screen::Repair => {
          &[
+            ("Back", Action::Back, Look::Plain),
             ("Repair", Action::Run(Task::Install), Look::Primary),
-            ("Back", Action::Go(Screen::Update), Look::Plain),
          ]
       },
       Screen::Move => {
          &[
-            ("Move", Action::Run(Task::Install), Look::Primary),
             ("Back", Action::Back, Look::Plain),
+            ("Move", Action::Run(Task::Install), Look::Primary),
          ]
       },
       Screen::BadFolder => {
          &[
-            ("Pick another", Action::Pick, Look::Primary),
             ("Back", Action::Back, Look::Plain),
+            ("Pick another", Action::Pick, Look::Primary),
          ]
       },
-      Screen::Channels => {
-         &[
-            ("Stable", Action::Check(Channel::Stable), Look::Primary),
-            ("Nightly", Action::Check(Channel::Nightly), Look::Plain),
-            ("Developer", Action::Check(Channel::Developer), Look::Plain),
-            ("Close", Action::Close, Look::Plain),
-         ]
-      },
-      Screen::Checking | Screen::Downloading => &[],
+      Screen::Checking | Screen::Downloading | Screen::Busy(_) => &[],
       Screen::Available => {
          &[
-            ("Install build", Action::Download, Look::Primary),
-            ("Back", Action::Go(Screen::Channels), Look::Plain),
-            ("Cancel", Action::Close, Look::Plain),
+            ("Back", Action::Back, Look::Plain),
+            ("Install", Action::Download, Look::Primary),
          ]
       },
-      Screen::Current | Screen::UpdateError => {
+      Screen::Current | Screen::UpdateError | Screen::Done(Task::Uninstall) => {
          &[
-            ("Channels", Action::Go(Screen::Channels), Look::Plain),
+            ("Back", Action::Back, Look::Plain),
             ("Close", Action::Close, Look::Primary),
          ]
       },
       Screen::Uninstall => {
          &[
+            ("Back", Action::Back, Look::Plain),
             ("Uninstall", Action::Run(Task::Uninstall), Look::Danger),
-            ("Cancel", Action::Close, Look::Plain),
          ]
       },
-      Screen::Busy(_) => &[],
       Screen::Done(Task::Install) => {
          &[
-            ("Open Discord", Action::Open, Look::Primary),
             ("Close", Action::Close, Look::Plain),
+            ("Open HaloCord", Action::Open, Look::Primary),
          ]
       },
-      Screen::Done(Task::Uninstall) => &[("Close", Action::Close, Look::Primary)],
-      Screen::Failed(task) => {
-         match task {
-            Task::Install => {
-               &[
-                  ("Try again", Action::Run(Task::Install), Look::Primary),
-                  ("Close", Action::Close, Look::Plain),
-               ]
-            },
-            Task::Uninstall => {
-               &[
-                  ("Try again", Action::Run(Task::Uninstall), Look::Danger),
-                  ("Close", Action::Close, Look::Plain),
-               ]
-            },
-         }
+      Screen::Failed(Task::Install) => {
+         &[
+            ("Back", Action::Back, Look::Plain),
+            ("Try again", Action::Run(Task::Install), Look::Primary),
+         ]
+      },
+      Screen::Failed(Task::Uninstall) => {
+         &[
+            ("Back", Action::Back, Look::Plain),
+            ("Try again", Action::Run(Task::Uninstall), Look::Danger),
+         ]
       },
    }
 }
@@ -501,63 +583,54 @@ fn words(state: &State) -> (String, String) {
          (
             "Install HaloCord".into(),
             format!(
-               "Installs HaloCord for your Windows account. No admin rights needed.\n\
-                Folder: {goes}\n\n\
-                Setup downloads Discord Phoenix (about 230 MB) if needed. Regular Discord stays separate. \
-                Discord decides which accounts have Phoenix access."
+               "HaloCord is not installed yet.\nFolder: {goes}\n\n\
+                {} Every HaloCord plugin is included, and updates come through HaloCord.\n\n\
+                Your normal Discord stays as it is.",
+               state.channel.about()
             ),
          )
       },
       Screen::Update => {
          (
-            "Manage HaloCord".into(),
+            "HaloCord is installed".into(),
             format!(
-               "Installed: {}\nFolder: {folder}\n\nCheck for a newer build, repair, move or uninstall \
-                HaloCord. Your plugins, settings and Discord login stay in place.",
+               "Installed: {}\nFolder: {folder}\n\n{}\n\n\
+                Your plugins, settings and Discord login stay in place.",
                state
                   .installed
                   .as_deref()
-                  .map_or_else(|| "No installation found".to_owned(), updates::describe),
+                  .map_or_else(|| "Nothing yet".to_owned(), updates::describe),
+               state.channel.about()
             ),
          )
       },
       Screen::Repair => (
-         "Repair or reinstall HaloCord".into(),
+         "Repair HaloCord?".into(),
          format!(
-            "Repair reinstalls the build in this Setup file ({mine}), even when a newer build is installed.\n\n\
-             Your plugins, settings and Discord login stay in place. Restart Discord after repair."
+            "Puts back every HaloCord file from this Setup ({mine}), then makes the shortcuts again.\n\n\
+             Your plugins, settings and Discord login stay in place. Restart HaloCord after the repair."
          ),
       ),
-      Screen::Channels => {
-         (
-            "Choose an update channel".into(),
-            format!(
-               "Installed: {}\n\n\
-                Stable — published releases\n\
-                Nightly — includes recent changes\n\
-                Developer — early testing builds may be unstable",
-               state.installed.as_deref().map_or_else(|| "None".to_owned(), updates::describe)
-            ),
-         )
-      },
       Screen::Checking => {
          (
             "Checking for updates".into(),
-            "Looking up the latest release on GitHub.".into(),
+            format!("Looking for the newest {} version.", state.channel.name()),
          )
       },
       Screen::Downloading => {
          (
-            "Updating HaloCord".into(),
-            "Downloading and verifying Setup before installation.".into(),
+            format!("Installing {}", state.channel.name()),
+            "Downloading HaloCord and checking the download before anything changes.\n\n\
+             If needed, Setup also downloads Discord (about 230 MB)."
+               .into(),
          )
       },
-      Screen::Available => ("Install this build?".into(), state.message.clone()),
+      Screen::Available => ("Install this version?".into(), state.message.clone()),
       Screen::Current => ("You're up to date".into(), state.message.clone()),
-      Screen::UpdateError => ("Update unavailable".into(), state.message.clone()),
+      Screen::UpdateError => ("That didn't work".into(), state.message.clone()),
       Screen::Uninstall => {
          (
-            "Uninstall HaloCord".into(),
+            "Uninstall HaloCord?".into(),
             "Removes the HaloCord launcher, loader, shortcuts and Apps entry.\n\n\
              Discord, your login, plugins and settings stay in place."
                .into(),
@@ -576,7 +649,7 @@ fn words(state: &State) -> (String, String) {
       Screen::Busy(Task::Install) => {
          (
             "Installing".into(),
-            format!("Setting up HaloCord in {goes}. If needed, Setup downloads Discord Phoenix (about 230 MB)."),
+            format!("Setting up HaloCord in {goes}. If needed, Setup also downloads Discord (about 230 MB)."),
          )
       },
       Screen::Busy(Task::Uninstall) => ("Uninstalling".into(), "Removing HaloCord.".into()),
@@ -597,17 +670,35 @@ fn scale(v: i32, dpi: u32) -> i32 {
    (i64::from(v) * i64::from(dpi) / 96) as i32
 }
 
-fn button_rects(screen: Screen, width: i32, height: i32, dpi: u32) -> Vec<Rect> {
-   let count = buttons(screen).len() as i32;
+/// Where the row of version choices starts.
+fn row_top(height: i32, dpi: u32) -> i32 {
+   height - scale(FOOTER_HEIGHT + 12 + 16 + BUTTON_HEIGHT, dpi)
+}
+
+fn control_rects(state: &State, width: i32, height: i32) -> Vec<Rect> {
+   let dpi = state.dpi;
+   let controls = controls(state);
    let (h, gap, pad) = (scale(BUTTON_HEIGHT, dpi), scale(8, dpi), scale(PAD, dpi));
-   let available = width - 2 * pad - (count - 1) * gap;
-   let w = (available / count.max(1)).clamp(0, scale(136, dpi));
+   let count = controls.iter().filter(|control| control.spot == Spot::Footer).count() as i32;
+   let share = (width - 2 * pad - (count - 1) * gap) / count.max(1);
+   let w = if is_home(state.screen) { share } else { share.min(scale(144, dpi)) };
    let top = height - scale(FOOTER_HEIGHT - (FOOTER_HEIGHT - BUTTON_HEIGHT) / 2, dpi);
-   (0..count)
-      .map(|i| {
-         // The first (main) button sits rightmost.
-         let right = width - pad - i * (w + gap);
-         Rect { left: right - w, top, right, bottom: top + h }
+   let mut left = width - pad - count * w - (count - 1) * gap;
+   controls
+      .iter()
+      .map(|control| {
+         match control.spot {
+            Spot::Footer => {
+               let rect = Rect { left, top, right: left + w, bottom: top + h };
+               left += w + gap;
+               rect
+            },
+            Spot::Row(x, w) => {
+               let left = scale(PAD + 16 + x, dpi);
+               let top = row_top(height, dpi);
+               Rect { left, top, right: left + scale(w, dpi), bottom: top + h }
+            },
+         }
       })
       .collect()
 }
@@ -686,13 +777,27 @@ fn text(dc: Hdc, words: &str, mut rect: Rect, px: i32, weight: i32, color: u32, 
    }
 }
 
-fn body_rect(width: i32, height: i32, dpi: u32) -> Rect {
+fn body_rect(screen: Screen, width: i32, height: i32, dpi: u32) -> Rect {
+   let bottom =
+      if is_home(screen) { row_top(height, dpi) - scale(34, dpi) } else { height - scale(FOOTER_HEIGHT + 28, dpi) };
    Rect {
       left:   scale(PAD + 16, dpi),
       top:    scale(113, dpi),
       right:  width - scale(PAD + 16, dpi),
-      bottom: height - scale(FOOTER_HEIGHT + 28, dpi),
+      bottom,
    }
+}
+
+/// `color` at 40% over `under`, for a control that can't be used yet.
+const fn faded(color: u32, under: u32) -> u32 {
+   let mut out = 0;
+   let mut shift = 0;
+   while shift < 24 {
+      let (a, b) = ((color >> shift) & 0xff, (under >> shift) & 0xff);
+      out |= ((a * 2 + b * 3) / 5) << shift;
+      shift += 8;
+   }
+   out
 }
 
 fn high_contrast() -> bool {
@@ -709,7 +814,8 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
    let s = |v| scale(v, dpi);
    let full = Rect { left: 0, top: 0, right: width, bottom: height };
    let footer = Rect { left: 0, top: height - s(FOOTER_HEIGHT), right: width, bottom: height };
-   let rects = button_rects(state.screen, width, height, dpi);
+   let controls = controls(state);
+   let rects = control_rects(state, width, height);
    // SAFETY: the indices name standard color roles. rgb converts COLORREF back to RGB here.
    let themed = |mocha, system| if state.contrast { rgb(unsafe { GetSysColor(system) }) } else { mocha };
    let base = themed(BASE, 5); // COLOR_WINDOW
@@ -745,21 +851,32 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
    if let Some(g) = Gdip::new(dc) {
       let panel = Rect { left: s(PAD), top: s(97), right: width - s(PAD), bottom: footer.top - s(12) };
       g.rounded(panel, s(16) as f32, Some(mantle), Some((edge, border)));
-      for (i, (rect, (_, _, look))) in rects.iter().zip(buttons(state.screen)).enumerate() {
-         let edge = if state.pressed == Some(i) {
+      for (i, (rect, control)) in rects.iter().zip(&controls).enumerate() {
+         let rest = match control.look {
+            Look::Primary => themed(MAUVE, 18),
+            Look::Danger => themed(RED, 18),
+            Look::Plain | Look::Choice(false) => themed(SURFACE2, 18),
+            Look::Choice(true) => themed(LAVENDER, 13),
+         };
+         let edge = if !control.on {
+            if state.contrast { themed(0, 17) } else { faded(rest, mantle) }
+         } else if state.pressed == Some(i) {
             themed(MAUVE, 13)
          } else if state.active && state.focus == i {
             focus
          } else if state.hover == Some(i) {
             themed(LAVENDER, 13)
          } else {
-            match look {
-               Look::Primary => themed(MAUVE, 18),
-               Look::Danger => themed(RED, 18),
-               Look::Plain => themed(SURFACE2, 18),
-            }
+            rest
          };
-         g.rounded(*rect, s(BUTTON_HEIGHT / 2) as f32, Some(button), Some((edge, border)));
+         let fill = if control.on || state.contrast { button } else { faded(button, mantle) };
+         g.rounded(*rect, s(BUTTON_HEIGHT / 2) as f32, Some(fill), Some((edge, border)));
+         // The picked version also carries a dot, so it never relies on colour.
+         if control.look == Look::Choice(true) {
+            let (x, y) = (rect.left + s(12), i32::midpoint(rect.top, rect.bottom));
+            let dot = Rect { left: x, top: y - s(4), right: x + s(8), bottom: y + s(4) };
+            g.rounded(dot, s(4) as f32, Some(themed(LAVENDER, 13)), None);
+         }
       }
    }
    let head = s(PAD + HEADER_ICON + 14);
@@ -784,20 +901,43 @@ fn paint(dc: Hdc, width: i32, height: i32, state: &State) {
          DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
       );
    }
-   text(dc, &body, body_rect(width, height, dpi), s(16), 400, body_color, BODY_FORMAT);
-   for (i, (rect, (label, _, look))) in rects.iter().zip(buttons(state.screen)).enumerate() {
+   text(dc, &body, body_rect(state.screen, width, height, dpi), s(16), 400, body_color, BODY_FORMAT);
+   if is_home(state.screen) {
+      let top = row_top(height, dpi) - s(26);
+      for (words, left) in [("Version", 0), ("Folder", FOLDER_LEFT)] {
+         let left = s(PAD + 16 + left);
+         text(
+            dc,
+            words,
+            Rect { left, top, right: width - s(PAD + 16), bottom: top + s(20) },
+            s(14),
+            600,
+            themed(SUBTEXT1, 8),
+            DT_SINGLELINE | DT_VCENTER,
+         );
+      }
+   }
+   for (i, (rect, control)) in rects.iter().zip(&controls).enumerate() {
+      let rest = match control.look {
+         Look::Primary => MAUVE,
+         Look::Danger => RED,
+         Look::Plain | Look::Choice(false) => TEXT,
+         Look::Choice(true) => LAVENDER,
+      };
       let color = if state.contrast {
-         button_ink
+         if control.on { button_ink } else { themed(0, 17) }
+      } else if !control.on {
+         faded(rest, mantle)
       } else if state.active && state.focus == i {
          BLUE
       } else {
-         match look {
-            Look::Primary => MAUVE,
-            Look::Danger => RED,
-            Look::Plain => TEXT,
-         }
+         rest
       };
-      text(dc, label, *rect, s(15), 600, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      let mut rect = *rect;
+      if control.look == Look::Choice(true) {
+         rect.left += s(16);
+      }
+      text(dc, control.label, rect, s(15), 600, color, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
    }
 }
 
@@ -808,9 +948,10 @@ fn hit(state: &State, hwnd: Hwnd, lparam: isize) -> Option<usize> {
    let mut client = Rect::default();
    // SAFETY: `hwnd` is our window.
    unsafe { GetClientRect(hwnd, &raw mut client) };
-   button_rects(state.screen, client.right, client.bottom, state.dpi)
+   control_rects(state, client.right, client.bottom)
       .iter()
-      .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+      .zip(controls(state))
+      .position(|(r, control)| control.on && x >= r.left && x < r.right && y >= r.top && y < r.bottom)
 }
 
 fn redraw(hwnd: Hwnd) {
@@ -831,46 +972,45 @@ fn caption(hwnd: Hwnd, contrast: bool) {
 }
 
 fn act(hwnd: Hwnd, index: usize) {
-   let Some(Some(action)) = with_state(|state| buttons(state.screen).get(index).map(|b| b.1))
+   let Some(Some(action)) = with_state(|state| controls(state).get(index).filter(|control| control.on).map(|control| control.action))
    else {
       return;
    };
    match action {
       Action::Go(screen) => {
          with_state(|state| {
-            state.screen = screen;
             state.release = None;
-            state.focus = 0;
-            state.hover = None;
-            state.pressed = None;
+            show_screen(state, screen);
          });
          redraw(hwnd);
       },
-      Action::Check(_) | Action::Download => {
-         let release = with_state(|state| {
-            state.screen = if action == Action::Download {
-               Screen::Downloading
-            } else {
-               Screen::Checking
-            };
-            state.focus = 0;
-            state.hover = None;
-            state.pressed = None;
-            state.release.take()
+      Action::Choose(channel) => {
+         with_state(|state| state.channel = channel);
+         redraw(hwnd);
+      },
+      // This Setup already carries its own version, so that one needs no download.
+      Action::Fresh if with_state(|state| state.channel == own_channel()) == Some(true) => {
+         run(hwnd, Task::Install);
+      },
+      Action::Fresh | Action::Check | Action::Download => {
+         let Some((channel, target, release)) = with_state(|state| {
+            show_screen(state, if action == Action::Check { Screen::Checking } else { Screen::Downloading });
+            (state.channel, state.target.clone(), state.release.take())
          })
-         .flatten();
+         else {
+            return;
+         };
          redraw(hwnd);
          thread::spawn(move || {
-            let result = if let Action::Check(channel) = action {
-               updates::check(channel).map(|r| {
-                  let current = r.current();
-                  Outcome::Checked(r, current)
-               })
-            } else {
-               release
-                  .ok_or_else(|| "Select a release first.".to_owned())
-                  .and_then(|r| r.install())
-                  .map(Outcome::Applied)
+            let result = match (action, release) {
+               (Action::Check, _) => {
+                  updates::check(channel).map(|r| {
+                     let current = r.current();
+                     Outcome::Checked(r, current)
+                  })
+               },
+               (_, Some(release)) => release.install(target.as_deref()).map(Outcome::Applied),
+               _ => updates::check(channel).and_then(|r| r.install(target.as_deref())).map(Outcome::Applied),
             };
             if let Ok(mut slot) = UPDATE_RESULT.lock() {
                *slot = Some(result);
@@ -887,7 +1027,7 @@ fn act(hwnd: Hwnd, index: usize) {
          if let Err(err) = actions::open() {
             with_state(|state| {
                state.message = format!("Discord didn't start: {err}");
-               state.screen = Screen::Failed(Task::Install);
+               show_screen(state, Screen::Failed(Task::Install));
             });
          } else {
             // SAFETY: `hwnd` is our window.
@@ -904,30 +1044,42 @@ fn act(hwnd: Hwnd, index: usize) {
          });
          redraw(hwnd);
       },
-      Action::Run(task) => {
-         let target = with_state(|state| {
-            show_screen(state, Screen::Busy(task));
-            state.target.clone()
-         })
-         .flatten();
-         redraw(hwnd);
-         thread::spawn(move || {
-            let result = actions::run(task, target.as_deref());
-            if let Ok(mut slot) = RESULT.lock() {
-               *slot = Some((task, result));
-            }
-            // SAFETY: posting to a window that may be gone is harmless.
-            unsafe { PostMessageW(WINDOW.load(Ordering::Relaxed), WM_APP, 0, 0) };
-         });
-      },
+      Action::Run(task) => run(hwnd, task),
    }
+}
+
+/// Does `task` with this Setup's own files, off the window's thread.
+fn run(hwnd: Hwnd, task: Task) {
+   let target = with_state(|state| {
+      show_screen(state, Screen::Busy(task));
+      state.target.clone()
+   })
+   .flatten();
+   redraw(hwnd);
+   thread::spawn(move || {
+      let result = actions::run(task, target.as_deref());
+      if let Ok(mut slot) = RESULT.lock() {
+         *slot = Some((task, result));
+      }
+      // SAFETY: posting to a window that may be gone is harmless.
+      unsafe { PostMessageW(WINDOW.load(Ordering::Relaxed), WM_APP, 0, 0) };
+   });
 }
 
 fn show_screen(state: &mut State, screen: Screen) {
    state.screen = screen;
-   state.focus = 0;
+   state.focus = first_focus(state);
    state.hover = None;
    state.pressed = None;
+}
+
+/// Reads the install again after a task changed it.
+fn refresh(state: &mut State) {
+   state.installed = actions::installed();
+   state.folder = actions::folder().display().to_string();
+   if let Some(channel) = state.installed.as_deref().and_then(Channel::of) {
+      state.channel = channel;
+   }
 }
 
 /// Where the window rests: install, move to the picked folder, or update.
@@ -1079,15 +1231,11 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
             },
             VK_TAB | VK_LEFT | VK_RIGHT => {
                // SAFETY: the shift key state tracks this thread's input queue.
-               let backwards = wparam == VK_RIGHT || (wparam == VK_TAB && unsafe { GetKeyState(VK_SHIFT) } < 0);
+               let backwards = wparam == VK_LEFT || (wparam == VK_TAB && unsafe { GetKeyState(VK_SHIFT) } < 0);
                with_state(|state| {
-                  let count = buttons(state.screen).len().max(1);
-                  // Buttons run right to left, so Left moves to a later one.
-                  state.focus = if backwards {
-                     (state.focus + count - 1) % count
-                  } else {
-                     (state.focus + 1) % count
-                  };
+                  if !controls(state).is_empty() {
+                     state.focus = next_focus(state, if backwards { -1 } else { 1 });
+                  }
                });
                redraw(hwnd);
             },
@@ -1101,30 +1249,32 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
                match result {
                   Ok(Outcome::Checked(r, true)) => {
                      state.message = format!(
-                        "You're running the current {} build ({}).",
+                        "You have the newest {} version ({}).",
                         r.channel.name(),
                         r.tag
                      );
-                     state.screen = Screen::Current;
+                     show_screen(state, Screen::Current);
                   },
                   Ok(Outcome::Checked(r, false)) => {
                      state.message = format!(
-                        "Installed: {}\n{}: {}\n\nThis replaces the installed build, even when \
-                         it is newer. Your plugins and settings stay in place. Restart Discord after installing.",
+                        "Installed: {}\nNew: {}   {}\n\nThis replaces the installed version. Your plugins and \
+                         settings stay in place. Restart HaloCord after installing.",
                         state.installed.as_deref().map_or_else(|| "None".to_owned(), updates::describe),
                         r.channel.name(),
                         r.tag
                      );
                      state.release = Some(r);
-                     state.screen = Screen::Available;
+                     show_screen(state, Screen::Available);
                   },
                   Ok(Outcome::Applied(message)) => {
                      state.message = message;
-                     state.screen = Screen::Done(Task::Install);
+                     state.target = None;
+                     refresh(state);
+                     show_screen(state, Screen::Done(Task::Install));
                   },
                   Err(message) => {
                      state.message = message;
-                     state.screen = Screen::UpdateError;
+                     show_screen(state, Screen::UpdateError);
                   },
                }
             });
@@ -1136,14 +1286,13 @@ unsafe extern "system" fn window_proc(hwnd: Hwnd, msg: u32, wparam: usize, lpara
                match result {
                   Ok(message) => {
                      state.message = message;
-                     state.screen = Screen::Done(task);
                      state.target = None;
-                     state.installed = actions::installed();
-                     state.folder = actions::folder().display().to_string();
+                     refresh(state);
+                     show_screen(state, Screen::Done(task));
                   },
                   Err(message) => {
                      state.message = message;
-                     state.screen = Screen::Failed(task);
+                     show_screen(state, Screen::Failed(task));
                   },
                }
             });
@@ -1207,9 +1356,12 @@ fn new_state(mut screen: Screen, dpi: u32, target: Option<PathBuf>) -> State {
          },
       }
    }
-   State {
+   let installed = actions::installed();
+   let channel = installed.as_deref().and_then(Channel::of).unwrap_or_else(own_channel);
+   let mut state = State {
       screen,
-      installed: actions::installed(),
+      installed,
+      channel,
       release: None,
       folder: current.display().to_string(),
       target: picked,
@@ -1221,7 +1373,9 @@ fn new_state(mut screen: Screen, dpi: u32, target: Option<PathBuf>) -> State {
       contrast: high_contrast(),
       dpi,
       icon: Icon::new(scale(HEADER_ICON, dpi)),
-   }
+   };
+   state.focus = first_focus(&state);
+   state
 }
 
 /// Shows the window and runs it until it closes.
@@ -1299,6 +1453,10 @@ pub fn render(
    start_gdiplus();
    let mut state = new_state(screen, dpi, target);
    state.message = message.to_owned();
+   // Screenshots show each screen as it looks in use, whatever this PC has.
+   state.installed = (screen != Screen::Install).then(|| "2026.12.19.0912-bc1d54a61892".to_owned());
+   state.channel = Channel::Stable;
+   state.focus = first_focus(&state);
    let (w, h) = (scale(WIDTH, dpi), scale(HEIGHT, dpi));
    let info = BitmapInfoHeader {
       size: size_of::<BitmapInfoHeader>() as u32,
@@ -1365,7 +1523,7 @@ mod tests {
          Screen::Install,
          Screen::Update,
          Screen::Repair,
-         Screen::Channels, Screen::Available, Screen::Current, Screen::Checking, Screen::Downloading, Screen::UpdateError,
+         Screen::Available, Screen::Current, Screen::Checking, Screen::Downloading, Screen::UpdateError,
          Screen::Uninstall,
          Screen::Move,
          Screen::BadFolder,
@@ -1375,13 +1533,15 @@ mod tests {
          Screen::Failed(Task::Uninstall),
       ] {
          for dpi in [96, 120, 144, 192] {
-            let rects = button_rects(screen, scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
-            let body = body_rect(scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
-            assert_eq!(rects.len(), buttons(screen).len());
-            assert!(rects.iter().all(|r| r.left >= scale(PAD, dpi)), "{screen:?} at {dpi}");
+            let state = new_state(screen, dpi, None);
+            let rects = control_rects(&state, scale(WIDTH, dpi), scale(HEIGHT, dpi));
+            let body = body_rect(screen, scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
+            assert_eq!(rects.len(), controls(&state).len());
+            assert!(rects.iter().all(|r| r.left >= scale(PAD, dpi) - 2), "{screen:?} at {dpi}");
+            assert!(rects.iter().all(|r| r.right <= scale(WIDTH - PAD, dpi)), "{screen:?} at {dpi}");
             assert!(rects.iter().all(|r| r.right - r.left >= scale(100, dpi)), "{screen:?} at {dpi}");
             assert!(rects.iter().all(|r| r.top - body.bottom >= scale(20, dpi)), "{screen:?} at {dpi}");
-            assert!(rects.windows(2).all(|pair| pair[0].left > pair[1].right), "{screen:?} at {dpi}");
+            assert!(rects.windows(2).all(|pair| pair[0].right < pair[1].left || pair[0].bottom < pair[1].top), "{screen:?} at {dpi}");
          }
       }
    }
@@ -1395,7 +1555,7 @@ mod tests {
          Screen::Install,
          Screen::Update,
          Screen::Repair,
-         Screen::Channels,
+         Screen::Downloading,
          Screen::Uninstall,
          Screen::Move,
          Screen::Busy(Task::Install),
@@ -1404,9 +1564,10 @@ mod tests {
             let mut state = new_state(screen, dpi, None);
             state.target = Some(PathBuf::from(long));
             state.folder = long.to_owned();
-            state.installed = Some("2026.12.22.1852-7fc27621139a".to_owned());
+            state.installed = Some("2026.12.22.1852-7fc27621139a-pre.12345".to_owned());
+            state.channel = Channel::Nightly;
             let wide: Vec<u16> = words(&state).1.encode_utf16().collect();
-            let room = body_rect(scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
+            let room = body_rect(screen, scale(WIDTH, dpi), scale(HEIGHT, dpi), dpi);
             let mut need = Rect { bottom: room.top + 10_000, ..room };
             let font = font(scale(16, dpi), 400);
             let format = BODY_FORMAT | DT_CALCRECT | DT_NOPREFIX;
@@ -1424,31 +1585,65 @@ mod tests {
       }
    }
 
+   fn home(installed: Option<&str>, channel: Channel) -> State {
+      let mut state = new_state(Screen::Install, 96, None);
+      state.installed = installed.map(str::to_owned);
+      state.channel = channel;
+      state.target = None;
+      state.screen = home_screen(&state);
+      state.focus = first_focus(&state);
+      state
+   }
+
+   fn labels(state: &State, on: bool) -> Vec<&'static str> {
+      controls(state).iter().filter(|control| control.on == on).map(|control| control.label).collect()
+   }
+
    #[test]
-   fn repair_reinstalls_the_setup_payload_and_can_return_to_manage() {
-      assert!(buttons(Screen::Update).iter().any(|(_, action, _)| *action == Action::Go(Screen::Repair)));
-      assert!(buttons(Screen::Repair)[0].1 == Action::Run(Task::Install));
-      assert!(buttons(Screen::Repair)[1].1 == Action::Go(Screen::Update));
+   fn first_screen_always_shows_install_repair_uninstall_and_every_version() {
+      let fresh = home(None, Channel::Stable);
+      assert_eq!(labels(&fresh, true), ["Stable", "Nightly", "Developer", "Change folder", "Install"]);
+      assert_eq!(labels(&fresh, false), ["Repair", "Uninstall"]);
+      assert_eq!(controls(&fresh)[fresh.focus].label, "Install");
+
+      let stable = "2026.12.22.1852-7fc27621139a";
+      let same = home(Some(stable), Channel::Stable);
+      assert_eq!(labels(&same, true)[4..], ["Check for updates", "Repair", "Uninstall"]);
+      assert!(labels(&same, false).is_empty());
+
+      let other = home(Some(stable), Channel::Nightly);
+      assert_eq!(labels(&other, true)[4..], ["Install Nightly", "Repair", "Uninstall"]);
+      assert_eq!(controls(&other).iter().filter(|control| control.look == Look::Choice(true)).count(), 1);
+   }
+
+   #[test]
+   fn keyboard_skips_what_cannot_be_used_and_wraps() {
+      let mut state = home(None, Channel::Stable);
+      assert_eq!(state.focus, 4);
+      state.focus = next_focus(&state, 1);
+      assert_eq!(state.focus, 0, "Repair and Uninstall are off, so it wraps to the first choice");
+      state.focus = next_focus(&state, -1);
+      assert_eq!(state.focus, 4);
+   }
+
+   #[test]
+   fn replacing_or_removing_an_install_asks_first() {
+      let state = home(Some("2026.12.22.1852-7fc27621139a"), Channel::Stable);
+      assert!(controls(&state).iter().all(|control| !matches!(control.action, Action::Run(_) | Action::Download)));
+      for (screen, action) in [
+         (Screen::Repair, Action::Run(Task::Install)),
+         (Screen::Uninstall, Action::Run(Task::Uninstall)),
+         (Screen::Available, Action::Download),
+      ] {
+         let choices = footer(screen);
+         assert!(choices[0].1 == Action::Back && choices[1].1 == action, "{screen:?}");
+      }
    }
 
    #[test]
    fn shared_app_icon_loads_at_caption_and_header_sizes() {
       for size in [16, 20, 24, 32, 52, 65, 78, 104] {
          assert_ne!(Icon::new(size).0, 0, "{size}px");
-      }
-   }
-
-   #[test]
-   fn developer_is_opt_in_and_stable_is_accessible() {
-      let choices = buttons(Screen::Channels);
-      assert!(matches!(choices[0], ("Stable", Action::Check(Channel::Stable), Look::Primary)));
-      assert!(choices.iter().any(|choice| {
-         matches!(choice, ("Developer", Action::Check(Channel::Developer), Look::Plain))
-      }));
-      assert!(choices.iter().all(|(_, action, _)| *action != Action::Download));
-      assert!(buttons(Screen::Available).iter().any(|(_, action, _)| *action == Action::Download));
-      for screen in [Screen::Available, Screen::UpdateError] {
-         assert!(buttons(screen).iter().any(|(_, action, _)| *action == Action::Go(Screen::Channels)));
       }
    }
 

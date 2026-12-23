@@ -24,6 +24,8 @@ $root = Join-Path $env:LOCALAPPDATA 'HaloCordBuilds'
 $current = Join-Path $root 'current.txt'
 $tagPattern = '^(halocord|nightly|developer)-[a-f0-9]{12}$'
 $files = @('HaloCordPhoenix.exe', 'phoenix.dll', 'version.txt')
+# Every HaloCord plugin. Builds before 23 December 2026 came without it.
+$pack = 'plugins.pack'
 
 function Assert-LocalPath([string]$Path) {
     if ((Test-Path -LiteralPath $Path) -and
@@ -122,9 +124,11 @@ function Install-Build($Release) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead($archive)
         try {
-            if ($zip.Entries.Count -ne $files.Count) { throw 'Unexpected archive contents.' }
+            $contents = $files
+            if ($zip.GetEntry($pack)) { $contents = $files + $pack }
+            if ($zip.Entries.Count -ne $contents.Count) { throw 'Unexpected archive contents.' }
             [void][IO.Directory]::CreateDirectory($tmp)
-            foreach ($name in $files) {
+            foreach ($name in $contents) {
                 $entry = $zip.GetEntry($name)
                 if (!$entry -or $entry.Length -lt 1 -or $entry.Length -gt 128MB) { throw "Invalid $name in the archive." }
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $tmp $name))
@@ -135,7 +139,7 @@ function Install-Build($Release) {
             $newBuild = !(Test-Path -LiteralPath $dest)
             if ($newBuild) { [IO.Directory]::Move($tmp, $dest) }
             else {
-                foreach ($name in $files) {
+                foreach ($name in $contents) {
                     $target = Join-Path $dest $name
                     Assert-LocalPath $target
                     if (!(Test-Path -LiteralPath $target -PathType Leaf) -or
@@ -153,7 +157,7 @@ function Install-Build($Release) {
     } finally {
         if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
         if (Test-Path -LiteralPath $tmp) {
-            foreach ($name in $files) {
+            foreach ($name in $files + $pack) {
                 $file = Join-Path $tmp $name
                 if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
             }
@@ -331,8 +335,8 @@ switch ($Action) {
             $dir = Get-BuildPath $Build
             if (!(Test-Path -LiteralPath $dir -PathType Container)) { throw 'This build is not installed.' }
             $selected = Read-Selection
-            foreach ($name in $files) { Assert-LocalPath (Join-Path $dir $name) }
-            foreach ($name in $files) {
+            foreach ($name in $files + $pack) { Assert-LocalPath (Join-Path $dir $name) }
+            foreach ($name in $files + $pack) {
                 $file = Join-Path $dir $name
                 if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
             }

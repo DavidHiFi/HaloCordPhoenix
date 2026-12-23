@@ -1,5 +1,4 @@
-//! The Plugin Catalog tab: the site's plugins and those of the repositories
-//! the user added, with their install buttons.
+//! The Plugin Catalog tab: HaloCord's plugins, with their install buttons.
 
 use std::collections::HashSet;
 
@@ -7,6 +6,7 @@ use phoenix_runtime::{
    repos::{
       self,
       Fetch,
+      HALOCORD,
       Repo,
    },
    update::{
@@ -29,8 +29,8 @@ use super::{
    matches_query,
 };
 
-/// The filters, the user's repositories, then the site's plugins and theirs
-/// as a grid of cards, each with its install button.
+/// The filters, any repository an older version added, then every plugin as a
+/// grid of cards, each with its install button.
 pub(super) fn render_tab(
    b: &Builder,
    root: RawDiv,
@@ -63,14 +63,6 @@ pub(super) fn render_tab(
    let mut actions = b.h_row(6.0, false);
    actions = b.push_button(
       actions,
-      "sunbird-catalog-add-repo",
-      "+ Repository",
-      BtnVariant::Secondary,
-      BtnSize::Small,
-      Action::AddRepository,
-   );
-   actions = b.push_button(
-      actions,
       "sunbird-catalog-refresh",
       "Refresh",
       BtnVariant::Secondary,
@@ -80,26 +72,27 @@ pub(super) fn render_tab(
    let (mut root, query) = super::page::toolbar(b, root, search, &[dropdown], actions);
 
    repos::fetch_all(false);
-   let added = repos::list();
+   let (own, added): (Vec<_>, Vec<_>) = repos::list()
+      .into_iter()
+      .partition(|repo| repo.url == HALOCORD);
    if !added.is_empty() {
       root = b.push_div(root, repositories(b, &added));
    }
-
-   let (root, official) = official_items(b, root);
-   let listed = added.iter().flat_map(|repo| {
+   let mut root = halocord_state(b, root, &own);
+   let more = more_items();
+   let listed = own.iter().chain(&added).flat_map(|repo| {
       match &repo.state {
          Fetch::Loaded(items) => items.as_slice(),
          Fetch::Unfetched | Fetch::Loading | Fetch::Failed(_) => &[],
       }
    });
-   let mut items = official.iter().chain(listed).peekable();
-   if items.peek().is_none() && official.is_empty() {
+   let mut items = listed.chain(&more).peekable();
+   if items.peek().is_none() {
       return root;
    }
 
    // A plugin counts as this entry's only when it came from the same
-   // catalog, so the official card of a plugin installed from a repository
-   // still offers the official one.
+   // catalog, so two catalogs that share a name each offer their own.
    let sources = repos::sources();
    let cards: Vec<super::RawDiv> = items
       .filter(|item| {
@@ -134,42 +127,47 @@ pub(super) fn render_tab(
    )
 }
 
-/// The site's plugins, or under `root` a card saying why there are none yet.
-/// One unreachable catalog leaves the others listed.
-fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
-   let catalog = update::catalog();
-   if matches!(catalog, Catalog::Unfetched) {
-      update::fetch_catalog();
+/// The older plugins the site still serves. They only add to HaloCord's list,
+/// so an unreachable site shows nothing.
+fn more_items() -> Vec<Listed> {
+   match update::catalog() {
+      Catalog::Loaded(items) => items,
+      Catalog::Unfetched => {
+         update::fetch_catalog();
+         Vec::new()
+      },
+      Catalog::Loading | Catalog::Failed(_) => Vec::new(),
    }
-   match catalog {
-      Catalog::Unfetched | Catalog::Loading => {
+}
+
+/// Under `root`, a card while HaloCord's list loads or when it did not.
+fn halocord_state(b: &Builder, root: RawDiv, own: &[Repo]) -> RawDiv {
+   match own.first().map(|repo| &repo.state) {
+      Some(Fetch::Unfetched | Fetch::Loading) => {
          let mut message = b.card(8.0, 14.0, 8.0, 0.18);
          message = b.push_div(
             message,
-            b.text_block(
-               "Fetching catalog...",
-               "Loading official plugins from assets.sunbird.tools.",
-            ),
+            b.text_block("Loading plugins...", "Getting the latest HaloCord plugin list."),
          );
-         (b.push_div(root, message), Vec::new())
+         b.push_div(root, message)
       },
-      Catalog::Failed(err) => {
+      Some(Fetch::Failed(err)) => {
          let mut message = b.card(8.0, 14.0, 8.0, 0.22);
          message = b.push_div(
             message,
             b.action_row(
                "sunbird-catalog-retry",
-               "Could not reach catalog",
-               &err,
-               "Retry",
+               "Could not load the plugin list",
+               &format!("Your installed plugins still work. {err}"),
+               "Try again",
                BtnVariant::Primary,
                BtnSize::Small,
                Action::RefreshCatalog,
             ),
          );
-         (b.push_div(root, message), Vec::new())
+         b.push_div(root, message)
       },
-      Catalog::Loaded(items) => (root, items),
+      Some(Fetch::Loaded(_)) | None => root,
    }
 }
 
@@ -180,8 +178,8 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
    card = b.push_div(
       card,
       b.text_block(
-         "Plugin Repositories",
-         "HaloCord Phoenix does not review plugins from these. Install only from people you trust.",
+         "Other plugin repositories",
+         "HaloCord does not check plugins from these. Remove any you do not trust.",
       ),
    );
    for (index, repo) in added.iter().enumerate() {
@@ -231,8 +229,8 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
 }
 
 /// A listed plugin's card: its name, description and note, and its install
-/// button over its desktop support and, for a repository's, a warning that
-/// it is not official.
+/// button over its desktop support and, for another repository's, a warning
+/// that it is not HaloCord's.
 fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    let mut desc = item.description.clone();
    let user_plugin = phoenix_runtime::is_user_plugin(&item.name);
@@ -260,7 +258,8 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
    }
 
    let compat = b.compat_badge(DesktopCompat::of(&item.name, &item.platform));
-   let unofficial = item.repo.as_deref().map(|repo| {
+   let other = item.repo.as_deref().filter(|repo| *repo != HALOCORD);
+   let unofficial = other.map(|repo| {
       let label = format!("Unofficial repository: {}", repos::label(repo));
       let chip = b.chip(&label, b.theme.danger, 0.16);
       // Without the styled line, the description carries the warning.

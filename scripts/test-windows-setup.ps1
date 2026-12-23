@@ -155,7 +155,7 @@ function Install-TestPortable {
     # Use the real payload just installed. Only GitHub's release metadata and
     # download are local fixtures, so nothing is published by the test.
     $payload=Join-Path $env:TEMP 'HaloCordPhoenix-Windows-x64.zip'
-    Compress-Archive -LiteralPath "$folder\HaloCordPhoenix.exe","$folder\phoenix.dll","$folder\version.txt" -DestinationPath $payload
+    Compress-Archive -LiteralPath "$folder\HaloCordPhoenix.exe","$folder\phoenix.dll","$folder\plugins.pack","$folder\version.txt" -DestinationPath $payload
     $digest=(Get-FileHash $payload).Hash.ToLowerInvariant()
     function Invoke-RestMethod {
         param($Uri,$TimeoutSec,$UserAgent)
@@ -210,6 +210,8 @@ if($wsh.CreateShortcut($shortcut).TargetPath -ne "$folder\HaloCordPhoenix.exe" -
    $wsh.CreateShortcut($updates).TargetPath -ne $setupCopy){throw 'Bad Start menu targets'}
 $loader="$folder\phoenix.dll"
 $hash=(Get-FileHash $loader).Hash
+$plugins="$folder\plugins.pack"
+$pluginHash=(Get-FileHash $plugins).Hash
 $version=Get-Content "$folder\version.txt" -Raw
 # None of these desktop requests may reach GitHub or change the install.
 # Exercise the shipped GUI executable through its unattended entry points.
@@ -236,8 +238,10 @@ Confirm-Stock
 'Verified stale, incomplete, concurrent and wrong-location updates leave the installation intact'
 [IO.File]::WriteAllText($loader,'damaged')
 [IO.File]::WriteAllText("$folder\version.txt",'damaged')
+[IO.File]::WriteAllText($plugins,'damaged')
 Invoke-Checked $setupCopy @('--repair')
-if((Get-FileHash $loader).Hash -ne $hash -or (Get-Content "$folder\version.txt" -Raw) -ne $version){throw 'Repair failed'}
+if((Get-FileHash $loader).Hash -ne $hash -or (Get-FileHash $plugins).Hash -ne $pluginHash -or
+   (Get-Content "$folder\version.txt" -Raw) -ne $version){throw 'Repair failed'}
 Confirm-Stock
 $personal="$folder\personal.txt"
 [IO.File]::WriteAllText($personal,'keep')
@@ -257,7 +261,7 @@ if($restored.TargetPath -ne $stockExe -or $restored.Arguments -ne '--start-minim
     throw 'Uninstall did not restore the redirected shortcut and arguments'
 }
 'Verified recovery of the redirected Discord shortcut'
-foreach($entry in $loader,$setupCopy,$apps,$shortcut,$updates){
+foreach($entry in $loader,$plugins,$setupCopy,$apps,$shortcut,$updates){
     if(Test-Path $entry){throw "Uninstall left $entry behind"}
 }
 if((Get-Content $personal -Raw) -ne 'keep'){throw 'Uninstall deleted personal data'}

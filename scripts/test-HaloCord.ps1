@@ -52,6 +52,8 @@ function New-Fixture([string]$Name,[switch]$Broken){
     foreach ($file in 'HaloCordPhoenix.exe',$loaderFile,'version.txt') {
         [IO.File]::WriteAllText((Join-Path $payload $file),"$Name $file")
     }
+    # Stable stands for a build from before Setup carried the plugins.
+    if ($Name -ne $stable) { [IO.File]::WriteAllText("$payload/plugins.pack","$Name plugins") }
     [IO.Compression.ZipFile]::CreateFromDirectory($payload,$archive)
     [pscustomobject]@{Path=$archive;Hash=(Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
         Bytes=(Get-Item -LiteralPath $archive).Length;Published='2026-12-20'}
@@ -121,6 +123,7 @@ try{
     Assert-Selected $stable
     & $tool install $nightly
     Assert-Selected $nightly
+    if ([IO.File]::ReadAllText("$builds/$nightly/plugins.pack") -cne "$nightly plugins") { throw 'The plugins were not installed' }
     & $tool install nightly
     Assert-Selected $nightly
     & $tool install developer
@@ -204,6 +207,7 @@ try{
         (Test-Path -LiteralPath "$builds/current.txt")) { throw 'Removal changed the saved choices' }
     & $tool use $nightly
     & $tool remove $nightly
+    if (Test-Path -LiteralPath "$builds/$nightly") { throw 'Removal left files behind' }
     Expect-Failure {& $tool run} 'Install or select'
     'Offline retry, repair report and removal checks passed. Saved choices survived.'
 } finally {

@@ -30,8 +30,8 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>
 "#;
 
-/// The payload: `HCP_PAYLOAD_DIR` holds the release `HaloCordPhoenix.exe`
-/// and `phoenix.dll`, and `SUNBIRD_VERSION` (what the loader was built with)
+/// The payload: `HCP_PAYLOAD_DIR` holds the release `HaloCordPhoenix.exe`,
+/// `phoenix.dll` and `plugins.pack` (from `scripts/pack-plugins.py`), and `SUNBIRD_VERSION` (what the loader was built with)
 /// becomes `version.txt`. Without it the files are empty, so `cargo test`
 /// and `cargo clippy` work, and the built Setup refuses to install.
 fn main() {
@@ -45,7 +45,7 @@ fn main() {
    println!("cargo:rerun-if-env-changed=SUNBIRD_VERSION");
    let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
    let payload = env::var_os("HCP_PAYLOAD_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
-   for name in ["HaloCordPhoenix.exe", "phoenix.dll"] {
+   for name in ["HaloCordPhoenix.exe", "phoenix.dll", "plugins.pack"] {
       let bytes = match &payload {
          Some(dir) => {
             let path = dir.join(name);

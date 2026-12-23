@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 # Capture the actual EXE on a disposable runner. Never capture the whole desktop.
-param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$OutputDir)
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$OutputDir,
+      [Parameter(Mandatory)][string]$Name)
 $ErrorActionPreference='Stop'
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows test only' }
 Add-Type -AssemblyName System.Drawing
@@ -14,10 +15,9 @@ public static class SetupWindow {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
 }
 "@
-foreach ($screen in 'first','channels') {
+foreach ($screen in $Name) {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     $params=@{FilePath=$Setup;PassThru=$true}
-    if ($screen -eq 'channels') { $params.ArgumentList='--check-updates' }
     $app=Start-Process @params
     try {
         $rect=New-Object SetupWindow+Rect
