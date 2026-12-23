@@ -28,6 +28,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -I tests/windows-compat/test_windows.py
           git -C candidate rev-parse HEAD | tee source.txt
           if [[ "$GITHUB_REF_NAME" == qa/windows-compat/pinned-* ]]; then
             cp candidate/web/discord.json windows.json

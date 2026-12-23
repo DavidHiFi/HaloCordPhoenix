@@ -1,0 +1,235 @@
+name: Windows channels
+on:
+  schedule:
+    - cron: '23 16 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        type: choice
+        description: Windows release channel
+        options: [nightly, stable, developer]
+        default: nightly
+        required: true
+      reviewed_sha:
+        type: string
+        description: Full 40-character SHA of the tested branch tip (required for Stable and Developer)
+permissions:
+  contents: read
+concurrency:
+  group: halocord-windows-channels
+  cancel-in-progress: false
+jobs:
+  source:
+    if: github.repository == 'DavidHiFi/HaloCordPhoenix' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      branch: ${{ steps.pick.outputs.branch }}
+      channel: ${{ steps.pick.outputs.channel }}
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel || 'nightly' }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          branch=live/all
+          case "$CHANNEL" in
+            nightly) ;;
+            stable)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              ;;
+            developer)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+              if [[ ! "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+                echo 'Enter the full 40-character SHA of the reviewed Developer commit.' >&2
+                exit 1
+              fi
+              ;;
+            *) echo 'Unknown release channel.' >&2; exit 1 ;;
+          esac
+          sha=$(gh api "$api/branches/$branch" --jq .commit.sha)
+          if [[ "$CHANNEL" == stable && "$REVIEWED_SHA" != "$sha" ]]; then
+            echo 'Stable requires the exact tested commit on live/all.' >&2
+            exit 1
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          # Older sources can overwrite Discord shortcuts. Never package those
+          # as a compatible ZIP, even if a scheduled build sees a source change.
+          gh api "$api/git/trees/$sha?recursive=1" --jq '.tree[].path' > paths.txt
+          for required in scripts/test-HaloCord.ps1 scripts/test-windows-setup.ps1 crates/setup/src/discord.rs; do
+            if ! grep -Fxq "$required" paths.txt; then
+              echo "This source predates the separate Windows install. Skipping $CHANNEL."
+              if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then exit 0; fi
+              exit 1
+            fi
+          done
+          prefix="$CHANNEL"
+          prior=
+          case "$CHANNEL" in
+            stable)
+              prefix=halocord
+              prior=$(gh api "$api/releases/latest" --jq .tag_name)
+              ;;
+            nightly)
+              prior=$(gh api "$api/releases?per_page=100" --jq '[.[] | select(.draft == false and .prerelease and (.tag_name|startswith("nightly-")))] | max_by(.published_at).tag_name // ""')
+              ;;
+            developer)
+              if [[ "$sha" != "$REVIEWED_SHA" ]]; then
+                echo "The reviewed Developer commit is no longer the tip of $branch." >&2
+                exit 1
+              fi
+              ;;
+          esac
+          tag="$prefix-${sha:0:12}"
+          if [[ "$CHANNEL" == developer ]]; then
+            existing=$(gh api "$api/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")
+            if [[ -n "$existing" ]]; then echo "Tag already exists: $tag"; exit 0; fi
+          fi
+          if [[ "$prior" == "$tag" ]]; then echo "Already published $tag"; exit 0; fi
+          if [[ -n "$prior" ]]; then
+            gh api "$api/compare/$prior...$sha" > diff.json
+            jq -e '.status == "ahead"' diff.json >/dev/null
+            if ! jq -e '(.files|length)>=300 or any(.files[]; .filename | test("^(crates/|plugins/|wit/|web/|scripts/|Cargo[.]|[.]cargo/|rust-toolchain)"))' diff.json >/dev/null; then
+              echo "No Windows source changes."
+              exit 0
+            fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  compatibility:
+    needs: source
+    if: needs.source.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - name: Verify both Windows packages from this release commit
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y brotli
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release -p sigscan
+          sh scripts/check-discord.sh windows-x86_64 target/release/sigscan
+  loader:
+    needs: [source, compatibility]
+    if: needs.source.outputs.sha != '' && needs.compatibility.result == 'success'
+    outputs:
+      version: ${{ steps.stamp.outputs.version }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.source.outputs.sha }}
+      - name: Stamp Setup and loader together
+        id: stamp
+        env:
+          CHANNEL: ${{ needs.source.outputs.channel }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version="$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y.%m.%d.%H%M)-${sha:0:12}"
+          case "$CHANNEL" in
+            nightly) version="$version-pre.$GITHUB_RUN_NUMBER" ;;
+            developer) version="$version-dev.$GITHUB_RUN_NUMBER" ;;
+          esac
+          echo "SUNBIRD_VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --locked --release -p phoenix-loader -p phoenix-inject
+      - name: Build HaloCordPhoenix-Setup.exe around the launcher and loader
+        run: |
+          mkdir -p payload
+          cp target/release/phoenix.dll target/release/HaloCordPhoenix.exe payload/
+          HCP_PAYLOAD_DIR="$PWD/payload" cargo build --locked --release -p halocord-setup
+          printf '%s' "$SUNBIRD_VERSION" > payload/version.txt
+      - name: Check the portable installer and package the same build
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/test-HaloCord.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          powershell -NoProfile -File scripts/test-HaloCord.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path payload/* -DestinationPath target/release/HaloCordPhoenix-Windows-x64.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: setup
+          path: |
+            target/release/HaloCordPhoenix-Setup.exe
+            target/release/HaloCordPhoenix-Windows-x64.zip
+          if-no-files-found: error
+      - run: cargo test --locked --release -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop
+      - name: Verify install, repair and removal alongside regular Discord
+        shell: pwsh
+        run: |
+          $discord = Join-Path $env:RUNNER_TEMP 'DiscordSetup.exe'
+          curl.exe -q -fsSL --proto '=https' --proto-redir '=https' --max-time 150 'https://discord.com/api/download?platform=win&arch=x64' -o $discord
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/test-windows-setup.ps1 -Setup "$PWD/target/release/HaloCordPhoenix-Setup.exe" -DiscordSetup $discord -Launch
+  publish:
+    needs: [source, compatibility, loader]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish tested Setup and verify the public download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.source.outputs.branch }}
+          CHANNEL: ${{ needs.source.outputs.channel }}
+          TAG: ${{ needs.source.outputs.tag }}
+          SHA: ${{ needs.source.outputs.sha }}
+          VERSION: ${{ needs.loader.outputs.version }}
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          asset=HaloCordPhoenix-Setup.exe
+          portable=HaloCordPhoenix-Windows-x64.zip
+          gh run download "$GITHUB_RUN_ID" --name setup --dir package
+          test -s "package/$asset"
+          hash=$(sha256sum "package/$asset" | cut -d' ' -f1)
+          test -s "package/$portable"
+          ziphash=$(sha256sum "package/$portable" | cut -d' ' -f1)
+          current_sha=$(gh api "$api/branches/$BRANCH" --jq .commit.sha)
+          if [[ "$current_sha" != "$SHA" ]]; then
+            echo "Source moved. Skipping the stale build."
+            exit 0
+          fi
+          options=(--prerelease --latest=false)
+          switch_channels='between Stable, Nightly and Developer'
+          case "$CHANNEL" in
+            stable) options=(--latest) ;;
+          esac
+          printf 'Run %s and choose Install. Open HaloCord from Start. Discord controls access to Phoenix. Open HaloCord Updates to switch %s.\n\nSHA-256\n\n    %s  %s\n    %s  %s\n' "$asset" "$switch_channels" "$hash" "$asset" "$ziphash" "$portable" > notes.md
+          gh release create "$TAG" "package/$asset" "package/$portable" --target "$SHA" --title "HaloCord · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
+          curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$portable" -o public.zip
+          cmp "package/$portable" public.zip
+          curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/$asset" -o public.exe
+          cmp "package/$asset" public.exe
+          if [[ "$CHANNEL" == stable ]]; then
+            test "$(gh api "$api/releases/latest" --jq .tag_name)" = "$TAG"
+          elif [[ "$CHANNEL" == developer ]]; then
+            digest=$(gh api "$api/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$asset\") | .digest")
+            test "$digest" = "sha256:$hash"
+          fi
