@@ -32,6 +32,8 @@ use crate::{
       Subcommand,
       SubcommandKind,
    },
+   local,
+   local_marks,
    wasm::{
       Guest,
       bindings::sunbird::plugin::{
@@ -449,8 +451,9 @@ fn named(name: &str) -> Option<(String, Vec<String>)> {
    Some((normalize_name(&command)?, path))
 }
 
-/// Runs the wasm slash command `name` with `input` in `channel`, toasting its
-/// reply or why `input` doesn't fit; `None` when no wasm plugin registered it.
+/// Runs the wasm slash command `name` with `input` in `channel`, showing its
+/// reply there or toasting why `input` doesn't fit; `None` when no wasm plugin
+/// registered it.
 #[must_use]
 pub fn run(name: &str, input: Input<'_>, channel: Option<u64>) -> Option<CommandOutcome> {
    let (clean, path) = named(name)?;
@@ -478,6 +481,7 @@ pub fn run(name: &str, input: Input<'_>, channel: Option<u64>) -> Option<Command
       },
    };
    let place = place(channel);
+   let guild = place.guild;
    let (tx, rx) = mpsc::sync_channel(1);
    session.run(Box::new(move |accessor, instance| {
       Box::pin(async move {
@@ -515,20 +519,55 @@ pub fn run(name: &str, input: Input<'_>, channel: Option<u64>) -> Option<Command
                }
             },
          };
-         let _ = tx.send(result.as_ref().ok().cloned());
+         let send = match result.as_ref() {
+            // Shown from here, so a reply that takes longer than the caller
+            // waits still arrives.
+            Ok(Outcome::Reply(text)) => {
+               reply(&command.plugin, channel, guild, text);
+               None
+            },
+            Ok(Outcome::Send(text)) if !text.is_empty() => Some(text.clone()),
+            Ok(_) | Err(_) => None,
+         };
+         if let Err(mpsc::SendError(Some(text))) = tx.send(send) {
+            reply(&command.plugin, channel, guild, &unsent(&clean, &text));
+         }
          result.map(|_| ())
       })
    }));
-   Some(match rx.recv_timeout(COMMAND_TIMEOUT).ok().flatten() {
-      Some(Outcome::Send(text)) if !text.is_empty() => CommandOutcome::Send(text),
-      Some(Outcome::Reply(reply)) => {
-         if !reply.is_empty() {
-            crate::toast(&reply);
-         }
-         CommandOutcome::Nothing
-      },
-      Some(Outcome::None | Outcome::Send(_)) | None => CommandOutcome::Nothing,
-   })
+   Some(
+      rx.recv_timeout(COMMAND_TIMEOUT)
+         .ok()
+         .flatten()
+         .map_or(CommandOutcome::Nothing, CommandOutcome::Send),
+   )
+}
+
+/// Shows `text` in `channel` as a message only the user sees, from `plugin`,
+/// or in a toast where no message can be shown.
+fn reply(plugin: &str, channel: Option<u64>, guild: Option<u64>, text: &str) {
+   if text.is_empty() {
+      return;
+   }
+   let shown = channel.and_then(|channel| {
+      let id = local::add(&channel.to_string(), text, &local::Options {
+         author:   plugin,
+         guild_id: guild.map(|guild| guild.to_string()).as_deref(),
+         embeds:   serde_json::from_str("[]").ok()?,
+      })?;
+      // Keeps Discord from sending requests about a message it doesn't have.
+      local_marks::mark(plugin, channel, id.parse().ok()?);
+      Some(())
+   });
+   if shown.is_none() {
+      crate::toast(text);
+   }
+}
+
+/// What the user is told when `/name` answers after Discord stopped waiting
+/// for the text to send.
+fn unsent(name: &str, text: &str) -> String {
+   format!("/{name} took too long, so this was not sent:\n{text}")
 }
 
 fn place(channel: Option<u64>) -> Place {
@@ -632,6 +671,13 @@ pub fn suggest(
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn a_late_message_is_given_back_to_the_user() {
+      let told = unsent("shrug", "hello");
+      assert!(told.starts_with("/shrug "));
+      assert!(told.ends_with("\nhello"));
+   }
 
    fn option(name: &str, kind: commands::OptionKind) -> commands::CommandOption {
       commands::CommandOption {
