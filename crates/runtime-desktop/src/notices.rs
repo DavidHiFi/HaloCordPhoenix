@@ -25,6 +25,7 @@ use std::{
 };
 
 use phoenix_runtime::Corner;
+use phoenix_themes::Color;
 
 use crate::gpui::{
    self,
@@ -36,7 +37,10 @@ use crate::gpui::{
    argb_to_hsla,
    gpui_px,
 };
-use crate::window::NoticeMotion;
+use crate::{
+   mana_theme::SunbirdPalette,
+   window::NoticeMotion,
+};
 
 pub const DURATION: Duration = Duration::from_secs(5);
 
@@ -516,8 +520,8 @@ unsafe fn card_press(
 /// Ends `header` with a plain `×` that closes banner `id`, light enough to keep
 /// the header as tall as its text.
 fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
-   let muted = crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().text_muted);
-   let mut cross = text("\u{d7}", muted, 20.0)?;
+   let color = body_text(&crate::mana_theme::sunbird_palette());
+   let mut cross = text("\u{d7}", color, 20.0)?;
    gpui::style_div(&mut cross, |s| {
       s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
@@ -533,7 +537,7 @@ fn waiting_pill(waiting: usize) -> Option<RawDiv> {
    let pal = crate::mana_theme::sunbird_palette();
    let mut pill = text(
       &format!("+{waiting} more"),
-      crate::mana_theme::color_to_argb(pal.text_muted),
+      body_text(&pal),
       12.0,
    )?;
    gpui::style_div(&mut pill, |s| {
@@ -556,17 +560,36 @@ fn blur() -> Option<f32> {
    (blur > 0 && gpui::can_blur()).then(|| f32::from(blur))
 }
 
-/// Banners sit on the theme's darkest base, as Discord's own popouts do,
-/// rather than its raised surface, which reads as gray against dark themes.
-/// Over a blur it is see-through.
-fn surface(opacity: u8) -> [f32; 4] {
-   let full = if blur().is_some() {
-      f32::from(crate::window::load().notice_opacity) / 100.0
-   } else {
-      0.98
+/// `share` of the way from `from` to `to`.
+fn mix(from: Color, to: Color, share: f32) -> Color {
+   let step = |from: u8, to: u8| {
+      (f32::from(to) - f32::from(from))
+         .mul_add(share, f32::from(from))
+         .round() as u8
    };
-   let alpha = full * f32::from(opacity) / 100.0;
-   crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().bg_code, Some(alpha))
+   Color::rgb(step(from.r, to.r), step(from.g, to.g), step(from.b, to.b))
+}
+
+/// Solid banners sit on the theme's darkest base, as Discord's own popouts do.
+/// Over a blur that base would only darken what is behind, which looks like
+/// flat paint on a dark theme, so glass takes a lighter tint.
+fn surface(opacity: u8) -> [f32; 4] {
+   /// How far the tint goes from the darkest base to the edge's colour.
+   const LIFT: f32 = 0.6;
+   let pal = crate::mana_theme::sunbird_palette();
+   let (tint, full) = if blur().is_some() {
+      let full = f32::from(crate::window::load().notice_opacity) / 100.0;
+      (mix(pal.bg_code, pal.border, LIFT), full)
+   } else {
+      (pal.bg_code, 0.98)
+   };
+   crate::mana_theme::color_to_hsla(tint, Some(full * f32::from(opacity) / 100.0))
+}
+
+/// A banner's small text, brighter than the theme's quiet text so it reads
+/// over whatever the glass shows.
+fn body_text(pal: &SunbirdPalette) -> u32 {
+   crate::mana_theme::color_to_argb(mix(pal.text_muted, pal.text, 0.5))
 }
 
 /// How Discord's own pop-up cards are drawn to match the banners.
@@ -677,8 +700,12 @@ fn banner(slot: usize, card: &Card) -> Option<RawDiv> {
       s.length(s.at.min_size[0], gpui_px(0.0));
       s.float(s.at.flex_shrink, 1.0);
    });
-   let body = notice.body.as_deref().unwrap_or_default();
-   words = gpui::push_div(words, gpui::text_block(&notice.title, body)?);
+   words = gpui::push_div(words, gpui::text_block(&notice.title, "")?);
+   if let Some(body) = notice.body.as_deref().filter(|body| !body.is_empty()) {
+      let mut body = text(body, body_text(&pal), 14.0)?;
+      gpui::style_div(&mut body, |s| s.length(s.at.padding[0], gpui_px(4.0)));
+      words = gpui::push_div(words, body);
+   }
    let mut heading = gpui::h_row(8.0, true)?;
    gpui::style_div(&mut heading, |s| s.set(s.at.align_items, ALIGN_START));
    // The heading spreads its children apart, so a picture goes in a row of its
@@ -907,6 +934,15 @@ fn stack(corner: Corner, cards: &[Card], waiting: usize, first: usize) -> Option
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn a_mix_runs_between_its_colours() {
+      let (dark, edge) = (Color::rgb(17, 17, 27), Color::rgb(69, 71, 90));
+      assert_eq!(mix(dark, edge, 0.0), dark);
+      assert_eq!(mix(dark, edge, 1.0), edge);
+      assert_eq!(mix(edge, dark, 1.0), dark);
+      assert_eq!(mix(dark, edge, 0.5), Color::rgb(43, 44, 59));
+   }
 
    #[test]
    fn motion_eases_from_shut_to_open() {
