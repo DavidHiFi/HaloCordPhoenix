@@ -6,9 +6,13 @@
 //! `launcher.conf`, which the launchers read with `/bin/sh`.
 
 use std::{
-   path::PathBuf,
+   path::{
+      Path,
+      PathBuf,
+   },
    sync::{
       Mutex,
+      OnceLock,
       PoisonError,
    },
 };
@@ -364,8 +368,20 @@ static CURRENT: Mutex<Option<WindowConfig>> = Mutex::new(None);
 /// Keeps saves in order across save threads.
 static SAVE: Mutex<()> = Mutex::new(());
 
+/// Sunbird's home, known before the runtime's state is.
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// Remembers where the settings are, for what Discord draws before the runtime
+/// is up, such as its startup screen.
+pub fn remember_home(home: &Path) {
+   let _ = HOME.set(home.to_owned());
+}
+
 fn path() -> Option<PathBuf> {
-   phoenix_runtime::state().map(|state| state.home.join("window.conf"))
+   HOME
+      .get()
+      .or_else(|| phoenix_runtime::state().map(|state| &state.home))
+      .map(|home| home.join("window.conf"))
 }
 
 fn load_from_disk() -> WindowConfig {
@@ -382,11 +398,13 @@ fn load_from_disk() -> WindowConfig {
 
 /// The saved settings, or the defaults when there are none yet.
 pub fn load() -> WindowConfig {
-   CURRENT
-      .lock()
-      .unwrap_or_else(PoisonError::into_inner)
-      .get_or_insert_with(load_from_disk)
-      .clone()
+   let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
+   // Defaults read before the file's place is known must not stick: they would
+   // put Discord's icon back on the shortcuts and be saved over the real ones.
+   if current.is_none() && path().is_none() {
+      return WindowConfig::default();
+   }
+   current.get_or_insert_with(load_from_disk).clone()
 }
 
 /// Changes the settings, applies them to the open windows and saves them,
@@ -507,6 +525,18 @@ mod tests {
       Unfocused,
       WindowConfig,
    };
+
+   #[test]
+   fn defaults_read_too_early_do_not_stick() {
+      assert_eq!(super::load(), WindowConfig::default());
+      let home = std::env::temp_dir().join(format!("sunbird-window-{}", std::process::id()));
+      std::fs::create_dir_all(&home).unwrap();
+      std::fs::write(home.join("window.conf"), "icon=mocha\n").unwrap();
+      super::remember_home(&home);
+      let icon = super::load().icon;
+      std::fs::remove_dir_all(&home).unwrap();
+      assert_eq!(icon, Icon::Mocha);
+   }
 
    #[test]
    fn missing_file_means_defaults() {

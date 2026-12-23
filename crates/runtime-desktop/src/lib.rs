@@ -525,6 +525,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    // Before Discord reads its sign-in pointers, so a torn write from a crash
    // can't start it signed out.
    session_guard::install(home);
+   // Before Discord draws its startup screen, whose spinner reads them.
+   window::remember_home(home);
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
