@@ -1,7 +1,7 @@
 name: temp-build
 on:
   push:
-    branches: ["live/**", "swarm/**"]
+    branches: ["live/**", "swarm/**", "rename/**"]
 permissions:
   contents: read
 jobs:
@@ -25,12 +25,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Stamp the loader and Setup with the same commit
+        run: |
+          version="$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y.%m.%d.%H%M)-${GITHUB_SHA:0:12}"
+          echo "SUNBIRD_VERSION=$version" >> "$GITHUB_ENV"
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --locked --release -p phoenix-loader
+      - run: cargo build --locked --release -p phoenix-loader -p phoenix-inject
+      - name: Build HaloCordPhoenix-Setup.exe with every plugin inside
+        env:
+          # The loader inside carries its run number, and Setup must record the
+          # same version or its updater keeps asking for a restart.
+          SUNBIRD_VERSION: ${{ env.SUNBIRD_VERSION }}-pre.${{ github.run_number }}
+          SUNBIRD_PRERELEASE: ""
+        run: bash scripts/build-setup.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: loader
           path: target/release/phoenix.dll
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: launcher
+          path: target/release/HaloCordPhoenix.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: setup
+          path: target/release/HaloCordPhoenix-Setup.exe
           if-no-files-found: error
   tests:
     runs-on: windows-latest
@@ -46,4 +67,4 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo test --locked --release -p phoenix-themes -p phoenix-runtime-desktop -p phoenix-runtime
+      - run: cargo test --no-fail-fast --locked --release -p phoenix-themes -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop

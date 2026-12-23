@@ -86,6 +86,8 @@ pub(super) fn render_tab(
 
    let (root, query) =
       super::page::toolbar(b, root, search, &dropdowns, toolbar_actions(b));
+   #[cfg(windows)]
+   let root = b.push_div(root, user_plugins_card(b));
 
    let mut kept: Vec<(String, &PluginInfo)> = plugins
       .iter()
@@ -115,6 +117,27 @@ pub(super) fn render_tab(
    // A to Z by the name on the card, as Vencord sorts its list.
    kept.sort_by_cached_key(|(title, plugin)| (title.to_lowercase(), plugin.name.clone()));
    let total = kept.len();
+   // This is a built-in action, not a downloadable WASM. Surface it for
+   // searches without adding a phantom plugin to the installed count.
+   #[cfg(windows)]
+   let root = if !query.trim().is_empty()
+      && ui.filter == PluginFilter::All
+      && ui.source_filter.is_none()
+      && ui.developer_filter.is_none()
+      && matches_query(
+         "multi-instance",
+         &[Some("multi client second client another account Discord Web")],
+         &query,
+      )
+   {
+      let result = b.push_div(root, super::general::second_client_card(b));
+      if total == 0 {
+         return result;
+      }
+      result
+   } else {
+      root
+   };
    let empty = if plugins.is_empty() {
       "Open Plugin Catalog to install plugins."
    } else {
@@ -294,6 +317,36 @@ pub(super) fn open_folder() {
       return;
    };
    std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
+}
+
+#[cfg(windows)]
+pub(super) fn open_user_folder() {
+   let Some(dir) = phoenix_runtime::state().map(phoenix_runtime::State::userplugins_dir) else {
+      return;
+   };
+   std::thread::spawn(move || crate::gpui_theme::open_dir(&dir));
+}
+
+#[cfg(windows)]
+fn user_plugins_card(b: &Builder) -> RawDiv {
+   let card = b.push_div(
+      b.card(8.0, 12.0, 10.0, 0.22),
+      b.text_block(
+         "User plugins",
+         "Copy compiled HaloCord .wasm plugins into this profile's folder. Restart \
+          Discord, then turn them on in Plugins. To update or remove one, replace or delete its \
+          file and restart again.",
+      ),
+   );
+   let button = b.push_button(
+      b.h_row(0.0, false),
+      "sunbird-user-plugins-folder",
+      "Open user plugins folder",
+      BtnVariant::Secondary,
+      BtnSize::Small,
+      Action::OpenUserPluginsFolder,
+   );
+   b.push_div(card, button)
 }
 
 /// The install buttons, the folder button and the bulk switches beside the

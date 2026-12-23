@@ -300,6 +300,10 @@ pub fn start() {
       log::info!("halocord update: not the launcher's loader, updates are off");
       return;
    }
+   if crate::windows_updates::by_setup() {
+      log::info!("halocord update: Setup installed this HaloCord and updates it");
+      return;
+   }
    let spawned = std::thread::Builder::new()
       .name("halocord-update".to_owned())
       .spawn(|| {
@@ -354,6 +358,12 @@ fn confirm() {
 /// Checks the feed: a press (`manual`) toasts what it found. A newer build
 /// installs when automatic installs are on, else waits for a press.
 pub fn check(manual: bool) {
+   if crate::windows_updates::by_setup() {
+      if manual {
+         crate::windows_updates::manual();
+      }
+      return;
+   }
    if BUSY.swap(true, Ordering::AcqRel) {
       if manual {
          phoenix_ui_desktop::toast("HaloCord is already checking for updates.");

@@ -66,6 +66,7 @@ mod platform;
 mod plugin_platform;
 pub mod remote;
 pub mod repos;
+pub mod shipped;
 pub mod store;
 pub mod traffic;
 pub mod update;
@@ -180,6 +181,8 @@ pub enum Error {
    PluginGist { url: String, found: usize },
    #[error("{name}: plugin files are .js or .wasm files")]
    PluginFile { name: String },
+   #[error("{name}: move its component out of userplugins and restart first")]
+   UserPlugin { name: String },
    #[error("{name}: the download is a web page, not a plugin")]
    PluginPage { name: String },
    #[error("{name}: the download is JSON data, not a plugin")]
@@ -867,6 +870,21 @@ pub fn plugins() -> Vec<PluginInfo> {
    plugins
 }
 
+/// Whether the plugin was loaded directly from the user's plugin folder.
+#[must_use]
+pub fn is_user_plugin(name: &str) -> bool {
+   wasm::host().is_some_and(|host| host.is_user_plugin(name))
+}
+
+fn reserve_managed_name(name: &str) -> Result<(), Error> {
+   if wasm::host().is_some_and(|host| host.user_plugin_conflicts(name)) {
+      return Err(Error::UserPlugin {
+         name: name.to_owned(),
+      });
+   }
+   Ok(())
+}
+
 /// The settings each plugin defined the last time it ran, in Sunbird's
 /// home, so a plugin that is off (and therefore never starts) can still
 /// show and change its settings. Defaults in the saved controls stand in
@@ -1129,6 +1147,8 @@ fn add(
    origin: &str,
    repo: Option<&str>,
 ) -> Result<installer::Installed, Error> {
+   let _guard = initial_plugins::file_lock();
+   reserve_managed_name(&name)?;
    // A reinstall keeps the user's yes to its native code (only an uninstall
    // forgets it), so a rebuilt copy dropped in doesn't ask again.
    native::pin(&name);
@@ -1136,7 +1156,7 @@ fn add(
    if bytes.starts_with(WASM_MAGIC) {
       {
          let replaced = installer::Replaced::of(previous.as_ref(), wasm::version_of(&bytes));
-         save_wasm(&name, bytes)?;
+         save_wasm_locked(&name, bytes)?;
          repos::record(&name, repo);
          return Ok(installer::Installed { name, replaced });
       }
@@ -1148,7 +1168,7 @@ fn add(
    })?;
    installer::check(&name, &source)?;
    let replaced = installer::Replaced::of(previous.as_ref(), Header::from(source.as_str()).version);
-   save_source(&name, source)?;
+   save_source_locked(&name, source, true)?;
    repos::record(&name, repo);
    Ok(installer::Installed { name, replaced })
 }
@@ -1161,6 +1181,7 @@ pub fn save_wasm(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
 }
 
 fn save_wasm_locked(name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+   reserve_managed_name(name)?;
    let state = STATE.get().ok_or(Error::NotStarted)?;
    let host = wasm::host().ok_or(Error::Wasm(wasm::WasmError::NotStarted))?;
    let dir = state.plugins_dir();
@@ -1195,6 +1216,7 @@ pub fn save_source(name: &str, source: String) -> Result<(), Error> {
 }
 
 fn save_source_locked(name: &str, source: String, enable_new: bool) -> Result<(), Error> {
+   reserve_managed_name(name)?;
    let state = STATE.get().ok_or(Error::NotStarted)?;
    let dir = state.plugins_dir();
    let file = dir.join(format!("{name}.js"));
@@ -1272,6 +1294,7 @@ pub fn uninstall(name: &str) -> Result<Uninstalled, Error> {
 
 fn remove_installed(name: &str) -> Result<Uninstalled, Error> {
    let _guard = initial_plugins::file_lock();
+   reserve_managed_name(name)?;
    let state = STATE.get().ok_or(Error::NotStarted)?;
    initial_plugins::finish_pending(&state.home, name)?;
    update::discard_staged(&state.home, name)?;
@@ -1401,6 +1424,13 @@ pub fn start_hooked(
       }
    }
    js.retain(|(name, _)| !components.contains_key(name));
+   let bundled_js_names = if cfg!(windows) {
+      js.iter()
+         .map(|(name, _)| name.to_ascii_lowercase())
+         .collect()
+   } else {
+      BTreeSet::new()
+   };
    #[allow(unused_mut, reason = "iOS has no wasm plugins to add")]
    let mut plugins = js::load_plugins(state, js)?;
    match wasm::start(&state.home) {
@@ -1410,6 +1440,9 @@ pub fn start_hooked(
             &state.choices_path(),
             components,
          ));
+         if cfg!(windows) {
+            plugins.extend(host.load_user_plugins(state, bundled_js_names));
+         }
       },
       Err(err) => log::error!("wasm plugins are off: {err}"),
    }
@@ -1441,6 +1474,10 @@ impl State {
 
    pub fn plugins_dir(&self) -> PathBuf {
       self.home.join("plugins")
+   }
+
+   pub fn userplugins_dir(&self) -> PathBuf {
+      self.home.join("userplugins")
    }
 }
 

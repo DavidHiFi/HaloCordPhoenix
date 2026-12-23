@@ -1,0 +1,25 @@
+name: Second client on Windows
+on:
+  push:
+    branches: ["swarm/multi20*", "live/**", "main"]
+    paths:
+      - "crates/paths/**"
+      - "scripts/smoke-multi-window.ps1"
+      - ".github/workflows/second-client.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 test --locked -p halocord-paths
+      - run: cargo +1.100.1 build --release --locked -p halocord-paths --bin second-client
+      - name: Open and reopen a clean Discord Web window
+        shell: pwsh
+        run: ./scripts/smoke-multi-window.ps1 -Exe ./target/release/second-client.exe

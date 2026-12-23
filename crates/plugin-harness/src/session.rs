@@ -155,8 +155,8 @@ impl Session {
       };
       let names = String::from_utf8_lossy(&read(&paths.events)?).into_owned();
       let (receive, taken, registry) = gateway(&paths.stand_in, &names)?;
-      let files = env::temp_dir().join(format!("sunbird-harness-{}", std::process::id()));
-      let home = files.join("sunbird");
+      let files = env::temp_dir().join(format!("halocord-harness-{}", std::process::id()));
+      let home = files.join("halocord");
       // The runtime looks for the account's cache before it asks the platform.
       let store = files.join("store").join(ACCOUNT.to_string());
       let made = |source| {

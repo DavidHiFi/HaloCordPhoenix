@@ -95,7 +95,7 @@ fn spec() -> PageModalSpec {
          ModalSection::Text {
             title: None,
             text:  "HaloCord is running inside Discord. Choose how it starts; you can change this \
-                    any time in User Settings -> HaloCord -> General."
+                    any time in User Settings -> HaloCord Settings -> General."
                .to_owned(),
          },
          switch(
@@ -107,8 +107,8 @@ fn spec() -> PageModalSpec {
          ),
          switch(
             "sunbird-onboard-auto-update",
-            "Auto-update HaloCord on launch",
-            "Download the newest HaloCord loader each time the launcher starts Discord.",
+            "Check for updates automatically",
+            "Check plugins on launch. Windows installs made with Setup also ask before updating HaloCord.",
             config.auto_update,
             |config, on| config.auto_update = on,
          ),

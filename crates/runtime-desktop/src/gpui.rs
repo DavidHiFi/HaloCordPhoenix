@@ -50,6 +50,7 @@ use phoenix_sigs::{
 mod catalog;
 mod chrome;
 mod general;
+mod status;
 pub mod hosted;
 mod markup;
 mod page;
@@ -521,7 +522,9 @@ pub fn selected_tab() -> Tab {
 }
 
 pub fn select_tab(tab: Tab) {
-   UI_STATE.lock().unwrap_or_else(PoisonError::into_inner).tab = tab;
+   let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+   ui.health = None;
+   ui.tab = tab;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -542,6 +545,7 @@ enum OpenMenu {
 
 #[derive(Clone)]
 struct UiState {
+   health:              Option<std::sync::Arc<status::Snapshot>>,
    tab:                 Tab,
    filter:              PluginFilter,
    open_menu:           OpenMenu,
@@ -569,6 +573,7 @@ impl Default for UiState {
    fn default() -> Self {
       Self {
          tab:                 Tab::General,
+         health:              None,
          filter:              PluginFilter::All,
          open_menu:           OpenMenu::None,
          source_filter:       None,
@@ -604,6 +609,9 @@ pub fn open_sunbird_settings(plugin: Option<&str>) {
 
 #[derive(Clone)]
 enum Action {
+   Health,
+   #[cfg(windows)]
+   SecondClient,
    SetTab(Tab),
    SetFilter(PluginFilter),
    ToggleFilterMenu,
@@ -656,7 +664,6 @@ enum Action {
    InstallCatalog(String),
    /// A plugin a repository lists: the repository's index URL and the name.
    InstallFromRepo(String, String),
-   AddRepository,
    RemoveRepository(String),
    ToggleTheme(String),
    ImportThemeFile,
@@ -671,6 +678,8 @@ enum Action {
    ThemeCode(String),
    OpenThemesFolder,
    OpenPluginsFolder,
+   #[cfg(windows)]
+   OpenUserPluginsFolder,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
    /// A Theme Marketplace button.
@@ -748,6 +757,10 @@ unsafe fn switch_callback(
          },
          Action::SetStartupSetting(set) => {
             crate::config::update(|config| set(config, on));
+            #[cfg(windows)]
+            if !crate::config::load().auto_update {
+               crate::windows_updates::disabled();
+            }
             // The login entry is the registry or a file, so it is written off
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
@@ -835,6 +848,27 @@ unsafe extern "C" fn button_callback(
 fn run(action: Action, window: *mut c_void, app: *mut c_void) {
    let _ = std::panic::catch_unwind(move || {
       match action {
+         #[cfg(windows)]
+         Action::SecondClient => {
+            if std::thread::Builder::new()
+               .name("halocord-second-client".into())
+               .spawn(|| {
+                  if let Err(why) = halocord_paths::second_client::open(false) {
+                     phoenix_ui_desktop::toast(why);
+                  }
+               })
+               .is_err()
+            {
+               phoenix_ui_desktop::toast("Couldn't start the second client. Try again.");
+            }
+         },
+         Action::Health => {
+            let snapshot = std::sync::Arc::new(status::Snapshot::capture());
+            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
+            ui.tab = Tab::General;
+            ui.open_menu = OpenMenu::None;
+            ui.health = Some(snapshot);
+         },
          Action::SetTab(tab) => {
             select_tab(tab);
          },
@@ -899,7 +933,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::HaloCordUpdate(step) => general::run_halocord_step(step),
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
-         Action::CheckUpdates => update::check_now(),
+         Action::CheckUpdates => crate::check_updates(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
          Action::ResetNativeAutoAllow => {
@@ -919,7 +953,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             update::fetch_catalog();
             phoenix_runtime::repos::fetch_all(true);
          },
-         Action::AddRepository => open_add_repository(),
          Action::RemoveRepository(url) => {
             if let Err(err) = phoenix_runtime::repos::remove(&url) {
                log::warn!("sunbird settings: remove repository {url}: {err}");
@@ -972,6 +1005,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
          Action::Store(step) => theme_store::run(step),
+         #[cfg(windows)]
+         Action::OpenUserPluginsFolder => plugins::open_user_folder(),
          Action::InstallCatalog(name) => {
             std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
          },
@@ -980,25 +1015,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          },
          _ => {},
       }
-   });
-}
-
-/// Asks for a plugin repository to add to the catalog.
-fn open_add_repository() {
-   crate::modal::open_prompt(crate::modal::Prompt {
-      title:     "Plugin repository: an https:// index URL or a GitHub owner/repo".to_owned(),
-      on_submit: Arc::new(|text| {
-         match phoenix_runtime::repos::add(&text) {
-            Ok(url) => {
-               let label = phoenix_runtime::repos::label(&url);
-               phoenix_ui_desktop::toast(&format!("Added repository {label}"));
-            },
-            Err(err) => {
-               log::warn!("sunbird settings: add repository: {err}");
-               phoenix_ui_desktop::toast(&format!("Could not add repository: {err}"));
-            },
-         }
-      }),
    });
 }
 

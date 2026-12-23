@@ -24,9 +24,9 @@ pub struct LauncherConfig {
    pub auto_start:          bool,
    /// Windows opens Discord in the tray at login.
    pub start_minimized:     bool,
-   /// The launcher downloads the site's loader before each start. Off for
-   /// HaloCord: the site's loader is upstream's, which would replace
-   /// HaloCord's. HaloCord updates itself through `halocord_update`.
+   /// Checks plugins on launch, and HaloCord through Setup when Setup
+   /// installed it (`windows_updates`). The site's loader, upstream's, is
+   /// never taken in HaloCord's place (`halocord_paths::upstream_updates`).
    pub auto_update:         bool,
    /// HaloCord downloads, checks and installs its own new builds.
    pub auto_install:        bool,
@@ -64,7 +64,7 @@ impl Default for LauncherConfig {
          onboarded:           false,
          auto_start:          true,
          start_minimized:     false,
-         auto_update:         false,
+         auto_update:         true,
          auto_install:        true,
          auto_restart:        true,
          patch_build_expiry:  true,
@@ -267,7 +267,7 @@ mod tests {
          !defaults.onboarded
             && defaults.auto_start
             && !defaults.start_minimized
-            && !defaults.auto_update
+            && defaults.auto_update
             && defaults.auto_install
             && defaults.auto_restart
             && defaults.patch_build_expiry
@@ -299,10 +299,10 @@ mod tests {
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);
       let parsed = LauncherConfig::parse(
-         "# comment\r\nauto_update = true\r\nonboarded=yes\nother=true\nauto_start\n",
+         "# comment\r\nauto_update = false\r\nonboarded=yes\nother=true\nauto_start\n",
       );
       assert_eq!(parsed, LauncherConfig {
-         auto_update: true,
+         auto_update: false,
          ..LauncherConfig::default()
       });
       let held = LauncherConfig::parse("halocord_auto_install=false\nhalocord_auto_restart=false\n");

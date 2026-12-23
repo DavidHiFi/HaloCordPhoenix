@@ -64,9 +64,19 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
-$install = Join-Path $env:LOCALAPPDATA "Sunbird"
+# HaloCord Phoenix's folders, or Sunbird's until the first HaloCordPhoenix.exe start has copied them.
+$install = Join-Path $env:LOCALAPPDATA "HaloCordPhoenix"
+$launcher = Join-Path $install "HaloCordPhoenix.exe"
+if (-not (Test-Path -LiteralPath $launcher)) {
+   $install = Join-Path $env:LOCALAPPDATA "Sunbird"
+   $launcher = Join-Path $install "sunbird.exe"
+}
 $dll = Join-Path $install "phoenix.dll"
-$conf = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird\launcher.conf"
+$data = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\halocord"
+if (-not (Test-Path -LiteralPath (Join-Path $data "moved-from-sunbird.txt")) -and (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird"))) {
+   $data = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\sunbird"
+}
+$conf = Join-Path $data "launcher.conf"
 $app = Join-Path $env:LOCALAPPDATA "DiscordPhoenix\app"
 # The client's name follows its channel: Discord.exe up to package 2.0.2, then
 # DiscordDevelopment.exe, and DiscordCanary.exe on the canary channel.
@@ -152,7 +162,7 @@ function Save-StagedApp([string]$from) {
    $exe = Find-Client $from
    if (-not $exe) { throw "$from has no Discord program" }
    $version = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion
-   $staging = Join-Path $env:LOCALAPPDATA "Sunbird\discord"
+   $staging = Join-Path $install "discord"
    $ready = Join-Path $staging "manual"
    $size = (Get-ChildItem -LiteralPath $from -Recurse -File | Measure-Object Length -Sum).Sum
    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($staging))
@@ -217,7 +227,7 @@ function Save-DiscordPin {
       return $null
    }
    if ($distro.url -notmatch '^https://[a-z0-9.]+\.discordapp\.net/.*/win/x64/') { throw "discord.json has an unexpected URL" }
-   $staging = Join-Path $env:LOCALAPPDATA "Sunbird\discord"
+   $staging = Join-Path $install "discord"
    # The launcher never swaps an older build over a newer one, except from its manual slot.
    $ready = Join-Path $staging $(if ($newer) { "manual" } else { $distro.version })
    if (Find-Client $ready) { return $ready }
@@ -295,8 +305,8 @@ function Restart-Discord {
    if ($DebugShell -and [Environment]::GetEnvironmentVariable("SUNBIRD_DEVTOOLS", "User") -ne "1") {
       [Environment]::SetEnvironmentVariable("SUNBIRD_DEVTOOLS", "1", "User")
    }
-   Start-Process explorer.exe -ArgumentList "`"$(Join-Path $install 'sunbird.exe')`""
-   Write-Host "Restarted Discord through the Sunbird launcher."
+   Start-Process explorer.exe -ArgumentList "`"$launcher`""
+   Write-Host "Restarted Discord through $(Split-Path -Leaf $launcher)."
 }
 
 if ($Rollback) {

@@ -1,4 +1,4 @@
-//! Plugin repositories the user adds beside the official catalog.
+//! HaloCord's plugin catalogue, and any repository added by an older version.
 //!
 //! A repository is an https URL to a JSON array of plugins, shaped like the
 //! site's `plugins/index.json` or the `external.json` a GitHub release carries
@@ -8,7 +8,8 @@
 //! `sha256` the download must match. `owner/repo` stands for that GitHub
 //! repo's latest release `external.json`.
 //!
-//! `repos.json` in Sunbird's home lists the repositories, and
+//! [`HALOCORD`] is always there and never written to a file. `repos.json` in
+//! the app's home lists any others, and
 //! `plugin-sources.json` the repository each installed plugin came from, so
 //! its updates come from there and never from the official site.
 
@@ -18,6 +19,7 @@ use std::{
       self,
       ErrorKind,
    },
+   iter,
    path::{
       Path,
       PathBuf,
@@ -41,22 +43,15 @@ use crate::{
 };
 
 /// Indexes list a few dozen plugins, so anything far larger is a wrong URL.
-const INDEX_LIMIT: usize = 1 << 20;
+pub(crate) const INDEX_LIMIT: usize = 1 << 20;
+/// HaloCord's own catalogue, which every install follows.
+pub const HALOCORD: &str =
+   "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json";
 const LIST_FILE: &str = "repos.json";
-const SOURCES_FILE: &str = "plugin-sources.json";
+pub(crate) const SOURCES_FILE: &str = "plugin-sources.json";
 
 #[derive(Debug, flub::Error)]
 pub enum RepoError {
-   #[error("{0}: give an https:// link to a plugin index, or a GitHub owner/repo")]
-   Address(String),
-   #[error("{0} is already added")]
-   Duplicate(String),
-   /// The index did not download or parse, which the message says with its
-   /// URL.
-   #[error("{0}")]
-   Fetch(String),
-   #[error("{0} lists no plugins HaloCord can install")]
-   Empty(String),
    #[error("the runtime has not started")]
    NotStarted,
    #[error("{path}: {source}")]
@@ -186,57 +181,6 @@ fn names_wasm(url: &str) -> bool {
       .ends_with(".wasm")
 }
 
-/// A GitHub owner or repository name.
-fn github_name(part: &str) -> bool {
-   !part.is_empty()
-      && part != "."
-      && part != ".."
-      && part
-         .bytes()
-         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-/// The latest release's `external.json`, which `bundle-plugins.ts` reads for
-/// `{ "repo": "owner/repo" }` too.
-fn release_index(owner: &str, repo: &str) -> String {
-   format!("https://github.com/{owner}/{repo}/releases/latest/download/external.json")
-}
-
-/// The index URL `input` names: an https URL, `owner/repo`, or a GitHub repo
-/// page, both of which stand for its latest release's `external.json`.
-pub fn index_url(input: &str) -> Result<String, RepoError> {
-   let input = input.trim();
-   let bad = || RepoError::Address(input.to_owned());
-   if input.is_empty() || input.chars().any(char::is_whitespace) {
-      return Err(bad());
-   }
-   if let Some(rest) = input.strip_prefix("https://") {
-      let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-      if host.is_empty() {
-         return Err(bad());
-      }
-      let path = path.split(['?', '#']).next().unwrap_or_default();
-      let segments = path
-         .split('/')
-         .filter(|segment| !segment.is_empty())
-         .collect::<Vec<_>>();
-      if host.eq_ignore_ascii_case("github.com")
-         && let [owner, repo] = segments.as_slice()
-         && github_name(owner)
-         && github_name(repo)
-      {
-         return Ok(release_index(owner, repo.trim_end_matches(".git")));
-      }
-      return Ok(input.to_owned());
-   }
-   match input.split_once('/') {
-      Some((owner, repo)) if github_name(owner) && github_name(repo) => {
-         Ok(release_index(owner, repo))
-      },
-      _ => Err(bad()),
-   }
-}
-
 /// `owner/repo` for a GitHub release index, else `url`.
 #[must_use]
 pub fn label(url: &str) -> String {
@@ -268,7 +212,7 @@ pub fn parse_index(index: &str, body: &[u8]) -> Result<Vec<Listed>, String> {
    Ok(listed)
 }
 
-fn fetch_index(url: &str) -> Result<Vec<Listed>, String> {
+pub(crate) fn fetch_index(url: &str) -> Result<Vec<Listed>, String> {
    let body = crate::fetch::get(url).map_err(|err| err.to_string())?;
    parse_index(url, &body)
 }
@@ -286,9 +230,9 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> RepoError + '_ {
    }
 }
 
-/// A JSON file in Sunbird's home, or `T`'s default when it is missing or
+/// A JSON file in the app's home, or `T`'s default when it is missing or
 /// does not parse.
-fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
    match std::fs::read(path) {
       Ok(bytes) => {
          serde_json::from_slice(&bytes).unwrap_or_else(|err| {
@@ -304,21 +248,22 @@ fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
    }
 }
 
-fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), RepoError> {
+pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), RepoError> {
    let bytes = serde_json::to_vec_pretty(value)
       .map_err(|err| io_error(path)(io::Error::new(ErrorKind::InvalidData, err)))?;
    atomic_file::write_if_changed(path, &bytes).map_err(io_error(path))
 }
 
-/// The repositories `path` lists, without any that are not https.
+/// The other repositories `path` lists, without any that are not https.
+/// Older versions had the user add HaloCord's own, so it may be there too.
 fn read_list(path: &Path) -> Vec<String> {
    let mut urls = read_json::<Vec<String>>(path);
-   urls.retain(|url| url.starts_with("https://"));
+   urls.retain(|url| url.starts_with("https://") && url != HALOCORD);
    urls.dedup();
    urls
 }
 
-/// The user's repositories, read from `repos.json` once the runtime started.
+/// HaloCord's catalogue, then the user's repositories, read from `repos.json` once the runtime started.
 static REPOS: Mutex<Option<Vec<Repo>>> = Mutex::new(None);
 
 fn with_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> T) -> T {
@@ -327,8 +272,8 @@ fn with_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> T) -> T {
       && let Some(path) = home_file(LIST_FILE)
    {
       *guard = Some(
-         read_list(&path)
-            .into_iter()
+         iter::once(HALOCORD.to_owned())
+            .chain(read_list(&path))
             .map(|url| {
                Repo {
                   url,
@@ -350,52 +295,18 @@ pub fn list() -> Vec<Repo> {
    with_repos(|repos| repos.clone())
 }
 
-/// Adds the repository `input` names once its index loads and lists a
-/// plugin, so a wrong address is never saved. It downloads the index, so
-/// call it off Discord's UI thread. Returns its index URL.
-pub fn add(input: &str) -> Result<String, RepoError> {
-   let url = index_url(input)?;
-   let path = home_file(LIST_FILE).ok_or(RepoError::NotStarted)?;
-   let added = |repos: &[Repo]| repos.iter().any(|repo| repo.url == url);
-   if with_repos(|repos| added(repos)) {
-      return Err(RepoError::Duplicate(label(&url)));
-   }
-   let listed = fetch_index(&url).map_err(RepoError::Fetch)?;
-   record_meta(&listed);
-   if listed.is_empty() {
-      return Err(RepoError::Empty(label(&url)));
-   }
-   with_repos(|repos| {
-      // Another add of the same address may have finished while this one
-      // downloaded.
-      if added(repos) {
-         return Err(RepoError::Duplicate(label(&url)));
-      }
-      let mut urls = repos
-         .iter()
-         .map(|repo| repo.url.clone())
-         .collect::<Vec<_>>();
-      urls.push(url.clone());
-      write_json(&path, &urls)?;
-      repos.push(Repo {
-         url:   url.clone(),
-         state: Fetch::Loaded(listed),
-      });
-      Ok(())
-   })?;
-   log::info!("added plugin repo {url}");
-   crate::refresh_settings();
-   Ok(url)
-}
-
 /// Removes repository `url`. Plugins installed from it stay, without updates.
+/// HaloCord's own catalogue stays.
 pub fn remove(url: &str) -> Result<(), RepoError> {
+   if url == HALOCORD {
+      return Ok(());
+   }
    let path = home_file(LIST_FILE).ok_or(RepoError::NotStarted)?;
    with_repos(|repos| {
       let urls = repos
          .iter()
          .map(|repo| repo.url.clone())
-         .filter(|other| other != url)
+         .filter(|other| other != url && other != HALOCORD)
          .collect::<Vec<_>>();
       write_json(&path, &urls)?;
       repos.retain(|repo| repo.url != url);
@@ -539,7 +450,7 @@ impl PluginMeta {
    }
 }
 
-const META_FILE: &str = "plugin-meta.json";
+pub(crate) const META_FILE: &str = "plugin-meta.json";
 
 /// Every plugin a catalog listed, by name, from `plugin-meta.json`.
 static META: Mutex<Option<BTreeMap<String, PluginMeta>>> = Mutex::new(None);
@@ -563,37 +474,37 @@ pub fn meta_for(name: &str) -> Option<PluginMeta> {
 /// developer, so the Plugins tab can show them for a plugin installed
 /// long before its catalog entry carried them.
 pub fn record_meta(listed: &[Listed]) {
-   let changed = with_meta(|meta| {
-      let mut changed = false;
-      for item in listed {
-         let fresh = PluginMeta::of(item);
-         if !fresh.filled() {
-            continue;
-         }
-         let slot = meta.entry(item.name.clone()).or_default();
-         for (slot_field, fresh_field) in [
-            (&mut slot.title, &fresh.title),
-            (&mut slot.description, &fresh.description),
-            (&mut slot.source, &fresh.source),
-            (&mut slot.developer, &fresh.developer),
-         ] {
-            if slot_field.is_none()
-               && let Some(value) = fresh_field
-            {
-               *slot_field = Some(value.clone());
-               changed = true;
-            }
-         }
-      }
-      changed
-   });
-   if changed == Some(true)
+   if with_meta(|meta| merge_meta(meta, listed)) == Some(true)
       && let Some(path) = home_file(META_FILE)
       && let Some(meta) = with_meta(|meta| meta.clone())
       && let Err(err) = write_json(&path, &meta)
    {
       log::warn!("saving plugin catalog names: {err}");
    }
+}
+
+/// Fills what `meta` lacks from `listed`. Returns whether anything changed.
+pub(crate) fn merge_meta(meta: &mut BTreeMap<String, PluginMeta>, listed: &[Listed]) -> bool {
+   let mut changed = false;
+   for item in listed {
+      let fresh = PluginMeta::of(item);
+      if !fresh.filled() {
+         continue;
+      }
+      let slot = meta.entry(item.name.clone()).or_default();
+      for (slot_field, fresh_field) in [
+         (&mut slot.title, fresh.title),
+         (&mut slot.description, fresh.description),
+         (&mut slot.source, fresh.source),
+         (&mut slot.developer, fresh.developer),
+      ] {
+         if slot_field.is_none() && fresh_field.is_some() {
+            *slot_field = fresh_field;
+            changed = true;
+         }
+      }
+   }
+   changed
 }
 
 #[must_use]
@@ -706,27 +617,7 @@ mod tests {
    const INDEX: &str = "https://example.com/sunbird/index.json";
 
    #[test]
-   fn reads_addresses() {
-      assert_eq!(
-         index_url(" someone/plugins ").unwrap(),
-         "https://github.com/someone/plugins/releases/latest/download/external.json"
-      );
-      assert_eq!(
-         index_url("https://github.com/someone/plugins.git").unwrap(),
-         "https://github.com/someone/plugins/releases/latest/download/external.json"
-      );
-      assert_eq!(index_url(INDEX).unwrap(), INDEX);
-      for bad in [
-         "",
-         "http://example.com/index.json",
-         "someone",
-         "some one/plugins",
-         "../plugins",
-         "a/b/c",
-         "https://",
-      ] {
-         assert!(index_url(bad).is_err(), "{bad}");
-      }
+   fn labels_release_indexes_by_repository() {
       assert_eq!(
          label("https://github.com/someone/plugins/releases/latest/download/external.json"),
          "someone/plugins"
@@ -818,7 +709,7 @@ mod tests {
       std::fs::create_dir_all(&dir).unwrap();
       let list = dir.join(LIST_FILE);
       assert_eq!(read_list(&list), Vec::<String>::new());
-      write_json(&list, &[INDEX, "http://example.com/old.json"]).unwrap();
+      write_json(&list, &[HALOCORD, INDEX, "http://example.com/old.json"]).unwrap();
       assert_eq!(read_list(&list), [INDEX]);
       std::fs::write(&list, b"not json").unwrap();
       assert_eq!(read_list(&list), Vec::<String>::new());

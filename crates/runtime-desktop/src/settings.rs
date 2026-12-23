@@ -323,8 +323,8 @@ fn found<T>(result: Found<T>) -> Option<T> {
       .ok()
 }
 
-/// Falls back to page 24 as Sunbird: its `Phoenix` name and the `PHOENIX` that
-/// ends its id replaced in place.
+/// Falls back to page 24 as HaloCord's page: its name, under the HaloCord
+/// Settings section, becomes `Plugins` (a new name must keep its 7 bytes), and the `PHOENIX` that ends its id is replaced in place.
 fn relabel(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    const NAME: &[u8] = b"Plugins";
    const SUFFIX: &[u8] = b"SUNBIRD";

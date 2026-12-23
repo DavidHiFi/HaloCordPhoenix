@@ -1,4 +1,4 @@
-//! phoenix on Desktop Phoenix: the access gate, the HTTP transport hooks, the
+//! phoenix on Desktop Phoenix: the HTTP transport hooks, the
 //! Sunbird pages in User Settings, message accessories, member list
 //! decorations and the tray.
 
@@ -129,6 +129,8 @@ mod recovery;
 mod redraw;
 #[cfg(windows)]
 mod restart;
+#[cfg(windows)]
+mod windows_updates;
 mod roles;
 mod rows;
 mod safe_mode;
@@ -533,16 +535,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
    located::prefetch(&ix);
-   critical("access_gate", open_access_gate(&image, &ix));
-   open_gate_extras(&image, &ix);
-   match config::read(home) {
-      Some(config) if config.patch_build_expiry => {
-         feature("build_expiry", || remove_build_expiry(&image, &ix));
-      },
-      Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
+   // Leave account access and expiry decisions to the official app.
+   #[cfg(target_os = "macos")]
+   if !X86_CODE {
+      feature("webview_pages", || keep_pages_over_frame(&image, &ix));
    }
    settings::install(&image, &ix);
    critical(
@@ -751,25 +747,28 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    Ok(())
 }
 
-/// Opens the access gate for testing Discord without the plugin runtime.
-pub fn open_gate_only(home: &Path) -> Result<(), Error> {
-   phoenix_runtime::set_platform(&Desktop);
-   let image = phoenix_runtime::target()?;
-   let ix = located::LazyIndex::new(&image);
-   let _ = open_access_gate(&image, &ix);
-   open_gate_extras(&image, &ix);
-   match config::read(home) {
-      Some(config) if config.patch_build_expiry => {
-         remove_build_expiry(&image, &ix);
-      },
-      Some(_) => {},
-      None => log::warn!(
-         "launcher.conf exists but cannot be read, leaving build expiry as shipped"
-      ),
-   }
-   #[cfg(windows)]
-   restart::install(&image);
+/// Legacy entry point. Starting without plugins leaves Discord unmodified.
+pub fn open_gate_only(_home: &Path) -> Result<(), Error> {
    Ok(())
+}
+/// Puts the plugins that came with this loader into `home`. A failure leaves
+/// the plugins already there, and the next start tries again.
+fn seed_plugins(home: &Path) {
+   let pack = match managed::loaded_path() {
+      Ok(loader) => loader.with_file_name(phoenix_runtime::shipped::PACK),
+      Err(err) => return log::warn!("finding the included plugins: {err}"),
+   };
+   let begun = std::time::Instant::now();
+   match phoenix_runtime::shipped::seed(home, &pack) {
+      Ok(0) => {},
+      Ok(written) => {
+         log::info!(
+            "wrote {written} included plugins in {} ms",
+            begun.elapsed().as_millis()
+         );
+      },
+      Err(err) => log::error!("the included plugins: {err}"),
+   }
 }
 
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
@@ -781,6 +780,7 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    mana_theme::load_persisted(&home);
    // `recovery` stages plugins for the loader it installs on every OS.
    phoenix_runtime::update::adopt_staged(&home, &home.join("plugins"));
+   seed_plugins(&home);
    let prepared = PREPARED
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
@@ -803,69 +803,6 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
       recovery::start();
    }
    started
-}
-
-/// Desktop Phoenix shows "This app isn't available for your account" from
-/// `libdiscord_ops_surfaces::client_access::ClientAccessGate`, and blocks the
-/// login on it. One function reads it (1 blocked, 2 no gate, also what a
-/// missing value reads as), and the gate is only considered while it is not 2:
-/// its small caller is `signed_in && access(..) != 2`. This makes it return 2.
-/// Discord settles on the gate within its first frames, so the loader calls
-/// this from `DllMain` or the constructor, before Discord's own code.
-fn open_access_gate(
-   image: &Image<'static>,
-   ix: &crate::located::LazyIndex<'_>,
-) -> Result<(), String> {
-   /// `mov al, 2; ret`
-   const ALLOWED: [u8; 3] = [0xB0, 0x02, 0xC3];
-
-   let allowed = if X86_CODE {
-      &ALLOWED[..]
-   } else {
-      &phoenix_sigs::locate::NO_GATE[..]
-   };
-   let access = located::ACCESS_GATE
-      .get(ix)
-      .inspect_err(|err| log::warn!("access gate: {err}, leaving it"))?;
-   // SAFETY: Discord's own code, written from `DllMain` or the constructor
-   // before it runs.
-   match unsafe { image.write_code(access, allowed) } {
-      Ok(()) => {
-         log::info!("access gate: open");
-         Ok(())
-      },
-      Err(err) => {
-         log::error!("access gate: {err}");
-         Err(err.to_string())
-      },
-   }
-}
-
-/// What opens beside the gate: message alerts a gated client drops, and on
-/// macOS the webview stacking hCaptcha needs.
-fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   health::feature("notification_gate", || close_enforced(image, ix));
-   // Linux's webviews have no frame to order under.
-   #[cfg(target_os = "macos")]
-   if !X86_CODE {
-      health::feature("webview_pages", || keep_pages_over_frame(image, ix));
-   }
-}
-
-/// Makes `client_access::enforced` answer false, so no check drops message
-/// alerts for a gated account, notifications and their sounds included.
-fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
-   use phoenix_sigs::locate::{RETURN_FALSE, X86_RETURN_FALSE};
-   let answer: &[u8] = if X86_CODE { &X86_RETURN_FALSE } else { &RETURN_FALSE };
-   let enforced = located::get("locate::access_enforced", || {
-      phoenix_sigs::locate::access_enforced(ix).map(|func| func.start)
-   });
-   // SAFETY: as for the access function in `open_access_gate`.
-   match enforced.map(|at| unsafe { image.write_code(at, answer) }) {
-      Ok(Ok(())) => log::info!("access gate: not enforced, message alerts are on"),
-      Ok(Err(err)) => log::error!("access gate: {err}"),
-      Err(err) => log::warn!("access gate: {err}, message alerts stay off"),
-   }
 }
 
 /// Keeps macOS embedded webviews above `GPUIView` so mouse clicks reach
@@ -914,43 +851,6 @@ fn route_direct_calls(image: &Image<'static>) {
       "desktop: {hooked} of {} gateway handlers hooked for direct calls",
       handlers.len()
    );
-}
-
-/// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
-/// past its 14-day window keeps connecting instead of dropping the gateway
-/// and blocking on "Build expired". Then the same for its twin that answers
-/// through the return slot, where a build has one: 2.0.100825 reads that one
-/// for the "This build expires in N days" nag and the "Build expired" state.
-fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   match located::BUILD_EXPIRY.get(ix) {
-      Ok(found) => rewrite_expiry(image, "build expiry", found),
-      Err(err) => log::warn!("build expiry: {err}, leaving it"),
-   }
-   match located::BUILD_EXPIRY_TWIN.get(ix) {
-      Ok(Some(found)) => rewrite_expiry(image, "build expiry twin", found),
-      Ok(None) => log::info!("build expiry twin: none in this build"),
-      Err(err) => log::warn!("build expiry twin: {err}, leaving it"),
-   }
-}
-
-/// Writes `found`'s own "not expiring" tail over its state site.
-fn rewrite_expiry(
-   image: &Image<'static>,
-   what: &str,
-   found: phoenix_sigs::locate::build_expiry::BuildExpiry,
-) {
-   // The function's own "not expiring" tail, which reads nothing relative to
-   // where it runs.
-   let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
-      log::warn!("{what}: the tail at {:#x} is not mapped, leaving it", found.tail);
-      return;
-   };
-   // SAFETY: Discord's own code, written from `DllMain` or the constructor
-   // before it runs.
-   match unsafe { image.write_code(found.state, &never) } {
-      Ok(()) => log::info!("{what}: off"),
-      Err(err) => log::error!("{what}: {err}"),
-   }
 }
 
 impl Platform for Desktop {
@@ -1764,7 +1664,7 @@ impl Platform for Desktop {
          devtools_url:     Arc::new(start_shell),
          plugins_dir:      state.plugins_dir(),
          on_reload_all:    Some(Arc::new(phoenix_runtime::reload_all)),
-         on_check_updates: Some(Arc::new(phoenix_runtime::update::check_now)),
+         on_check_updates: Some(Arc::new(check_updates)),
          on_safe_restart:  Some(Arc::new(safe_mode::restart_without_plugins)),
       });
       if let Some(reason) = safe_mode::reason() {
@@ -1780,7 +1680,7 @@ impl Platform for Desktop {
          );
       } else {
          let ready_body = format!(
-            "Open User Settings -> HaloCord, or press {} for DevTools",
+            "Open User Settings -> HaloCord Settings, or press {} for DevTools",
             phoenix_ui_desktop::DEVTOOLS_SHORTCUT
          );
          if phoenix_runtime::first_time("ready-notice", &ready_body) {
@@ -1788,21 +1688,26 @@ impl Platform for Desktop {
          }
       }
       std::thread::spawn(discord_version::check);
-      match phoenix_ui_desktop::claim_links() {
-         Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
-         Err(err) => log::info!("discord links stay with Discord: {err}"),
-      }
-      match phoenix_ui_desktop::claim_startup() {
-         Ok(()) | Err(phoenix_ui_desktop::Error::Unsupported) => {},
-         Err(err) => log::info!("discord startup stays with Discord: {err}"),
+      // Opening HaloCord must not change Windows startup or discord:// links.
+      #[cfg(not(windows))]
+      {
+         let _ = phoenix_ui_desktop::claim_links();
+         let _ = phoenix_ui_desktop::claim_startup();
       }
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();
       #[cfg(windows)]
       halocord_update::start();
       let config = config::load();
+      #[cfg(windows)]
+      windows_updates::start();
       if config.auto_update {
          std::thread::spawn(|| {
+            match phoenix_runtime::shipped::follow() {
+               Ok(0) => {},
+               Ok(added) => log::info!("added {added} new HaloCord plugins"),
+               Err(err) => log::info!("looking for new HaloCord plugins: {err}"),
+            }
             phoenix_runtime::update::check_and_notify();
             recovery::refresh_launcher();
          });
@@ -1932,7 +1837,7 @@ impl Platform for Desktop {
                parts.push(format!("plugins: {}", update.plugins.join(", ")));
             }
             let body = if parts.is_empty() {
-               "Open Settings -> HaloCord".to_owned()
+               "Open Settings -> HaloCord Settings".to_owned()
             } else {
                parts.join(" · ")
             };
@@ -2479,8 +2384,15 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
       .is_some_and(|installed| installed.ready_for(update))
 }
 
+fn check_updates() {
+   #[cfg(windows)]
+   halocord_update::check(true);
+   phoenix_runtime::update::check_now();
+}
+
 fn restart_after_update() {
    let Some(slot) = phoenix_runtime::update::begin("Restarting HaloCord...") else {
+      phoenix_ui_desktop::toast("Another update is running. Check for updates again when it finishes.");
       return;
    };
    std::thread::spawn(move || {

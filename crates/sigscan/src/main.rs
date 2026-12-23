@@ -309,11 +309,6 @@ fn check(
          .map_err(Clone::clone),
    );
    report(
-      "hidden-app video",
-      locate::video_policy::set_app_visible(ix)
-         .map(|found| format!("{} flag {:#x}", at(found.func), found.flag)),
-   );
-   report(
       "handler ok word",
       registry
          .as_ref()
@@ -395,6 +390,12 @@ fn check(
          report("access enforced", locate::access_enforced(ix).map(|func| at(func.start)));
          report("go live start", locate::stream::go_live_start(ix).map(at));
          if abi == x86::Abi::SysV && !macho {
+            // The runtime installs this hook on Linux x86-64 only.
+            report(
+               "hidden-app video",
+               locate::video_policy::set_app_visible(ix)
+                  .map(|found| format!("{} flag {:#x}", at(found.func), found.flag)),
+            );
             report(
                "va scaler lookup",
                locate::video::va_scaler(ix).map(|skip| at(skip.site)),

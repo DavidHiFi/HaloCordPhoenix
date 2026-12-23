@@ -59,7 +59,7 @@ fn save(home: &Path, entries: &Record) -> Result<(), Error> {
    atomic_file::write_if_changed(&path, &bytes).map_err(io_error(&path))
 }
 
-fn present(home: &Path, name: &str) -> Result<bool, Error> {
+pub(crate) fn present(home: &Path, name: &str) -> Result<bool, Error> {
    for ext in ["js", "wasm"] {
       let path = home.join("plugins").join(format!("{name}.{ext}"));
       if path.try_exists().map_err(io_error(&path))? {

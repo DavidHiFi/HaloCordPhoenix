@@ -58,6 +58,18 @@ fn run() {
       })
       .collect::<Vec<_>>()
       .join("\n");
+   if managed::managed().is_some() && !halocord_paths::upstream_updates() {
+      alert(
+         TITLE,
+         &format!(
+            "HaloCord Phoenix {VERSION} could not patch this Discord build:\n\n{failed}\n\nDiscord \
+             most likely updated before HaloCord Phoenix did. Install the newest \
+             HaloCordPhoenix-Setup.exe, or use the HaloCord Phoenix (access gate only) shortcut \
+             to use Discord without plugins until then."
+         ),
+      );
+      return;
+   }
    if let managed::Loader::Development(path) = managed::loader() {
       let from = path
          .as_ref()
@@ -200,6 +212,11 @@ pub fn update_launcher(crcs: &BTreeMap<String, u32>) -> Result<bool, String> {
    let Some(&expected) = crcs.get(LAUNCHER) else {
       return Ok(false);
    };
+   // HaloCordPhoenix-Setup.exe installs the launcher; upstream's would
+   // replace this build.
+   if !halocord_paths::upstream_updates() {
+      return Ok(false);
+   }
    let Some(loader) = managed::managed() else {
       return Ok(false);
    };
@@ -230,7 +247,7 @@ fn replace_launcher(_home: &Path, launcher: &Path, expected: u32) -> Result<bool
    let bytes = update::download_released(LAUNCHER, b"MZ", expected)?;
    swap(launcher, &bytes)?;
    // Held only when a launcher still runs; its next start removes it then.
-   let _ = std::fs::remove_file(launcher.with_file_name("sunbird.exe.old"));
+   let _ = std::fs::remove_file(launcher.with_file_name(format!("{}.old", halocord_paths::LAUNCHER)));
    Ok(true)
 }
 

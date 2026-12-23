@@ -100,7 +100,7 @@ let
       )
       ''
         install -Dm644 ${dir}/phoenix.dll $out/phoenix-windows-${arch}.dll
-        install -Dm755 ${dir}/phoenix-inject.exe $out/sunbird-windows-${arch}.exe
+        install -Dm755 ${dir}/HaloCordPhoenix.exe $out/sunbird-windows-${arch}.exe
       '';
 
   # Linked against glibc 2.35, Ubuntu 22.04's, so the loader starts anywhere Discord's AppImage does.

@@ -350,7 +350,7 @@ pub fn gateway_object<'js>(
          .ok_or_else(|| Exception::throw_internal(ctx, "no registry"))?
          .handles
       {
-         gateway.set(name.as_str(), handle.clone())?;
+         gateway.set(name.clone(), handle.clone())?;
       }
    }
    let object_ctor = ctx.globals().get::<_, Object>("Object")?;
@@ -431,7 +431,10 @@ pub fn add_gateway_send_api<'js>(
 mod tests {
    use std::sync::Mutex;
 
-   use phoenix_sigs::registry::GatewayRegistry;
+   use phoenix_sigs::registry::{
+      GatewayEntry,
+      GatewayRegistry,
+   };
 
    use super::*;
    use crate::gateway::SendAction;
@@ -457,6 +460,44 @@ mod tests {
          return SendAction::Pass;
       }
       engine.intercept_gateway_send(&matched, op, frame)
+   }
+
+   #[test]
+   fn gateway_keys_preserve_handle_identity_and_plugin_permissions() {
+      let registry = GatewayRegistry::from_entries(vec![GatewayEntry {
+         name:    "MESSAGE_CREATE".to_owned(),
+         slots:   Vec::new(),
+         handler: 0,
+      }]);
+      let engine = Engine::new(&registry).expect("engine initializes");
+      let granted = Arc::new("// @permissions gateway\n".parse::<Permissions>().unwrap());
+      let denied = Arc::new("".parse::<Permissions>().unwrap());
+
+      engine.with(|ctx| {
+         let first = gateway_object(&ctx, "first", &granted).unwrap();
+         let second = gateway_object(&ctx, "second", &granted).unwrap();
+         let without = gateway_object(&ctx, "without", &denied).unwrap();
+         let handle: Value<'_> = first.get("messageCreate").unwrap();
+         assert_eq!(
+            event_of(&ctx, &handle, &granted).unwrap(),
+            registry.id("MESSAGE_CREATE").unwrap()
+         );
+
+         let check = ctx
+            .eval::<Function<'_>, _>(
+               "(first, second, without) =>
+                  first !== second
+                  && Object.isFrozen(first) && Object.isFrozen(first.messageCreate)
+                  && first.messageCreate === second.messageCreate
+                  && String(first.messageCreate) === 'gateway.messageCreate'
+                  && Object.keys(first).join(',') === 'messageCreate'
+                  && first.onSend !== second.onSend
+                  && !('messageCreate' in without)",
+            )
+            .unwrap();
+         assert!(check.call::<_, bool>((first, second, without)).unwrap());
+         assert!(event_of(&ctx, &handle, &denied).catch(&ctx).is_err());
+      });
    }
 
    #[test]

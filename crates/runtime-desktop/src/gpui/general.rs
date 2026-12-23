@@ -33,7 +33,7 @@ use super::{
 };
 
 /// HaloCord's Discord server.
-pub(super) const SERVER_INVITE: &str = "https://discord.gg/cfwuEE33aJ";
+pub(super) const SERVER_INVITE: &str = "https://discord.gg/PETWgTfS9x";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = heading(b, root, "QuickCSS");
@@ -41,6 +41,21 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
       root,
       super::themes::quick_css_card(b, crate::mana_theme::is_supported()),
    );
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let row = b.action_row(
+      "halocord-health",
+      "Health & performance",
+      "Check this Discord build, memory, CPU, plugins and recent errors.",
+      "View health",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::Health,
+   );
+   root = b.push_div(root, b.push_div(card, row));
+   #[cfg(windows)]
+   {
+      root = b.push_div(root, second_client_card(b));
+   }
    root = heading(b, root, "Developer");
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
@@ -81,6 +96,21 @@ fn server_card(b: &Builder) -> RawDiv {
    b.style_div(&mut join, |s| s.length(s.at.size[0], W_FULL));
    b.style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
    b.push_div(card, b.push_div(row, join))
+}
+
+#[cfg(windows)]
+pub(super) fn second_client_card(b: &Builder) -> RawDiv {
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let row = b.action_row(
+      "halocord-second-client",
+      "Multi Instance",
+      "Open Discord Web in its own window. Sign in once with another account.",
+      "Open second client",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::SecondClient,
+   );
+   b.push_div(card, row)
 }
 
 /// A muted heading above a card, so a long tab reads as groups.
@@ -243,6 +273,17 @@ fn startup_card(b: &Builder) -> RawDiv {
    start_card = b.push_div(
       start_card,
       b.switch_row(
+         "sunbird-auto-update",
+         "Check for updates automatically",
+         Some("Check plugins on launch. Windows installs made with Setup also ask before updating HaloCord."),
+         config.auto_update,
+         Action::SetStartupSetting(|config, on| config.auto_update = on),
+      ),
+   );
+   start_card = b.push_div(start_card, b.divider());
+   start_card = b.push_div(
+      start_card,
+      b.switch_row(
          "sunbird-hide-build-expiry",
          "Hide build expiry notice",
          Some(
@@ -295,8 +336,9 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
          action,
       ),
    );
+   // These switches and the rollback belong to HaloCord's own updater.
    #[cfg(windows)]
-   {
+   if !crate::windows_updates::by_setup() {
       card = halocord_rows(b, card);
    }
    card = b.push_div(b.push_div(card, b.divider()), channel_row(b));
@@ -440,6 +482,14 @@ fn halocord_state() -> (String, &'static str, BtnVariant, Action) {
    };
    let step = Action::HaloCordUpdate;
    let built = updates::describe(updates::BUILD);
+   if crate::windows_updates::by_setup() {
+      return (
+         format!("HaloCord {RELEASE}, build from {built}. HaloCord asks before it updates."),
+         "Check for Updates",
+         BtnVariant::Secondary,
+         step(HaloCordStep::Check),
+      );
+   }
    match updates::state() {
       State::Checking => (
          "Checking for updates...".to_owned(),

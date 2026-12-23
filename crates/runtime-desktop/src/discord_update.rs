@@ -350,13 +350,13 @@ pub fn offer_on_start() -> bool {
    }
 }
 
-/// Whether a start downloads Discord `version` by itself: with loader
-/// updates on, or when this loader was built against it and Discord updates
-/// are on, so the build only ever moves to one the hooks were checked on.
+/// Whether a start downloads Discord `version` by itself: when this loader
+/// was built against it and Discord updates are on, so the build only ever
+/// moves to one the hooks were checked on.
 #[must_use]
 pub fn auto_fetch(version: &str) -> bool {
    let config = crate::config::load();
-   config.auto_update || (config.auto_update_discord && crate::discord_pins::built_for(version))
+   config.auto_update_discord && crate::discord_pins::built_for(version)
 }
 
 /// Checks on this thread, `None` when a check or download is running.
@@ -875,7 +875,7 @@ fn staging() -> Result<PathBuf, String> {
    }
    std::env::var_os("LOCALAPPDATA")
       .filter(|dir| !dir.is_empty())
-      .map(|dir| PathBuf::from(dir).join("Sunbird").join("discord"))
+      .map(|dir| halocord_paths::home(Path::new(&dir)).join("discord"))
       .ok_or_else(|| "LOCALAPPDATA is unset".to_owned())
 }
 

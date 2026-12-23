@@ -238,6 +238,9 @@ fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    {
       about.push(format!("Original developer: {developer}"));
    }
+   if phoenix_runtime::is_user_plugin(&plugin.name) {
+      about.push("Managed in the user plugins folder".to_owned());
+   }
    if plugin.permissions.is_empty() {
       about.push("No permissions".to_owned());
    } else {
@@ -262,7 +265,7 @@ fn about(plugin: &phoenix_runtime::PluginInfo) -> String {
    about.join("\n")
 }
 
-/// Edit Code, then Reload while the plugin runs, or Remove while it is off.
+/// Edit Code for scripts, Reload while running, or Remove for managed installs.
 fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
    let mut actions = Vec::new();
    // A wasm plugin has no JS source to edit.
@@ -284,7 +287,7 @@ fn page_actions(plugin: &phoenix_runtime::PluginInfo) -> Vec<ModalButton> {
          refresh(&owned);
       }));
    }
-   if !plugin.state.is_on() && plugin.installed {
+   if !plugin.state.is_on() && plugin.installed && !phoenix_runtime::is_user_plugin(&plugin.name) {
       let owned = plugin.name.clone();
       actions.push(ModalButton {
          label:    "Remove".to_owned(),

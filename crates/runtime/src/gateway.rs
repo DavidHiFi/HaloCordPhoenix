@@ -1,5 +1,6 @@
 use std::{
    cell::Cell,
+   collections::HashMap,
    ffi::c_void,
    panic::{
       self,
@@ -215,7 +216,6 @@ pub(crate) enum SendHandler {
 struct SendHook {
    id:      u64,
    plugin:  String,
-   op:      u32,
    handler: SendHandler,
 }
 
@@ -234,7 +234,69 @@ pub(crate) struct MatchedSends {
    pub(crate) wasm: Vec<WasmSend>,
 }
 
-static SEND_HOOKS: LazyLock<Mutex<Vec<SendHook>>> = LazyLock::new(Mutex::default);
+#[derive(Default)]
+struct SendHooks {
+   // Keep each opcode's registrations in the order they were added.
+   by_op: HashMap<u32, Vec<SendHook>>,
+   // A hook may disappear after matching, so check its ID before calling it.
+   by_id: HashMap<u64, u32>,
+}
+
+impl SendHooks {
+   fn insert(&mut self, op: u32, hook: SendHook) {
+      self.by_id.insert(hook.id, op);
+      self.by_op.entry(op).or_default().push(hook);
+   }
+
+   fn remove(&mut self, id: u64) {
+      if let Some(op) = self.by_id.remove(&id)
+         && let std::collections::hash_map::Entry::Occupied(mut entry) = self.by_op.entry(op)
+      {
+         entry.get_mut().retain(|hook| hook.id != id);
+         if entry.get().is_empty() {
+            entry.remove();
+         }
+      }
+   }
+
+   fn forget_js(&mut self, plugin: &str) {
+      let by_id = &mut self.by_id;
+      self.by_op.retain(|_, hooks| {
+         hooks.retain(|hook| {
+            if hook.plugin == plugin && matches!(hook.handler, SendHandler::Js) {
+               by_id.remove(&hook.id);
+               false
+            } else {
+               true
+            }
+         });
+         !hooks.is_empty()
+      });
+   }
+
+   fn matching(&self, op: u32) -> MatchedSends {
+      let mut matched = MatchedSends::default();
+      let Some(hooks) = self.by_op.get(&op) else {
+         return matched;
+      };
+      for hook in hooks {
+         match &hook.handler {
+            SendHandler::Js => matched.js.push(hook.id),
+            SendHandler::Wasm { session, tag } => {
+               matched.wasm.push(WasmSend {
+                  id:      hook.id,
+                  plugin:  hook.plugin.clone(),
+                  session: session.clone(),
+                  tag:     *tag,
+               });
+            },
+         }
+      }
+      matched
+   }
+}
+
+static SEND_HOOKS: LazyLock<Mutex<SendHooks>> = LazyLock::new(Mutex::default);
 static SEND_HOOK_COUNT: AtomicUsize = AtomicUsize::new(0);
 static NEXT_SEND_HOOK_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -244,22 +306,21 @@ pub(crate) fn register_send_hook(plugin: &str, op: u32, handler: SendHandler) ->
       return None;
    }
    let id = NEXT_SEND_HOOK_ID.fetch_add(1, Ordering::Relaxed);
-   let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-   list.push(SendHook {
+   let mut hooks = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+   hooks.insert(op, SendHook {
       id,
       plugin: plugin.to_owned(),
-      op,
       handler,
    });
-   SEND_HOOK_COUNT.store(list.len(), Ordering::Release);
-   drop(list);
+   SEND_HOOK_COUNT.store(hooks.by_id.len(), Ordering::Release);
+   drop(hooks);
    Some(id)
 }
 
 pub fn unregister_send_hook(id: u64) {
-   let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-   list.retain(|hook| hook.id != id);
-   SEND_HOOK_COUNT.store(list.len(), Ordering::Release);
+   let mut hooks = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+   hooks.remove(id);
+   SEND_HOOK_COUNT.store(hooks.by_id.len(), Ordering::Release);
 }
 
 /// Whether hook `id` is still registered, since a plugin can drop its hook
@@ -268,40 +329,95 @@ pub(crate) fn send_hook_registered(id: u64) -> bool {
    SEND_HOOKS
       .lock()
       .unwrap_or_else(PoisonError::into_inner)
-      .iter()
-      .any(|hook| hook.id == id)
+      .by_id
+      .contains_key(&id)
 }
 
 /// Unhooks JS plugin `plugin`'s `onSend` hooks. A wasm plugin's go with its
 /// store.
 pub fn forget_send_hooks(plugin: &str) {
-   let mut list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-   list.retain(|hook| !(hook.plugin == plugin && matches!(hook.handler, SendHandler::Js)));
-   SEND_HOOK_COUNT.store(list.len(), Ordering::Release);
+   let mut hooks = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+   hooks.forget_js(plugin);
+   SEND_HOOK_COUNT.store(hooks.by_id.len(), Ordering::Release);
 }
 
 #[must_use]
 pub(crate) fn matching_send_hooks(op: u32) -> MatchedSends {
-   let mut matched = MatchedSends::default();
    if SEND_HOOK_COUNT.load(Ordering::Acquire) == 0 {
-      return matched;
+      return MatchedSends::default();
    }
-   let list = SEND_HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-   for hook in list.iter().filter(|hook| hook.op == op) {
-      match &hook.handler {
-         SendHandler::Js => matched.js.push(hook.id),
-         SendHandler::Wasm { session, tag } => {
-            matched.wasm.push(WasmSend {
-               id:      hook.id,
-               plugin:  hook.plugin.clone(),
-               session: session.clone(),
-               tag:     *tag,
-            });
-         },
+   SEND_HOOKS
+      .lock()
+      .unwrap_or_else(PoisonError::into_inner)
+      .matching(op)
+}
+
+#[cfg(test)]
+mod send_hooks_tests {
+   use super::*;
+
+   fn add(hooks: &mut SendHooks, op: u32, id: u64, plugin: &str, handler: SendHandler) {
+      hooks.insert(op, SendHook {
+         id,
+         plugin: plugin.to_owned(),
+         handler,
+      });
+   }
+
+   fn wasm(tag: u32) -> SendHandler {
+      SendHandler::Wasm {
+         session: Weak::new(),
+         tag,
       }
    }
-   drop(list);
-   matched
+
+   #[test]
+   fn send_dispatch_selects_one_opcode_and_preserves_order_per_engine() {
+      let mut hooks = SendHooks::default();
+      // Concurrent registration can insert the IDs out of order.
+      add(&mut hooks, 4, 200, "first-js", SendHandler::Js);
+      add(&mut hooks, 4, 201, "first-wasm", wasm(11));
+      for id in 1..=128 {
+         add(&mut hooks, 8, id, &format!("plugin-{id}"), SendHandler::Js);
+      }
+      add(&mut hooks, 4, 199, "second-wasm", wasm(17));
+      add(&mut hooks, 4, 198, "second-js", SendHandler::Js);
+
+      let matched = hooks.matching(4);
+      assert_eq!(matched.js, [200, 198]);
+      let wasm: Vec<_> = matched
+         .wasm
+         .iter()
+         .map(|hook| (hook.id, hook.plugin.as_str(), hook.tag))
+         .collect();
+      assert_eq!(wasm, [(201, "first-wasm", 11), (199, "second-wasm", 17)]);
+      assert_eq!(hooks.matching(8).js.len(), 128);
+      let unmatched = hooks.matching(3);
+      assert!(unmatched.js.is_empty() && unmatched.wasm.is_empty());
+   }
+
+   #[test]
+   fn removing_hooks_invalidates_matches_and_js_cleanup_keeps_wasm() {
+      let mut hooks = SendHooks::default();
+      add(&mut hooks, 4, 1, "one", SendHandler::Js);
+      add(&mut hooks, 4, 2, "one", wasm(7));
+      add(&mut hooks, 4, 3, "two", SendHandler::Js);
+      add(&mut hooks, 8, 4, "one", SendHandler::Js);
+      let matched = hooks.matching(4);
+
+      hooks.forget_js("one");
+      assert!(!hooks.by_id.contains_key(&matched.js[0]));
+      assert!(hooks.by_id.contains_key(&matched.wasm[0].id));
+      assert!(!hooks.by_op.contains_key(&8));
+      assert_eq!(hooks.matching(4).js, [3]);
+
+      hooks.remove(matched.wasm[0].id);
+      hooks.remove(matched.wasm[0].id);
+      assert!(!hooks.by_id.contains_key(&matched.wasm[0].id));
+      assert!(hooks.matching(4).wasm.is_empty());
+      hooks.remove(3);
+      assert!(hooks.by_op.is_empty() && hooks.by_id.is_empty());
+   }
 }
 
 #[derive(serde::Deserialize)]

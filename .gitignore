@@ -65,6 +65,7 @@
 !docs/
 !docs/phoenix-*.json
 !docs/phoenix-*.md
+!docs/windows.md
 
 !wit/
 !wit/*.wit

@@ -815,6 +815,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "halocord-paths"
+version = "0.8.1"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "halocord-setup"
+version = "0.8.1"
+dependencies = [
+ "brotli-decompressor",
+ "halocord-paths",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1201,6 +1219,7 @@ name = "phoenix-inject"
 version = "0.8.1"
 dependencies = [
  "crc32fast",
+ "halocord-paths",
  "misstep",
 ]
 
@@ -1210,6 +1229,7 @@ version = "0.8.1"
 dependencies = [
  "android_logger",
  "base64",
+ "halocord-paths",
  "libc",
  "log",
  "misstep",
@@ -1252,6 +1272,7 @@ dependencies = [
  "brotli-decompressor",
  "crc32fast",
  "flate2",
+ "halocord-paths",
  "libc",
  "log",
  "phoenix-hook",
@@ -1314,6 +1335,7 @@ name = "phoenix-ui-desktop"
 version = "0.8.1"
 dependencies = [
  "flub",
+ "halocord-paths",
  "log",
 ]
 
