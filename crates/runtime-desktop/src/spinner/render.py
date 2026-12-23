@@ -1,6 +1,6 @@
 """Draws the startup spinner's pictures from the MochaCord app icon.
 
-python render.py <app icon, .png or .ico> <output folder>
+python render.py ../window/mochacord.ico .
 
 The loading screen can be gone in half a second, so the moving pictures are kept
 small enough to decode in a fraction of that, and stills cover the wait.
