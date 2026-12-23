@@ -18,6 +18,7 @@ use std::{
       OnceLock,
       atomic::{
          AtomicBool,
+         AtomicU32,
          Ordering,
       },
    },
@@ -65,6 +66,8 @@ static ROW_BADGE: [OnceLock<RowBadgeFn>; BADGES] = [const { OnceLock::new() }; B
 static FRIEND_REQUESTS: OnceLock<CountFn> = OnceLock::new();
 static MESSAGE_REQUESTS: OnceLock<CountFn> = OnceLock::new();
 static HOME_COUNT: OnceLock<CountFn> = OnceLock::new();
+/// The count Home was last given, after what is hidden.
+static HOME_SHOWN: AtomicU32 = AtomicU32::new(0);
 /// Whether the Home count counts the friend requests past their hook.
 static HOME_INLINES_FRIENDS: AtomicBool = AtomicBool::new(false);
 static TALLY: [OnceLock<TallyFn>; TALLIES] = [const { OnceLock::new() }; TALLIES];
@@ -318,7 +321,14 @@ extern "C" fn home_count(store: *const u8) -> u32 {
    } else {
       count
    };
-   without_message_requests(store, count)
+   let count = without_message_requests(store, count);
+   HOME_SHOWN.store(count, Ordering::Release);
+   count
+}
+
+/// The count on Home, or 0 where its count is not hooked.
+pub fn home() -> u32 {
+   HOME_SHOWN.load(Ordering::Acquire)
 }
 
 extern "C" fn tally<const N: usize>(out: *mut u64, store: *const u8) -> *mut u64 {
