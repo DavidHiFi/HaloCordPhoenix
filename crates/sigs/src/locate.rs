@@ -26,6 +26,8 @@ pub mod commands;
 #[cfg(desktop_locators)]
 pub mod composer;
 #[cfg(desktop_locators)]
+pub mod chat_toast;
+#[cfg(desktop_locators)]
 pub mod connecting;
 #[cfg(desktop_locators)]
 pub mod counts;
@@ -1983,6 +1985,12 @@ pub const LOCATORS: &[Locator] = &[
       name:     "backdrop blur",
       families: DESKTOP,
       run:      |ix| hookable(ix, backdrop_blur::backdrop_blur(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "chat pop-up outline",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, chat_toast::pill_outline(ix)?),
    },
    #[cfg(desktop_locators)]
    Locator {

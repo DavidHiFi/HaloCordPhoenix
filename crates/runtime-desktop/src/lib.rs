@@ -17,6 +17,8 @@ mod call_idle;
 mod capture;
 mod channel_gate;
 mod channels;
+#[cfg(x86_desktop)]
+mod chat_toasts;
 #[cfg(windows)]
 #[cfg(windows)]
 mod channel_hold;
@@ -607,6 +609,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("chat_toasts", || chat_toasts::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("spinner", || spinner::install(&image, &ix));
    feature("composer", || composer::install(&ix));

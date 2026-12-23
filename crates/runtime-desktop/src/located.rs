@@ -443,6 +443,9 @@ pub static BACKDROP_BLUR: Locator<usize> =
       locate::backdrop_blur::backdrop_blur(ix)
    });
 #[cfg(x86_desktop)]
+pub static CHAT_TOAST_OUTLINE: Locator<usize> =
+   Locator::new("chat_toast::pill_outline", |ix| locate::chat_toast::pill_outline(ix));
+#[cfg(x86_desktop)]
 pub static APP_SPINNER: Locator<usize> =
    Locator::new("connecting::app_spinner", |ix| locate::connecting::app_spinner(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
@@ -482,6 +485,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MODAL,
       #[cfg(x86_desktop)]
       &BACKDROP_BLUR,
+      #[cfg(x86_desktop)]
+      &CHAT_TOAST_OUTLINE,
       #[cfg(x86_desktop)]
       &APP_SPINNER,
       #[cfg(target_os = "linux")]

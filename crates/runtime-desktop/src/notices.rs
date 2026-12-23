@@ -32,6 +32,7 @@ use crate::gpui::{
    BtnVariant,
    RawDiv,
    RcFnVtbl,
+   W_FULL,
    argb_to_hsla,
    gpui_px,
 };
@@ -576,6 +577,32 @@ fn on_glass(mut parent: RawDiv, div: RawDiv, radius: f32, open: f32) -> Option<R
    };
    let mut glass = gpui::backdrop_blurred(div, [radius; 4], blur * open)?;
    gpui::push_any(&mut parent, &mut glass).then_some(parent)
+}
+
+/// A pill-shaped sheet of notice glass that fills whatever it is pushed into,
+/// or `None` where notices are solid.
+#[cfg(x86_desktop)]
+pub fn glass_sheet() -> Option<RawDiv> {
+   /// Discord's one-line pop-up is 40 px high.
+   const ROUND: f32 = 20.0;
+   let blur = blur()?;
+   let pal = crate::mana_theme::sunbird_palette();
+   let mut fill = gpui::raw_div()?;
+   gpui::style_div(&mut fill, |s| {
+      s.lengths(&s.at.size, W_FULL);
+      s.lengths(&s.at.corner_radii, gpui_px(ROUND));
+      s.lengths(&s.at.border_widths, gpui_px(EDGE));
+      s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.border, None));
+      s.solid_background(surface(100));
+   });
+   let mut glass = gpui::backdrop_blurred(fill, [ROUND; 4], blur)?;
+   let mut sheet = gpui::raw_div()?;
+   gpui::style_div(&mut sheet, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.lengths(&s.at.size, W_FULL);
+   });
+   gpui::push_any(&mut sheet, &mut glass).then_some(sheet)
 }
 
 /// `card` on its glass, `open` of the way in from its side of the window.
