@@ -599,18 +599,16 @@ pub struct SheetLook {
    pub border: [f32; 4],
    pub edge:   f32,
    pub radius: f32,
-   /// `None` where notices are solid.
-   pub blur:   Option<f32>,
 }
 
 #[cfg(all(windows, x86_desktop))]
 pub fn sheet_look() -> SheetLook {
+   let pal = crate::mana_theme::sunbird_palette();
    SheetLook {
-      fill:   surface(100),
-      border: crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().border, None),
+      fill:   crate::mana_theme::color_to_hsla(pal.bg_code, Some(1.0)),
+      border: crate::mana_theme::color_to_hsla(pal.border, None),
       edge:   EDGE,
       radius: f32::from(crate::window::load().notice_radius),
-      blur:   blur(),
    }
 }
 

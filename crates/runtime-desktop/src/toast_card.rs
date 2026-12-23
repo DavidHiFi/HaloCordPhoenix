@@ -1,5 +1,6 @@
-//! Puts the pop-ups Discord shows for "Copied", a saved change or an error on
-//! the same glass as our notices.
+//! Gives the pop-ups Discord shows for "Copied", a saved change or an error the
+//! look of our notices. They are solid: their elements keep a blur radius that
+//! Discord never draws, so a see-through card would show sharp text behind it.
 
 use std::{
    ffi::c_void,
@@ -15,8 +16,6 @@ use crate::gpui;
 type Element = *mut c_void;
 /// `border_color(element, &hsla) -> element`, and `bg` alike.
 type ColorFn = unsafe extern "C" fn(Element, *const [f32; 4]) -> Element;
-/// `backdrop_blur(element, radius bits) -> element`.
-type BlurFn = unsafe extern "C" fn(Element, u32) -> Element;
 
 /// The counts a shared box starts with.
 const COUNTS: usize = 0x10;
@@ -24,7 +23,6 @@ const COUNTS: usize = 0x10;
 struct Card {
    border: ColorFn,
    fill:   ColorFn,
-   blur:   BlurFn,
    /// Where an element keeps its boxed style.
    style:  usize,
 }
@@ -35,7 +33,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found: ToastCard = match crate::located::TOAST_CARD.get(ix) {
       Ok(found) => found,
       Err(err) => {
-         log::warn!("pop-ups: {err}, they stay solid");
+         log::warn!("pop-ups: {err}, they keep Discord's look");
          return;
       },
    };
@@ -43,7 +41,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       return;
    };
    if found.backdrop != layout.style.background + COUNTS {
-      log::warn!("pop-ups: the boxed style moved, they stay solid");
+      log::warn!("pop-ups: the boxed style moved, they keep Discord's look");
       return;
    }
    // SAFETY: the locator names calls of this signature in Discord's own card
@@ -83,8 +81,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       let _ = CARD.set(Card {
          border,
          fill,
-         // SAFETY: the locator names Discord's own function of this signature.
-         blur: unsafe { std::mem::transmute::<usize, BlurFn>(found.blur) },
          style: found.style,
       });
       log::info!("pop-ups: hooked @ {:#x}", found.border);
@@ -93,8 +89,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 
 static FILL: OnceLock<ColorFn> = OnceLock::new();
 
-/// Gives the card our edge, fill, corners and blur in place of its thin
-/// border.
+/// Gives the card our edge, fill and corners in place of its thin border.
 unsafe extern "C" fn border_detour(element: Element, color: *const [f32; 4]) -> Element {
    let Some(card) = CARD.get() else {
       // Discord's threads start after `install` returns, so this is never met.
@@ -108,10 +103,7 @@ unsafe extern "C" fn border_detour(element: Element, color: *const [f32; 4]) -> 
    // border leaves the element and its boxed style with one owner, so the
    // style can be written in place.
    unsafe {
-      let mut element = (card.fill)(element, &raw const look.fill);
-      if let Some(blur) = look.blur {
-         element = (card.blur)(element, blur.to_bits());
-      }
+      let element = (card.fill)(element, &raw const look.fill);
       let element = (card.border)(element, &raw const look.border);
       let boxed = element.cast::<u8>().add(card.style).cast::<*mut u8>().read();
       if !boxed.is_null() {

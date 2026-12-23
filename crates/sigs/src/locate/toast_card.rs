@@ -17,7 +17,7 @@ use crate::{
    one,
 };
 
-/// Where the card is coloured, and what puts a blur behind an element.
+/// Where the card is coloured.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ToastCard {
    /// The call that sets the card's border colour, on every kind of card.
@@ -26,8 +26,6 @@ pub struct ToastCard {
    pub fill:     usize,
    /// The call that fills the row in the card.
    pub row:      usize,
-   /// `backdrop_blur(element, radius bits) -> element`.
-   pub blur:     usize,
    /// Where an element keeps the pointer to its boxed style.
    pub style:    usize,
    /// Where that box keeps the background.
@@ -57,18 +55,10 @@ pub fn toast_card(ix: &Index<'_>) -> Found<ToastCard> {
    let [border, fill, row, setter] = one("toast card", &cards)?;
    let setter = ix.func(setter)?;
    let (style, backdrop) = background(&setter).ok_or("the toast card's fill is not a background")?;
-   let clone = *setter.calls().first().ok_or("the toast card's fill copies nothing")?;
-   let blurs = ix
-      .funcs(ix.call_sites(clone))
-      .iter()
-      .filter(|func| func.size() < SETTER && sets_blur(func))
-      .map(|func| func.start)
-      .collect::<Vec<_>>();
    Ok(ToastCard {
       border,
       fill,
       row,
-      blur: one("backdrop_blur", &blurs)?,
       style,
       backdrop,
    })
@@ -124,18 +114,4 @@ fn background(func: &Func<'_>) -> Option<(usize, usize)> {
       _ => None,
    })?;
    Some((style, backdrop))
-}
-
-/// Whether `func` ends by writing `Some(radius)`, a tag of 1 and the number it
-/// was given beside it.
-fn sets_blur(func: &Func<'_>) -> bool {
-   func.steps().windows(2).any(|pair| {
-      matches!(
-         (pair[0].op, pair[1].op),
-         (
-            Op::Store { value: Value::Imm(1), base, offset, size: 4 },
-            Op::Store { value: Value::Reg(_), base: same, offset: next, size: 4 },
-         ) if base == same && next == offset + 4 && offset >= 0x40
-      )
-   })
 }
