@@ -677,6 +677,9 @@ const BODY_IDS: [&[u8]; 2] = [b"app-body", b"app-body-row"];
 /// Records the workspace's "an overlay covers me" gate, which
 /// `Workspace::render` asks each time it renders.
 pub fn note_covered(covered: bool) {
+   if !covered {
+      crate::mana_theme::clear_settings_panel(false);
+   }
    if COVERED.swap(covered, Ordering::AcqRel) != covered {
       if covered {
          COVERED_AT.store(gpui::now_ms().max(1), Ordering::Release);
@@ -3092,8 +3095,17 @@ unsafe extern "C" fn settings_layer_detour(
    let Some(orig) = ORIG_SETTINGS_LAYER.get().copied() else {
       return sret;
    };
+   // Discord dims the chat with a dark sheet of its own and lays its pages on
+   // another, which together hide the glass, so on glass neither is drawn.
+   let on_glass = matches!(settings_floor(), Floor::Window(_) | Floor::Blurred(..));
+   crate::mana_theme::clear_settings_panel(on_glass && COVERED.load(Ordering::Acquire));
    // SAFETY: Discord's own render first, with its own arguments.
-   let out = unsafe { orig(sret, layer, window, cx) };
+   let render = || unsafe { orig(sret, layer, window, cx) };
+   let out = if on_glass {
+      crate::mana_theme::without_settings_scrim(render)
+   } else {
+      render()
+   };
    SETTINGS_AT.store(gpui::now_ms().max(1), Ordering::Release);
    let modal = MODAL_OPEN.load(Ordering::Acquire);
    if !modal {

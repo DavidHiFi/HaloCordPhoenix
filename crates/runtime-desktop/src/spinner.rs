@@ -27,6 +27,9 @@ static ORIG: OnceLock<SpinnerFn> = OnceLock::new();
 
 /// The side of the box Discord's own spinner fills.
 const SIDE: f32 = 200.0;
+/// Pixels wide the picture draws inside that box, so its ring clears the
+/// "Did you know" line under it.
+const PICTURE: f32 = 156.0;
 const RING: &[u8] = include_bytes!("spinner/ring.webp");
 const PULSE: &[u8] = include_bytes!("spinner/pulse.webp");
 /// Each picture at rest, which decodes at once.
@@ -87,17 +90,22 @@ fn build() -> Option<RawAnyElement> {
    let speed = config.spinner_speed;
    let name = format!("spinner-{}-{speed}.webp", config.spinner.name());
    let path = crate::icons::register_picture(&name, || paced(picture, speed))?;
-   let moving = gpui::moving_image(path, "sunbird-startup-spinner", SIDE, SIDE)?;
+   let moving = gpui::moving_image(path, "sunbird-startup-spinner", PICTURE, PICTURE)?;
    // The loading screen can be over before every frame is decoded, so the
    // still shows until then, under the moving picture.
    let name = format!("spinner-{}-still.webp", config.spinner.name());
    let still = crate::icons::register_picture(&name, || still.to_vec())?;
-   let mut still = gpui::image_any(still, SIDE, SIDE, 0.0)?;
-   let mut under = gpui::raw_div()?;
-   gpui::style_div(&mut under, |s| {
-      s.set(s.at.position, gpui::POSITION_ABSOLUTE);
-      s.lengths(&s.at.inset, gpui::gpui_px(0.0));
-   });
+   let mut still = gpui::image_any(still, PICTURE, PICTURE, 0.0)?;
+   let centred = || {
+      let mut layer = gpui::raw_div()?;
+      gpui::style_div(&mut layer, |s| {
+         s.set(s.at.position, gpui::POSITION_ABSOLUTE);
+         s.lengths(&s.at.inset, gpui::gpui_px((SIDE - PICTURE) / 2.0));
+      });
+      Some(layer)
+   };
+   let mut under = centred()?;
+   let over = gpui::push_div(centred()?, moving);
    let mut stack = gpui::raw_div()?;
    gpui::style_div(&mut stack, |s| {
       s.set(s.at.position, POSITION_RELATIVE);
@@ -107,7 +115,7 @@ fn build() -> Option<RawAnyElement> {
    if !gpui::push_any(&mut under, &mut still) {
       return None;
    }
-   gpui::div_any(gpui::push_div(gpui::push_div(stack, under), moving))
+   gpui::div_any(gpui::push_div(gpui::push_div(stack, under), over))
 }
 
 /// The animated WebP `picture` with each frame's time set for `speed` percent.
