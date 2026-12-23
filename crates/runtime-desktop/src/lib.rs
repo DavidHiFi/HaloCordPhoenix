@@ -9,6 +9,8 @@ mod announced_stream;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
+#[cfg(all(windows, x86_desktop))]
+mod blur_draw;
 mod builtins;
 mod cache;
 mod call_buttons;
@@ -19,7 +21,6 @@ mod channel_gate;
 mod channels;
 #[cfg(x86_desktop)]
 mod chat_toasts;
-#[cfg(windows)]
 #[cfg(windows)]
 mod channel_hold;
 mod channel_sidebar_rows;
@@ -609,6 +610,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("blur_draw", || blur_draw::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("chat_toasts", || chat_toasts::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]

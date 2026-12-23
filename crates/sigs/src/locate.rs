@@ -10,6 +10,8 @@ pub mod call_idle;
 #[cfg(desktop_locators)]
 pub mod backdrop_blur;
 #[cfg(desktop_locators)]
+pub mod blur_draw;
+#[cfg(desktop_locators)]
 pub mod build_expiry;
 #[cfg(desktop_locators)]
 pub mod calls;
@@ -1985,6 +1987,18 @@ pub const LOCATORS: &[Locator] = &[
       name:     "backdrop blur",
       families: DESKTOP,
       run:      |ix| hookable(ix, backdrop_blur::backdrop_blur(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "backdrop blur draw",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            hookable(ix, blur_draw::blur_draw(ix)?)
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {

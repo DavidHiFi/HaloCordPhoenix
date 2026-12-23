@@ -442,6 +442,9 @@ pub static BACKDROP_BLUR: Locator<usize> =
    Locator::new("backdrop_blur::backdrop_blur", |ix| {
       locate::backdrop_blur::backdrop_blur(ix)
    });
+#[cfg(all(windows, x86_desktop))]
+pub static BLUR_DRAW: Locator<usize> =
+   Locator::new("blur_draw::blur_draw", |ix| locate::blur_draw::blur_draw(ix));
 #[cfg(x86_desktop)]
 pub static CHAT_TOAST_OUTLINE: Locator<usize> =
    Locator::new("chat_toast::pill_outline", |ix| locate::chat_toast::pill_outline(ix));
@@ -485,6 +488,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &MODAL,
       #[cfg(x86_desktop)]
       &BACKDROP_BLUR,
+      #[cfg(all(windows, x86_desktop))]
+      &BLUR_DRAW,
       #[cfg(x86_desktop)]
       &CHAT_TOAST_OUTLINE,
       #[cfg(x86_desktop)]
