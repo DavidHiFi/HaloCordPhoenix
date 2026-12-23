@@ -167,12 +167,17 @@ jobs:
           powershell -NoProfile -File scripts/test-HaloCord.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Compress-Archive -Path payload/* -DestinationPath target/release/HaloCordPhoenix-Windows-x64.zip
+      - name: Write the feed the in-app updater reads
+        shell: pwsh
+        run: ./scripts/halocord-publish.ps1 -Dll payload/phoenix.dll -OutDir target/release/feed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: setup
           path: |
             target/release/HaloCordPhoenix-Setup.exe
             target/release/HaloCordPhoenix-Windows-x64.zip
+            target/release/feed/phoenix.dll
+            target/release/feed/halocord-update.json
           if-no-files-found: error
       - run: cargo test --locked --release -p halocord-paths -p halocord-setup -p phoenix-inject -p phoenix-runtime-desktop -p phoenix-runtime -p phoenix-ui-desktop
       - name: Verify install, repair and removal alongside regular Discord
@@ -220,7 +225,8 @@ jobs:
           options=(--prerelease --latest=false)
           switch_channels='between Stable, Nightly and Developer'
           case "$CHANNEL" in
-            stable) options=(--latest) ;;
+            # Copies installed without Setup read the feed from the latest release.
+            stable) options=(package/feed/phoenix.dll package/feed/halocord-update.json --latest) ;;
           esac
           printf 'Run %s and choose Install, then open HaloCord from Start. Every HaloCord plugin is included. Run Setup again to repair, uninstall or switch %s.\n\nSHA-256\n\n    %s  %s\n    %s  %s\n' "$asset" "$switch_channels" "$hash" "$asset" "$ziphash" "$portable" > notes.md
           gh release create "$TAG" "package/$asset" "package/$portable" --target "$SHA" --title "HaloCord · ${CHANNEL^} $VERSION" --notes-file notes.md --generate-notes "${options[@]}"
@@ -231,6 +237,10 @@ jobs:
           cmp "package/$asset" public.exe
           if [[ "$CHANNEL" == stable ]]; then
             test "$(gh api "$api/releases/latest" --jq .tag_name)" = "$TAG"
+            for file in phoenix.dll halocord-update.json; do
+              curl --proto '=https' --proto-redir '=https' --retry 4 --retry-all-errors -fsSL "https://github.com/$GH_REPO/releases/latest/download/$file" -o "public-$file"
+              cmp "package/feed/$file" "public-$file"
+            done
           elif [[ "$CHANNEL" == developer ]]; then
             digest=$(gh api "$api/releases/tags/$TAG" --jq ".assets[] | select(.name == \"$asset\") | .digest")
             test "$digest" = "sha256:$hash"
