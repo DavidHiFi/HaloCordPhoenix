@@ -1546,6 +1546,19 @@ mod tests {
       }
    }
 
+   /// The owner has had to ask for these to go more than once.
+   #[test]
+   fn readme_describes_halocord_as_its_own_patcher() {
+      let readme = include_str!("../../../README.md");
+      let intro = readme.split("## Credits").next().unwrap().to_lowercase();
+      for wrong in ["sunbird", "+ repository", "add the repository", "account that supports", "check updates"] {
+         assert!(!intro.contains(wrong), "README.md says \"{wrong}\" above the credits");
+      }
+      for button in ["install", "repair", "uninstall", "check for updates"] {
+         assert!(intro.contains(button), "README.md no longer mentions {button}");
+      }
+   }
+
    /// Text past the bottom of the panel is cut off, so measure it with a long folder.
    #[test]
    fn body_text_fits_the_panel() {
