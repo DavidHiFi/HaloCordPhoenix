@@ -56,7 +56,9 @@ mod markup;
 mod page;
 mod plugin_page;
 mod plugins;
+mod theme_store;
 mod themes;
+pub mod virtual_list;
 #[cfg(windows)]
 mod window_card;
 
@@ -541,11 +543,6 @@ enum OpenMenu {
    Developer,
 }
 
-/// Cards the Plugins tab builds on one draw. Every card calls Discord's
-/// GPUI builders, so building all of them stalls the page at a few hundred
-/// installed plugins; the rest wait behind Show more.
-const PLUGINS_PAGE: usize = 40;
-
 #[derive(Clone)]
 struct UiState {
    health:              Option<std::sync::Arc<status::Snapshot>>,
@@ -554,7 +551,6 @@ struct UiState {
    open_menu:           OpenMenu,
    source_filter:       Option<String>,
    developer_filter:    Option<String>,
-   plugins_shown:       usize,
    catalog_filter:      Option<CatalogGroup>,
    catalog_filter_open: bool,
    #[cfg(any(windows, target_os = "linux"))]
@@ -582,7 +578,6 @@ impl Default for UiState {
          open_menu:           OpenMenu::None,
          source_filter:       None,
          developer_filter:    None,
-         plugins_shown:       PLUGINS_PAGE,
          catalog_filter:      None,
          catalog_filter_open: false,
          #[cfg(any(windows, target_os = "linux"))]
@@ -630,6 +625,8 @@ enum Action {
    ToggleStaff,
    ToggleDeveloperMode,
    SetStartupSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// "Always allow native code from plugins" back to its default, off.
+   ResetNativeAutoAllow,
    /// A Window card switch.
    #[cfg(windows)]
    SetWindowSwitch(fn(&mut crate::window::WindowConfig, bool)),
@@ -643,7 +640,16 @@ enum Action {
    SetAllPlugins(bool),
    OpenDevTools,
    JoinServer,
+   /// An Install updates automatically or Restart automatically switch.
+   #[cfg(windows)]
+   SetUpdateSetting(fn(&mut crate::config::LauncherConfig, bool)),
+   /// A HaloCord update button.
+   #[cfg(windows)]
+   HaloCordUpdate(general::HaloCordStep),
+   /// Upstream's update buttons; on Windows HaloCord's own updater replaces them.
+   #[cfg_attr(windows, allow(dead_code))]
    CheckUpdates,
+   #[cfg_attr(windows, allow(dead_code))]
    ApplyUpdates,
    RestartSunbird,
    RestartWithoutPlugins,
@@ -651,7 +657,6 @@ enum Action {
    DiscordUpdate(DiscordStep),
    RefreshCatalog,
    TogglePlugin(String),
-   ShowMorePlugins,
    EditPluginCode(String),
    OpenInstallUrl,
    InstallFromFile,
@@ -677,6 +682,8 @@ enum Action {
    OpenUserPluginsFolder,
    /// A native `Select`'s options, picked by index.
    Choose(Vec<Self>),
+   /// A Theme Marketplace button.
+   Store(theme_store::Step),
 }
 
 /// What the channel switch's prompt buttons do.
@@ -758,6 +765,15 @@ unsafe fn switch_callback(
             // Discord's UI thread.
             std::thread::spawn(crate::config::save_or_report);
             // The channel switch shows a restart row once it differs.
+            crate::settings::refresh();
+         },
+         #[cfg(windows)]
+         Action::SetUpdateSetting(set) => {
+            crate::config::update(|config| set(config, on));
+            std::thread::spawn(|| {
+               crate::config::save_or_report();
+               crate::halocord_update::settings_changed();
+            });
             crate::settings::refresh();
          },
          #[cfg(windows)]
@@ -859,7 +875,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetFilter(filter) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.filter = filter;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleFilterMenu => {
@@ -873,7 +888,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetSourceFilter(source) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.source_filter = source;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleSourceMenu => {
@@ -887,7 +901,6 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetDeveloperFilter(developer) => {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.developer_filter = developer;
-            ui.plugins_shown = PLUGINS_PAGE;
             ui.open_menu = OpenMenu::None;
          },
          Action::ToggleDeveloperMenu => {
@@ -907,24 +920,29 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
             let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
             ui.catalog_filter_open = !ui.catalog_filter_open;
          },
-         Action::ShowMorePlugins => {
-            let mut ui = UI_STATE.lock().unwrap_or_else(PoisonError::into_inner);
-            ui.plugins_shown = ui.plugins_shown.saturating_add(PLUGINS_PAGE);
-         },
          Action::OpenPlugin(name) => plugin_page::open(&name, window, app),
          Action::ReloadAll => phoenix_runtime::reload_all(),
          Action::SetAllPlugins(on) => set_all_plugins(on),
          Action::OpenDevTools => phoenix_ui_desktop::open_devtools(),
          Action::JoinServer => {
             if let Err(err) = phoenix_ui_desktop::open_url(general::SERVER_INVITE) {
-               log::warn!("sunbird: open invite: {err}");
+               log::warn!("halocord: open invite: {err}");
             }
          },
+         #[cfg(windows)]
+         Action::HaloCordUpdate(step) => general::run_halocord_step(step),
          Action::ChannelStep(ChannelStep::Download) => crate::channel_gate::download(),
          Action::ChannelStep(ChannelStep::Cancel) => crate::channel_gate::cancel(),
          Action::CheckUpdates => crate::check_updates(),
          Action::ApplyUpdates => update::apply(),
          Action::RestartSunbird => crate::restart_after_update(),
+         Action::ResetNativeAutoAllow => {
+            crate::config::update(|config| {
+               config.native_auto_allow = crate::config::LauncherConfig::default().native_auto_allow;
+            });
+            std::thread::spawn(crate::config::save_or_report);
+            crate::settings::refresh();
+         },
          // Restarting exits the process, so it runs off Discord's UI thread.
          Action::RestartWithoutPlugins => {
             std::thread::spawn(crate::safe_mode::restart_without_plugins);
@@ -986,6 +1004,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::ThemeCode(file) => themes::open_theme_code(file),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
+         Action::Store(step) => theme_store::run(step),
          #[cfg(windows)]
          Action::OpenUserPluginsFolder => plugins::open_user_folder(),
          Action::InstallCatalog(name) => {
@@ -1184,6 +1203,15 @@ impl Style {
    /// A one-byte enum field.
    pub fn set(&self, field: usize, value: u8) {
       self.put(field, value);
+   }
+
+   /// A one-byte enum field as it stands, None past the refinement.
+   pub fn byte(&self, field: usize) -> Option<u8> {
+      if field >= self.at.bytes {
+         return None;
+      }
+      // SAFETY: as in `put`, and the read is inside the refinement.
+      Some(unsafe { self.ptr.add(field).read() })
    }
 
    /// An `Option<Length>` or similar 8-byte field, [`gpui_px`] or [`W_FULL`].
@@ -1704,6 +1732,22 @@ pub fn style_div(div: &mut RawDiv, f: impl FnOnce(&Style)) {
    }
 }
 
+/// Writes through a `StyleRefinement` that sits at `ptr`.
+///
+/// # Safety
+///
+/// `ptr` is a live refinement of this Discord's layout that nothing else
+/// reads or writes during the call.
+#[cfg(all(windows, x86_desktop))]
+pub unsafe fn style_at(ptr: *mut u8, f: impl FnOnce(&Style)) {
+   if let Some(layout) = layout() {
+      f(&Style {
+         ptr,
+         at: &layout.style,
+      });
+   }
+}
+
 /// Sets a fresh `Div`'s native hover background and gives GPUI a stable ID
 /// to store hover state against. Without the ID, pointer motion won't redraw it.
 #[cfg(all(windows, x86_desktop))]
@@ -2157,6 +2201,64 @@ pub fn div_any(div: RawDiv) -> Option<RawAnyElement> {
    Some(unsafe { any.assume_init() })
 }
 
+/// `BackdropBlurred::into_any_element(sret, *mut BackdropBlurred)`, which moves
+/// the element out of its second argument.
+type BlurFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawBlur) -> *mut RawAnyElement;
+static BLUR: OnceLock<BlurFn> = OnceLock::new();
+
+/// Mana's `BackdropBlurred`, laid out as
+/// [`phoenix_sigs::locate::backdrop_blur`] describes it.
+#[repr(C, align(8))]
+struct RawBlur([u8; locate::backdrop_blur::ELEMENT]);
+
+/// Resolves the element [`backdrop_blurred`] builds, after [`locate()`].
+#[cfg(x86_desktop)]
+pub fn locate_blur(ix: &crate::located::LazyIndex<'_>) {
+   match crate::located::BACKDROP_BLUR.get(ix) {
+      Ok(found) => {
+         // SAFETY: the locator names Discord's own function of this signature.
+         let _ = BLUR.set(unsafe { std::mem::transmute::<usize, BlurFn>(found) });
+         log::info!("desktop gpui: blurred surfaces @ {found:#x}");
+      },
+      Err(err) => log::warn!("desktop gpui: {err}, surfaces over the chat stay solid"),
+   }
+}
+
+/// Whether [`backdrop_blurred`] can blur, so a surface may be see-through.
+pub fn can_blur() -> bool {
+   BLUR.get().is_some()
+}
+
+/// `div` over a blur, `blur` pixels wide, of everything the window drew before
+/// it, cut to `radii`. `div` lays out and draws as it would alone.
+pub fn backdrop_blurred(div: RawDiv, radii: [f32; 4], blur: f32) -> Option<RawAnyElement> {
+   use locate::backdrop_blur::{
+      CHILD,
+      CORNERS,
+      ELEMENT,
+      FACTORS,
+      RADIUS,
+   };
+   const _: () = assert!(CHILD + size_of::<RawAnyElement>() <= CORNERS && CORNERS + 16 <= RADIUS);
+   let into_any = *BLUR.get()?;
+   let child = div_any(div)?;
+   let mut element = RawBlur([0; ELEMENT]);
+   let mut out = MaybeUninit::<RawAnyElement>::uninit();
+   // SAFETY: every field lies in the element's `ELEMENT` bytes. `into_any`
+   // moves the element, and the child in it, into the `AnyElement` it writes.
+   unsafe {
+      let at = element.0.as_mut_ptr();
+      at.add(CHILD).cast::<RawAnyElement>().write_unaligned(child);
+      at.add(CORNERS).cast::<[f32; 4]>().write_unaligned(radii);
+      at.add(RADIUS).cast::<f32>().write_unaligned(blur.max(0.0));
+      for factor in FACTORS {
+         at.add(factor).cast::<f32>().write_unaligned(1.0);
+      }
+      into_any(out.as_mut_ptr(), &raw mut element);
+      Some(out.assume_init())
+   }
+}
+
 /// Converts 32-bit ARGB (`0xAARRGGBB`) into GPUI's `[h, s, l, a]`
 /// (`0.0..=1.0`).
 #[expect(clippy::many_single_char_names, reason = "the HSL formula's own names")]
@@ -2571,19 +2673,29 @@ pub fn native_select(
 /// # Safety
 /// `ss` points to a live `SharedString`.
 pub unsafe fn shared_str(ss: *const SharedString) -> Option<String> {
+   // SAFETY: the caller's.
+   let bytes = unsafe { shared_bytes(ss) }?;
+   str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+/// The bytes of a `SharedString` Discord lends a callback, uncopied, for
+/// hooks that run on every element.
+///
+/// # Safety
+/// `ss` points to a live `SharedString` that outlives `'a`.
+pub unsafe fn shared_bytes<'a>(ss: *const SharedString) -> Option<&'a [u8]> {
    // SAFETY: the caller's `SharedString`, whose tag says where its bytes are.
-   let bytes = unsafe {
+   unsafe {
       let ss = &*ss;
-      match ss.tag {
+      Some(match ss.tag {
          SharedString::STATIC => slice::from_raw_parts(ss.ptr, ss.len),
          SharedString::ARC => slice::from_raw_parts(ss.ptr.add(16), ss.len),
          len @ 0..SharedString::STATIC => {
             slice::from_raw_parts(ptr::from_ref(ss).cast::<u8>().add(1), len.into())
          },
          _ => return None,
-      }
-   };
-   str::from_utf8(bytes).ok().map(str::to_owned)
+      })
+   }
 }
 
 /// GPUI's `Img` builders, resolved by [`locate_img`].
@@ -2591,6 +2703,7 @@ struct ImgSymbols {
    new:       ImgNew,
    into_any:  ImgIntoAnyFn,
    style_box: usize,
+   size:      usize,
 }
 
 type RawImg = Scratch<{ layout::IMG_CAP }>;
@@ -2678,6 +2791,7 @@ pub fn locate_img(ix: &crate::located::LazyIndex<'_>) {
       new,
       into_any: unsafe { std::mem::transmute::<usize, ImgIntoAnyFn>(into_any) },
       style_box: found.style_box,
+      size: found.size,
    };
    let _ = IMG.set(symbols);
    log::info!("desktop gpui: resolved Img builders {found:x?}");
@@ -2692,6 +2806,67 @@ pub fn image_any(source: &str, width: f32, height: f32, radius: f32) -> Option<R
 
 /// [`image_any`] taking encoded [`gpui_px`] or [`gpui_rems`] lengths.
 fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<RawAnyElement> {
+   image_with(source, [width, height, radius], |_| {})
+}
+
+/// [`image_any`] that plays, filling a block of its own. GPUI steps a
+/// picture's frames only under an element id, which `Img` keeps in the same
+/// `Interactivity` a `Div` does, so the block is given `id` and the two are
+/// exchanged. `None` where they can't be.
+#[cfg(all(windows, x86_desktop))]
+pub fn moving_image(source: &str, id: &str, width: f32, height: f32) -> Option<RawDiv> {
+   let sym = SYMBOLS.get()?;
+   let img = IMG.get()?;
+   let len = sym.layout.div.interactivity_size;
+   if !crate::modal::supports_div_id() {
+      return None;
+   }
+   let mut block = raw_div()?;
+   let [wide, high] = [gpui_px(width), gpui_px(height)];
+   style_div(&mut block, |s| {
+      s.length(s.at.size[0], wide);
+      s.length(s.at.size[1], high);
+      s.float(s.at.flex_shrink, 0.0);
+   });
+   crate::modal::set_div_id(&mut block, id);
+   let held = crate::modal::interactivity(&mut block)?;
+   // SAFETY: the block's own live style, whose box its `Interactivity` holds.
+   let style = unsafe { (sym.div_style_mut)(&raw mut block) }.addr();
+   // SAFETY: `held` is the block's live `Interactivity` of `len` bytes.
+   let words = unsafe { slice::from_raw_parts(held, len) };
+   let at = inline_at(words, style, img.style_box, img.size)?;
+   let mut any = image_with(source, [wide, high, gpui_px(0.0)], |built| {
+      // SAFETY: both are whole `Interactivity`s of `len` bytes, apart from one
+      // another, which move as bytes: `inline_at` keeps the second inside the
+      // `Img`.
+      unsafe { ptr::swap_nonoverlapping(held, built.as_mut_ptr().add(at), len) };
+   })?;
+   push_any(&mut block, &mut any).then_some(block)
+}
+
+/// Where an element of `size` bytes keeps its `Interactivity`, whose bytes in
+/// another element are `words`, from where each keeps its boxed style: at
+/// `style_box` here, and there in the one word that is `style`.
+fn inline_at(words: &[u8], style: usize, style_box: usize, size: usize) -> Option<usize> {
+   let mut held = words
+      .chunks_exact(size_of::<usize>())
+      .enumerate()
+      .filter(|(_, word)| **word == style.to_ne_bytes())
+      .map(|(index, _)| index * size_of::<usize>());
+   let (Some(within), None) = (held.next(), held.next()) else {
+      return None;
+   };
+   let at = style_box.checked_sub(within)?;
+   (at + words.len() <= size).then_some(at)
+}
+
+/// An `Img` of an encoded width, height and corner radius, handed to `finish`
+/// before it becomes an `AnyElement`.
+fn image_with(
+   source: &str,
+   [width, height, radius]: [u64; 3],
+   finish: impl FnOnce(&mut RawImg),
+) -> Option<RawAnyElement> {
    let sym = SYMBOLS.get()?;
    let img = IMG.get()?;
    let mut built = RawImg::zeroed();
@@ -2728,6 +2903,7 @@ fn image_sized(source: &str, width: u64, height: u64, radius: u64) -> Option<Raw
       s.lengths(&s.at.corner_radii, radius);
       s.float(s.at.flex_shrink, 0.0);
    }
+   finish(&mut built);
    let mut any = MaybeUninit::<RawAnyElement>::uninit();
    // SAFETY: moves the `Img` into a 32-byte `AnyElement`.
    unsafe {
@@ -2821,6 +2997,9 @@ fn inline_row_sized(
       let hsla = piece.color.map_or_else(accessory_muted, argb_to_hsla);
       if let Some(svg) = SVG.get().filter(|_| !piece.icons.is_empty()) {
          let mut icons = b.h_row_gap(zoomed(2.0), false);
+         // Tags keep their whole box: in a narrow row the text gives way,
+         // never an icon, so the last tag is not cut off at the edge.
+         b.style_div(&mut icons, |s| s.float(s.at.flex_shrink, 0.0));
          for icon in &piece.icons {
             let radius = zoomed(f32::from(icon.radius).min(size / 2.0));
             let image = icon
@@ -2861,6 +3040,17 @@ fn inline_row_sized(
             weight,
          )
       {
+         // Text is the piece that gives way: it truncates inside its own
+         // box instead of pushing the icons after it out of the row.
+         const OVERFLOW_HIDDEN: u8 = 2;
+         const WHITE_SPACE_NOWRAP: u8 = 1;
+         let mut line = line;
+         b.style_div(&mut line, |s| {
+            s.float(s.at.flex_shrink, 1.0);
+            s.length(s.at.min_size[0], gpui_px(0.0));
+            s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+            s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+         });
          row = b.push_div(row, line);
       }
    }
@@ -2913,6 +3103,13 @@ pub fn append_pieces(div: *mut c_void, pieces: &[Piece], lead: f32, keep_width: 
    let mut row = inline_row(&b, pieces, NAME_PIECE_PX);
    if keep_width {
       one_line(&b, &mut row);
+   } else {
+      const OVERFLOW_HIDDEN: u8 = 2;
+      b.style_div(&mut row, |s| {
+         s.float(s.at.flex_shrink, 1.0);
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      });
    }
    if lead > 0.0 {
       b.style_div(&mut row, |s| s.length(s.at.padding[3], zoomed(lead)));
@@ -3235,8 +3432,16 @@ pub fn render_sunbird_page(
       .unwrap_or_else(PoisonError::into_inner)
       .clone();
    ui.tab = ui.tab.or_general();
+   let started = std::time::Instant::now();
    let plugins = phoenix_runtime::plugins();
    page::render(&b, &ui, &plugins, sret, window, app);
+   if ui.tab == Tab::Plugins {
+      virtual_list::record(
+         started.elapsed(),
+         plugins::BUILT.load(std::sync::atomic::Ordering::Relaxed),
+         plugins.len(),
+      );
+   }
    true
 }
 
@@ -3305,7 +3510,7 @@ fn display_title(plugin: &phoenix_runtime::PluginInfo) -> String {
 }
 
 /// Where `plugin` was ported from, from its catalog meta when it has one.
-/// A bundled plugin comes from HaloCord itself, and every `hc-` plugin
+/// A bundled plugin is labelled "Built in", and every `hc-` plugin
 /// arrived through the `HaloCord` catalog.
 fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
    plugin
@@ -3314,7 +3519,9 @@ fn source_of(plugin: &phoenix_runtime::PluginInfo) -> Option<&str> {
       .as_deref()
       .filter(|source| !source.trim().is_empty())
       .or_else(|| {
-         if !plugin.installed || plugin.name.starts_with("hc-") {
+         if !plugin.installed {
+            Some("Built in")
+         } else if plugin.name.starts_with("hc-") {
             Some("HaloCord")
          } else {
             None
@@ -3368,6 +3575,20 @@ mod tests {
       move_last_before,
       source_of,
    };
+
+   #[cfg(all(windows, x86_desktop))]
+   #[test]
+   fn an_images_state_is_found_only_where_it_must_be() {
+      let style = 0x1234_5678usize;
+      let words = |held: [usize; 4]| held.map(usize::to_ne_bytes).concat();
+      let one = words([7, style, 0, 9]);
+      assert_eq!(super::inline_at(&one, style, 24, 64), Some(16));
+      // The style's box twice, never, before the element, or past its end.
+      assert_eq!(super::inline_at(&words([style, style, 0, 9]), style, 24, 64), None);
+      assert_eq!(super::inline_at(&words([7, 0, 0, 9]), style, 24, 64), None);
+      assert_eq!(super::inline_at(&one, style, 0, 64), None);
+      assert_eq!(super::inline_at(&one, style, 48, 64), None);
+   }
 
    /// A `SmallVec<[AnyElement; 2]>` holding `elements`, as Discord lays it out.
    fn small_vec(elements: &mut [[u8; layout::ANY_ELEMENT]]) -> [usize; 9] {
@@ -3494,6 +3715,6 @@ mod tests {
       assert_eq!(developer_of(&plugin), Some("zt"));
       plugin.installed = false;
       plugin.header.source = None;
-      assert_eq!(source_of(&plugin), Some("HaloCord"));
+      assert_eq!(source_of(&plugin), Some("Built in"));
    }
 }

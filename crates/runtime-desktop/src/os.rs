@@ -2063,7 +2063,7 @@ mod macos {
          }) {
             Ok(at) => at,
             Err(err) => {
-               log::warn!("relaunch: {err}, an update restarts without HaloCord Phoenix");
+               log::warn!("relaunch: {err}, an update restarts without HaloCord");
                return;
             },
          };
@@ -2072,7 +2072,7 @@ mod macos {
          // SAFETY: a string no thread reads while the loader's constructor
          // runs, replaced by one of the same length.
          match unsafe { image.write_code(at, &script) } {
-            Ok(()) => log::info!("relaunch: Discord's updater restarts through HaloCord Phoenix"),
+            Ok(()) => log::info!("relaunch: Discord's updater restarts through HaloCord"),
             Err(err) => log::warn!("relaunch: {err}"),
          }
       }

@@ -1,0 +1,168 @@
+//! Makes a backdrop blur replace what is under it.
+//!
+//! Discord blends a blur over the picture it was made from. Its window is
+//! see-through, so the blurred copy is too, and the sharp original shows
+//! through it. The renderer can also erase under a blur, but nothing asks it
+//! to, so each blur is drawn after an erase of its own shape.
+
+use std::sync::OnceLock;
+
+use phoenix_hook::image::Image;
+use phoenix_sigs::locate::blur_draw::{
+   BLUR,
+   BLURS,
+   CLEAR,
+   COPIES,
+   COPY,
+   COPY_SIZE,
+   KIND,
+   READY,
+};
+
+type Blur = [u8; BLUR];
+
+/// `draw(renderer, &scene, &Batch) -> Option<Box<Error>>`.
+type DrawFn = unsafe extern "C" fn(*const u8, *const u8, *const Batch) -> usize;
+
+/// The part of a scene the draw reads for a batch of blurs.
+#[repr(C)]
+struct Scene {
+   unread: [usize; BLURS / 8],
+   blurs:  *const Blur,
+   len:    usize,
+}
+
+#[repr(C)]
+struct Batch {
+   kind:  usize,
+   start: usize,
+   end:   usize,
+}
+
+static ORIG: OnceLock<DrawFn> = OnceLock::new();
+
+pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+   let target = match crate::located::BLUR_DRAW.get(ix) {
+      Ok(target) => target,
+      Err(err) => {
+         log::warn!("blur draw: {err}, sharp content shows through blurs");
+         return;
+      },
+   };
+   // SAFETY: the locator names the renderer's own function of this signature,
+   // and plugins load before its UI starts.
+   let orig = unsafe {
+      crate::hook::<DrawFn>(image, target, draw_detour as *const () as usize, "blur draw")
+   };
+   if let Some(orig) = orig {
+      let _ = ORIG.set(orig);
+      log::info!("blur draw: hooked @ {target:#x}");
+   }
+}
+
+unsafe extern "C" fn draw_detour(
+   renderer: *const u8,
+   scene: *const u8,
+   batch: *const Batch,
+) -> usize {
+   let Some(orig) = ORIG.get().copied() else {
+      return 0;
+   };
+   // SAFETY: the renderer passes its live scene and batch.
+   let erased = unsafe { with_erases(renderer, scene, &*batch) };
+   let Some(blurs) = erased else {
+      // SAFETY: forwards Discord's own arguments.
+      return unsafe { orig(renderer, scene, batch) };
+   };
+   let scene = Scene {
+      unread: [0; BLURS / 8],
+      blurs:  blurs.as_ptr(),
+      len:    blurs.len(),
+   };
+   let batch = Batch {
+      kind:  KIND,
+      start: 0,
+      end:   blurs.len(),
+   };
+   // SAFETY: for blurs the draw reads only the fields `Scene` fills, which the
+   // locator checks, and `blurs` outlives the call.
+   unsafe { orig(renderer, (&raw const scene).cast(), &raw const batch) }
+}
+
+/// The batch's blurs with an erase before each one that will be painted, or
+/// `None` where the batch holds nothing to erase under.
+///
+/// # Safety
+///
+/// `renderer` and `scene` are the live arguments of the draw.
+unsafe fn with_erases(renderer: *const u8, scene: *const u8, batch: &Batch) -> Option<Vec<Blur>> {
+   if batch.kind != KIND || batch.start >= batch.end {
+      return None;
+   }
+   // SAFETY: the locator pins both offsets to the pointer and count the draw
+   // itself reads.
+   let (blurs, copies) = unsafe {
+      (
+         table::<Blur>(scene.add(BLURS))?,
+         table::<[u32; COPY_SIZE / 4]>(renderer.add(COPIES))?,
+      )
+   };
+   erase_first(blurs.get(batch.start..batch.end)?, |copy| {
+      copies.get(copy).is_some_and(|state| state[0] == READY)
+   })
+}
+
+/// # Safety
+///
+/// `at` holds the pointer and count of a live slice of `T`.
+unsafe fn table<'a, T>(at: *const u8) -> Option<&'a [T]> {
+   // SAFETY: forwarded from the caller.
+   let (ptr, len) = unsafe { (at.cast::<*const T>().read(), at.add(8).cast::<usize>().read()) };
+   // SAFETY: forwarded from the caller.
+   (!ptr.is_null()).then(|| unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// A blur whose copy is not ready paints nothing, so erasing under it would
+/// leave a hole.
+fn erase_first(blurs: &[Blur], ready: impl Fn(usize) -> bool) -> Option<Vec<Blur>> {
+   let mut out = Vec::with_capacity(blurs.len() * 2);
+   for blur in blurs {
+      let copy = u32::from_ne_bytes([blur[COPY], blur[COPY + 1], blur[COPY + 2], blur[COPY + 3]]);
+      if blur[CLEAR] == 0 && ready(copy as usize) {
+         let mut erase = *blur;
+         erase[CLEAR] = 1;
+         out.push(erase);
+      }
+      out.push(*blur);
+   }
+   (out.len() > blurs.len()).then_some(out)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   fn blur(copy: u8, clear: u8) -> Blur {
+      let mut blur = [0; BLUR];
+      blur[COPY] = copy;
+      blur[CLEAR] = clear;
+      blur
+   }
+
+   #[test]
+   fn a_ready_blur_is_erased_under_first() {
+      let out = erase_first(&[blur(3, 0)], |copy| copy == 3);
+      assert_eq!(out, Some(vec![blur(3, 1), blur(3, 0)]));
+   }
+
+   #[test]
+   fn nothing_is_erased_under_a_blur_that_will_not_paint() {
+      assert_eq!(erase_first(&[blur(3, 0), blur(1, 1)], |copy| copy == 1), None);
+   }
+
+   #[test]
+   fn the_scene_puts_the_blurs_where_the_draw_reads_them() {
+      assert_eq!(std::mem::offset_of!(Scene, blurs), BLURS);
+      assert_eq!(std::mem::offset_of!(Scene, len), BLURS + 8);
+   }
+}

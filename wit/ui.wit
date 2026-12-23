@@ -398,6 +398,10 @@ interface ui {
    resource user-panel {
       /// Draws it anew, or hides it until the next `update` with `none`.
       update: func(panel: option<panel>);
+      /// Draws `urls` as a row of round pictures under the title and subtitle, like the people
+      /// watching a stream: the first 12, then a `+n` chip for the rest and `more`. An empty list
+      /// takes the row away, and `update` keeps it. A URL the plugin has no grant for is left out.
+      faces: func(urls: list<string>, more: u32);
    }
 
    /// A tab of its own on profiles. Its tag gets `opened(user)` when a profile shows it, and the

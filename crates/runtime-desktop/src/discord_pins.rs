@@ -145,23 +145,34 @@ impl Pins {
       };
       match installed {
          Some(installed) if self.is_tested(installed) => {
-            format!("Discord {installed} is installed, a build HaloCord Phoenix {SUNBIRD} is tested with.")
+            format!("Discord {installed} is installed, a build HaloCord {SUNBIRD} is tested with.")
          },
          Some(installed) => {
             let kept = phoenix_runtime::update::kept_loader().map_or_else(String::new, |kept| {
-               format!(" HaloCord Phoenix runs its {} loader on it.", kept.release)
+               format!(" HaloCord runs its {} loader on it.", kept.release)
             });
             format!(
-               "Discord {installed} is installed. HaloCord Phoenix {SUNBIRD} is tested with {list}, so \
+               "Discord {installed} is installed. HaloCord {SUNBIRD} is tested with {list}, so \
                 some features may be off.{kept}"
             )
          },
-         None => format!("HaloCord Phoenix {SUNBIRD} is tested with Discord {list}."),
+         None => format!("HaloCord {SUNBIRD} is tested with Discord {list}."),
       }
    }
 }
 
 static LAST: Mutex<Option<Pins>> = Mutex::new(None);
+
+/// The `web/discord.json` this loader was built from: the builds its
+/// locators passed `sigscan check` on before it shipped.
+const BUILT_WITH: &[u8] = include_bytes!("../../../web/discord.json");
+
+/// Whether this loader was built and checked against Discord `version`, so
+/// it is safe to install without asking.
+#[must_use]
+pub fn built_for(version: &str) -> bool {
+   Pins::parse(BUILT_WITH).is_ok_and(|pins| pins.is_tested(version))
+}
 
 /// Reads the running channel's `discord.json`, a few hundred bytes. Blocks on
 /// the network.
@@ -324,7 +335,7 @@ mod tests {
       let pins = pins(Some("0.1.0.2498"));
       assert_eq!(
          pins.summary(Some("0.1.0.2498")),
-         format!("Discord 0.1.0.2498 is installed, a build HaloCord Phoenix {SUNBIRD} is tested with.")
+         format!("Discord 0.1.0.2498 is installed, a build HaloCord {SUNBIRD} is tested with.")
       );
       assert!(
          pins
@@ -333,9 +344,19 @@ mod tests {
       );
       assert_eq!(
          pins.summary(None),
-         format!("HaloCord Phoenix {SUNBIRD} is tested with Discord 2.0.100825 and 0.1.0.2498.")
+         format!("HaloCord {SUNBIRD} is tested with Discord 2.0.100825 and 0.1.0.2498.")
       );
       assert_eq!(Pins::default().summary(None), "");
+   }
+
+   #[test]
+   fn trusts_only_the_builds_this_loader_was_built_with() {
+      let pins = Pins::parse(BUILT_WITH).expect("web/discord.json parses");
+      for version in pins.tested() {
+         assert!(built_for(version), "{version}");
+      }
+      assert!(!built_for("99.0.0"));
+      assert!(!built_for("not a version"));
    }
 
    #[test]

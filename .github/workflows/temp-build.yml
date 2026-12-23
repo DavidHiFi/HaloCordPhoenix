@@ -5,10 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
+  themes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p phoenix-themes
   loader:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
+      SUNBIRD_PRERELEASE: ${{ github.run_number }}
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     defaults:
       run:
@@ -24,6 +32,11 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --locked --release -p phoenix-loader -p phoenix-inject
       - name: Build HaloCordPhoenix-Setup.exe with every plugin inside
+        env:
+          # The loader inside carries its run number, and Setup must record the
+          # same version or its updater keeps asking for a restart.
+          SUNBIRD_VERSION: ${{ env.SUNBIRD_VERSION }}-pre.${{ github.run_number }}
+          SUNBIRD_PRERELEASE: ""
         run: bash scripts/build-setup.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -40,11 +53,15 @@ jobs:
           name: setup
           path: target/release/HaloCordPhoenix-Setup.exe
           if-no-files-found: error
-  test:
+  tests:
     runs-on: windows-latest
     timeout-minutes: 60
     env:
+      SUNBIRD_PRERELEASE: ${{ github.run_number }}
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

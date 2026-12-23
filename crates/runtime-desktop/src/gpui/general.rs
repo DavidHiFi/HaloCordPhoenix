@@ -18,6 +18,7 @@ use super::{
    ChannelStep,
    RawDiv,
    RELEASE,
+   W_FULL,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::PoisonError;
@@ -31,9 +32,15 @@ use super::{
    register_action,
 };
 
+/// HaloCord's Discord server.
 pub(super) const SERVER_INVITE: &str = "https://discord.gg/PETWgTfS9x";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
+   root = heading(b, root, "QuickCSS");
+   root = b.push_div(
+      root,
+      super::themes::quick_css_card(b, crate::mana_theme::is_supported()),
+   );
    let card = b.card(12.0, 16.0, 8.0, 0.20);
    let row = b.action_row(
       "halocord-health",
@@ -53,12 +60,42 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
    root = b.push_div(root, developer_card(b));
    root = heading(b, root, "Startup");
    root = b.push_div(root, startup_card(b));
+   root = heading(b, root, "Plugins");
+   root = b.push_div(root, native_card(b));
    #[cfg(windows)]
    {
       root = heading(b, root, "Window");
       root = b.push_div(root, super::window_card::card(b));
    }
+   root = heading(b, root, "Support");
+   root = b.push_div(root, server_card(b));
    root
+}
+
+/// The HaloCord server's icon on Discord's CDN, sized for the support card.
+const SERVER_ICON: &str =
+   "https://cdn.discordapp.com/icons/1508424848995647579/43d0bad020d6fdac9e8d201408231653.png?size=96";
+
+/// HaloCord's server, for help, bug reports and new releases, behind its icon.
+fn server_card(b: &Builder) -> RawDiv {
+   const ICON_PX: f32 = 40.0;
+   let card = b.card(12.0, 16.0, 8.0, 0.20);
+   let mut row = b.h_row(14.0, false);
+   if let Some(mut icon) = super::image_any(SERVER_ICON, ICON_PX, ICON_PX, ICON_PX / 2.0) {
+      b.push_any(&mut row, &mut icon);
+   }
+   let mut join = b.action_row(
+      "halocord-join-server",
+      "HaloCord Server",
+      "Get help, report bugs and follow new releases",
+      "Join Server",
+      BtnVariant::Secondary,
+      BtnSize::Medium,
+      Action::JoinServer,
+   );
+   b.style_div(&mut join, |s| s.length(s.at.size[0], W_FULL));
+   b.style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
+   b.push_div(card, b.push_div(row, join))
 }
 
 #[cfg(windows)]
@@ -172,6 +209,38 @@ fn developer_card(b: &Builder) -> RawDiv {
    dev_card
 }
 
+/// Whether plugins' native code loads without asking, with its warning and
+/// reset.
+fn native_card(b: &Builder) -> RawDiv {
+   let mut card = b.card(12.0, 16.0, 8.0, 0.20);
+   card = b.push_div(
+      card,
+      b.switch_row(
+         "sunbird-native-auto-allow",
+         "Always allow native code from plugins",
+         Some(
+            "Plugins that ask to run native code load without asking. Warning: native code can do \
+             anything Discord can, so only install plugins you trust.",
+         ),
+         crate::config::load().native_auto_allow,
+         Action::SetStartupSetting(|config, on| config.native_auto_allow = on),
+      ),
+   );
+   card = b.push_div(card, b.divider());
+   b.push_div(
+      card,
+      b.action_row(
+         "sunbird-native-auto-allow-reset",
+         "Reset",
+         "Puts this back to its default: off, so HaloCord asks first.",
+         "Reset",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::ResetNativeAutoAllow,
+      ),
+   )
+}
+
 /// How the launcher starts Sunbird (`launcher.conf`), and what failed to hook.
 fn startup_card(b: &Builder) -> RawDiv {
    let config = crate::config::load();
@@ -211,6 +280,20 @@ fn startup_card(b: &Builder) -> RawDiv {
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
    );
+   start_card = b.push_div(start_card, b.divider());
+   start_card = b.push_div(
+      start_card,
+      b.switch_row(
+         "sunbird-hide-build-expiry",
+         "Hide build expiry notice",
+         Some(
+            "Hide Discord's \"This build expires\" bar and keep this build working after that \
+             date. Takes effect next time Discord starts.",
+         ),
+         config.patch_build_expiry,
+         Action::SetStartupSetting(|config, on| config.patch_build_expiry = on),
+      ),
+   );
    let failed = crate::health::snapshot().feature_failures();
    if !failed.is_empty() {
       let names = failed
@@ -233,9 +316,12 @@ fn startup_card(b: &Builder) -> RawDiv {
    start_card
 }
 
-/// Sunbird's own update check, Discord's own update on Windows and Linux, then the
-/// server invite.
+/// HaloCord's own updates and their switches, then Discord's own update on
+/// Windows and Linux.
 pub(super) fn updater_card(b: &Builder) -> RawDiv {
+   #[cfg(windows)]
+   let (desc, button, variant, action) = halocord_state();
+   #[cfg(not(windows))]
    let (desc, button, variant, action) = update_state();
    let mut card = b.card(10.0, 16.0, 8.0, 0.20);
    card = b.push_div(
@@ -250,6 +336,11 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
          action,
       ),
    );
+   // These switches and the rollback belong to HaloCord's own updater.
+   #[cfg(windows)]
+   if !crate::windows_updates::by_setup() {
+      card = halocord_rows(b, card);
+   }
    card = b.push_div(b.push_div(card, b.divider()), channel_row(b));
    #[cfg(any(windows, target_os = "linux"))]
    {
@@ -257,6 +348,19 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
       if !matches!(crate::channel_gate::gate(), crate::channel_gate::Gate::Staging(_)) {
          card = b.push_div(b.push_div(card, b.divider()), discord_row(b));
       }
+      card = b.push_div(
+         b.push_div(card, b.divider()),
+         b.switch_row(
+            "sunbird-auto-update-discord",
+            "Update Discord automatically",
+            Some(
+               "Download new Discord builds once HaloCord is checked against them. They \
+                install next time Discord starts.",
+            ),
+            crate::config::load().auto_update_discord,
+            Action::SetStartupSetting(|config, on| config.auto_update_discord = on),
+         ),
+      );
       if crate::config::load().developer_mode {
          card = b.push_div(
             b.push_div(card, b.divider()),
@@ -278,8 +382,177 @@ pub(super) fn updater_card(b: &Builder) -> RawDiv {
    if let Some(row) = discord_info_row(b) {
       card = b.push_div(b.push_div(card, b.divider()), row);
    }
-   card = b.push_div(b.push_div(card, b.divider()), server_row(b));
    card
+}
+
+/// What a HaloCord update button does.
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(super) enum HaloCordStep {
+   Check,
+   Install,
+   Restart,
+   RollBack,
+   Reset,
+}
+
+#[cfg(windows)]
+pub(super) fn run_halocord_step(step: HaloCordStep) {
+   use crate::halocord_update as updates;
+   match step {
+      HaloCordStep::Check => {
+         std::thread::spawn(|| updates::check(true));
+      },
+      HaloCordStep::Install => updates::install_available(),
+      HaloCordStep::Restart => updates::restart_now(),
+      HaloCordStep::RollBack => updates::roll_back(),
+      HaloCordStep::Reset => {
+         std::thread::spawn(|| {
+            crate::config::reset_updates();
+            updates::unhold();
+            phoenix_ui_desktop::toast("Update settings are back to their defaults.");
+            crate::settings::refresh();
+         });
+      },
+   }
+}
+
+/// The automatic install and restart switches, the rollback and the reset.
+#[cfg(windows)]
+fn halocord_rows(b: &Builder, mut card: RawDiv) -> RawDiv {
+   let config = crate::config::load();
+   card = b.push_div(
+      b.push_div(card, b.divider()),
+      b.switch_row(
+         "halocord-auto-install",
+         "Install updates automatically",
+         Some("Download, check and install new HaloCord builds in the background."),
+         config.auto_install,
+         Action::SetUpdateSetting(|config, on| config.auto_install = on),
+      ),
+   );
+   card = b.push_div(
+      b.push_div(card, b.divider()),
+      b.switch_row(
+         "halocord-auto-restart",
+         "Restart automatically",
+         Some(
+            "Restart Discord to finish an update once you're not in a call or streaming. A \
+             notice shows first.",
+         ),
+         config.auto_restart,
+         Action::SetUpdateSetting(|config, on| config.auto_restart = on),
+      ),
+   );
+   if crate::halocord_update::can_roll_back() {
+      card = b.push_div(
+         b.push_div(card, b.divider()),
+         b.action_row(
+            "halocord-roll-back",
+            "Roll Back",
+            "Go back to the HaloCord build the last update replaced. Discord restarts, and that \
+             update won't install again by itself.",
+            "Roll Back",
+            BtnVariant::Secondary,
+            BtnSize::Medium,
+            Action::HaloCordUpdate(HaloCordStep::RollBack),
+         ),
+      );
+   }
+   b.push_div(
+      b.push_div(card, b.divider()),
+      b.action_row(
+         "halocord-update-reset",
+         "Reset Update Settings",
+         "Turn both switches back on.",
+         "Reset",
+         BtnVariant::Secondary,
+         BtnSize::Medium,
+         Action::HaloCordUpdate(HaloCordStep::Reset),
+      ),
+   )
+}
+
+/// The HaloCord Updates row: what the updater is doing, and its button.
+#[cfg(windows)]
+fn halocord_state() -> (String, &'static str, BtnVariant, Action) {
+   use crate::halocord_update::{
+      self as updates,
+      State,
+   };
+   let step = Action::HaloCordUpdate;
+   let built = updates::describe(updates::BUILD);
+   if crate::windows_updates::by_setup() {
+      return (
+         format!("HaloCord {RELEASE}, build from {built}. HaloCord asks before it updates."),
+         "Check for Updates",
+         BtnVariant::Secondary,
+         step(HaloCordStep::Check),
+      );
+   }
+   match updates::state() {
+      State::Checking => (
+         "Checking for updates...".to_owned(),
+         "Working...",
+         BtnVariant::Secondary,
+         step(HaloCordStep::Check),
+      ),
+      State::Downloading(build) => (
+         format!(
+            "Downloading and checking the build from {}...",
+            updates::describe(&build)
+         ),
+         "Working...",
+         BtnVariant::Secondary,
+         step(HaloCordStep::Check),
+      ),
+      State::Installed(build) => {
+         let when = if updates::waiting_for_call() {
+            "Discord restarts once your call or stream ends."
+         } else if updates::held() || !crate::config::load().auto_restart {
+            "Restart Discord to finish."
+         } else {
+            "Discord restarts in a moment."
+         };
+         (
+            format!(
+               "The build from {} is installed. {when}",
+               updates::describe(&build)
+            ),
+            "Restart Now",
+            BtnVariant::Primary,
+            step(HaloCordStep::Restart),
+         )
+      },
+      State::Available(feed) => (
+         format!(
+            "The build from {} is available. You're on the build from {built}.",
+            updates::describe(&feed.build)
+         ),
+         "Install Update",
+         BtnVariant::Primary,
+         step(HaloCordStep::Install),
+      ),
+      State::RolledBack => (
+         "Rolled back. Discord is restarting.".to_owned(),
+         "Restart Now",
+         BtnVariant::Primary,
+         step(HaloCordStep::Restart),
+      ),
+      State::Failed(why) => (why, "Try Again", BtnVariant::Secondary, step(HaloCordStep::Check)),
+      State::Current => (
+         format!("HaloCord {RELEASE} is up to date (build from {built})."),
+         "Check for Updates",
+         BtnVariant::Secondary,
+         step(HaloCordStep::Check),
+      ),
+      State::Unchecked => (
+         format!("HaloCord {RELEASE}, build from {built}. Updates are checked in the background."),
+         "Check for Updates",
+         BtnVariant::Secondary,
+         step(HaloCordStep::Check),
+      ),
+   }
 }
 
 /// The Stable/Prerelease switch. The launcher fetches the chosen channel's
@@ -701,18 +974,7 @@ fn discord_info_row(b: &Builder) -> Option<RawDiv> {
    (!line.is_empty()).then(|| b.text_block("Discord", &line))
 }
 
-fn server_row(b: &Builder) -> RawDiv {
-   b.action_row(
-      "sunbird-join-server",
-      "Davy Jones' Locker",
-      "Get help, report bugs, and follow new releases.",
-      "Join Server",
-      BtnVariant::Secondary,
-      BtnSize::Medium,
-      Action::JoinServer,
-   )
-}
-
+#[cfg(not(windows))]
 fn update_state() -> (String, &'static str, BtnVariant, Action) {
    let status = update::status();
    if update::busy() {
@@ -814,6 +1076,7 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
 
 /// The update page's line for a development build, which never takes the
 /// site's loader.
+#[cfg(not(windows))]
 fn development_note() -> Option<String> {
    crate::managed::loader().updates().development_note()
 }

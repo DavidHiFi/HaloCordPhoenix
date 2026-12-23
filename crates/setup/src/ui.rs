@@ -298,7 +298,7 @@ const FOLDER_WIDTH: i32 = 132;
 const FOLDER_LEFT: i32 = WIDTH - 2 * (PAD + 16) - FOLDER_WIDTH;
 
 // `halocord.ico` is the green variant. Reuse the blue desktop app artwork.
-const APP_ICON: &[u8] = include_bytes!("../../runtime-desktop/src/window/halocord-mocha.ico");
+const APP_ICON: &[u8] = include_bytes!("../../runtime-desktop/src/window/mochacord.ico");
 
 /// A selected PNG frame from the shared, multi-resolution ICO.
 struct Icon(isize);

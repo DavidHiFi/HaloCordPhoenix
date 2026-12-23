@@ -8,6 +8,10 @@ pub mod autocomplete;
 #[cfg(desktop_locators)]
 pub mod call_idle;
 #[cfg(desktop_locators)]
+pub mod backdrop_blur;
+#[cfg(desktop_locators)]
+pub mod blur_draw;
+#[cfg(desktop_locators)]
 pub mod build_expiry;
 #[cfg(desktop_locators)]
 pub mod calls;
@@ -23,6 +27,12 @@ pub mod clickable;
 pub mod commands;
 #[cfg(desktop_locators)]
 pub mod composer;
+#[cfg(desktop_locators)]
+pub mod chat_toast;
+#[cfg(desktop_locators)]
+pub mod toast_card;
+#[cfg(desktop_locators)]
+pub mod connecting;
 #[cfg(desktop_locators)]
 pub mod counts;
 #[cfg(desktop_locators)]
@@ -1317,6 +1327,27 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "own voice look",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            let found = voice_row::voice_look(ix)?;
+            Ok(format!(
+               "tile icons {}, row icons {}, speaking {}, user {:#x}, muted {:#x}, deafened {:#x}",
+               hookable(ix, found.tile_icons)?,
+               hookable(ix, found.row_icons)?,
+               hookable(ix, found.speaking)?,
+               found.user,
+               found.muted,
+               found.deafened
+            ))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "mouse move",
       families: DESKTOP,
       run:      |ix| {
@@ -1935,6 +1966,48 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "backdrop blur",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, backdrop_blur::backdrop_blur(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "backdrop blur draw",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            hookable(ix, blur_draw::blur_draw(ix)?)
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "chat pop-up outline",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, chat_toast::pill_outline(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "pop-up card",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            Ok(format!("{:x?}", toast_card::toast_card(ix)?))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "startup spinner",
+      families: DESKTOP,
+      run:      |ix| hookable(ix, connecting::app_spinner(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "server list heights",
       families: DESKTOP,
       run:      |ix| {
@@ -1983,6 +2056,23 @@ pub const LOCATORS: &[Locator] = &[
             hookable(ix, found.publish)?,
             found.rail
          ))
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "covered layers",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = channel::channel_sidebar(ix)?;
+         match found.gate {
+            channel::HandleGate::Call { .. } => Ok("the gate is a call".to_owned()),
+            channel::HandleGate::Field(_) if ix.isa != (crate::index::Isa::X86_64 { win64: true }) => {
+               Ok("Windows x86-64 only".to_owned())
+            },
+            channel::HandleGate::Field(_) => {
+               Ok(format!("{:x?}", channel::covered_marks(ix, found.publish)?))
+            },
+         }
       },
    },
    #[cfg(desktop_locators)]

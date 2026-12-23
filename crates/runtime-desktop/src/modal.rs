@@ -658,6 +658,152 @@ const SETTINGS_RECENT_MS: u64 = 500;
 /// Whether a redraw is due once [`SETTINGS_RECENT_MS`] has passed.
 static RECHECK: AtomicBool = AtomicBool::new(false);
 
+/// Whether Discord's own gate last said an overlay covers the workspace.
+static COVERED: AtomicBool = AtomicBool::new(false);
+/// When [`COVERED`] last turned on, in [`gpui::now_ms`] time.
+static COVERED_AT: AtomicU64 = AtomicU64::new(0);
+/// Whether the workspace's last render hid its body under Settings.
+static BODY_HIDDEN: AtomicBool = AtomicBool::new(false);
+/// Whether a redraw to catch Settings up with the body is already queued.
+static BODY_REDRAW: AtomicBool = AtomicBool::new(false);
+/// The [`COVERED_AT`] Settings last asked the body to hide for, so it asks
+/// once each time it opens.
+static BODY_ASKED: AtomicU64 = AtomicU64::new(0);
+/// The workspace's body: the server rail, channels, chat and members, under
+/// the title bar and the overlays. Newer builds wrap the row in a box
+/// named by the first and no longer name the row through `Div::id`.
+const BODY_IDS: [&[u8]; 2] = [b"app-body", b"app-body-row"];
+
+/// Records the workspace's "an overlay covers me" gate, which
+/// `Workspace::render` asks each time it renders.
+pub fn note_covered(covered: bool) {
+   if !covered {
+      crate::mana_theme::clear_settings_panel(false);
+   }
+   if COVERED.swap(covered, Ordering::AcqRel) != covered {
+      if covered {
+         COVERED_AT.store(gpui::now_ms().max(1), Ordering::Release);
+      }
+      redraw_body_soon();
+   }
+}
+
+/// Hides the workspace's body while Settings covers it, so Settings can sit
+/// on the window's own blur with no chat text behind it. Only Settings: other
+/// overlays keep the workspace showing under their scrim.
+pub fn note_body(id: &[u8], div: *mut RawDiv) {
+   if !BODY_IDS.contains(&id) || div.is_null() {
+      return;
+   }
+   let hide = COVERED.load(Ordering::Acquire)
+      && SETTINGS_AT.load(Ordering::Acquire) >= COVERED_AT.load(Ordering::Acquire)
+      && crate::panel_tune::get().settings_glass
+      && crate::window::load().settings_blur > 0
+      && crate::mana_theme::settings_glass().is_some();
+   if BODY_HIDDEN.swap(hide, Ordering::AcqRel) != hide {
+      redraw_body_soon();
+   }
+   if hide {
+      // SAFETY: `div` is the live div `Div::id` just returned.
+      gpui::style_div(unsafe { &mut *div }, |s| s.float(s.at.opacity, 0.0));
+   }
+}
+
+/// The alpha laid over the window's glass for a Settings tint of `percent`.
+/// That glass is tinted already, so the default adds little and Settings
+/// matches the chat's glass, while 100 is still solid.
+fn window_tint(percent: u8) -> u32 {
+   let share = f32::from(percent.min(100)) / 100.0;
+   (share.powi(4) * 255.0).round() as u32
+}
+
+/// What Settings is laid on now: glass while the body under it is hidden,
+/// else the theme's main colour made solid.
+fn settings_floor() -> Floor {
+   let Some(solid) = crate::mana_theme::settings_backing() else {
+      return Floor::Bare;
+   };
+   let config = crate::window::load();
+   if config.settings_blur == 0 || !crate::panel_tune::get().settings_glass {
+      return Floor::Solid(solid);
+   }
+   let alpha = u32::from(config.settings_opacity) * 255 / 100;
+   let sheer = (solid & 0x00FF_FFFF) | (alpha << 24);
+   if BODY_HIDDEN.load(Ordering::Acquire) && crate::mana_theme::settings_glass().is_some() {
+      Floor::Window((solid & 0x00FF_FFFF) | (window_tint(config.settings_opacity) << 24))
+   } else if gpui::can_blur() {
+      Floor::Blurred(sheer, config.settings_blur)
+   } else {
+      Floor::Solid(solid)
+   }
+}
+
+/// What lies under Settings, with its ARGB colour.
+#[derive(Clone, Copy)]
+enum Floor {
+   /// Nothing: Settings' own main surface is solid.
+   Bare,
+   Solid(u32),
+   /// See-through to the window's own blur, with the chat under it hidden.
+   Window(u32),
+   /// Over a blur of the chat, this many pixels wide.
+   Blurred(u32, u8),
+}
+
+impl Floor {
+   /// Says in the log which floor Settings is on, once for each change.
+   fn note(self) {
+      static LAST: AtomicU64 = AtomicU64::new(0);
+      let (kind, name) = match self {
+         Self::Bare => (1, "its own surface"),
+         Self::Solid(_) => (2, "a solid colour"),
+         Self::Window(_) => (3, "the window's glass"),
+         Self::Blurred(..) => (4, "a blur of the chat"),
+      };
+      if LAST.swap(kind, Ordering::AcqRel) != kind {
+         log::info!("settings: laid on {name}");
+      }
+   }
+}
+
+/// A sheet filling Settings that blurs the chat under it by `blur` pixels.
+fn blurred_sheet(argb: u32, blur: u8) -> Option<RawDiv> {
+   let mut fill = gpui::raw_div()?;
+   gpui::style_div(&mut fill, |s| {
+      s.lengths(&s.at.size, W_FULL);
+      s.solid_background(gpui::argb_to_hsla(argb));
+   });
+   let mut glass = gpui::backdrop_blurred(fill, [0.0; 4], f32::from(blur))?;
+   let mut sheet = gpui::raw_div()?;
+   gpui::style_div(&mut sheet, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.lengths(&s.at.size, W_FULL);
+   });
+   gpui::push_any(&mut sheet, &mut glass).then_some(sheet)
+}
+
+/// Re-renders the workspace and Settings shortly, off the render in progress,
+/// so the body and the floor under Settings agree.
+fn redraw_body_soon() {
+   if BODY_REDRAW.swap(true, Ordering::AcqRel) {
+      return;
+   }
+   let spawned = std::thread::Builder::new()
+      .name("sunbird-settings-glass".to_owned())
+      .spawn(|| {
+         std::thread::sleep(std::time::Duration::from_millis(16));
+         BODY_REDRAW.store(false, Ordering::Release);
+         #[cfg(any(x86_desktop, target_os = "macos"))]
+         crate::redraw::invalidate_or_fallback(&[crate::redraw::Target::Overlays, crate::redraw::Target::Settings]);
+         #[cfg(not(any(x86_desktop, target_os = "macos")))]
+         force_redraw();
+      });
+   if spawned.is_err() {
+      BODY_REDRAW.store(false, Ordering::Release);
+   }
+}
+
 static MODAL_SYM: OnceLock<ModalSymbols> = OnceLock::new();
 static FIELD_SYM: OnceLock<TextFieldSymbols> = OnceLock::new();
 static DISMISS_SYM: OnceLock<DismissSymbols> = OnceLock::new();
@@ -1019,6 +1165,7 @@ struct FieldEntities {
    url:    Option<RawEntity>,
    code:   Option<RawEntity>,
    search: Option<RawEntity>,
+   store:  Option<RawEntity>,
 }
 
 impl FieldEntities {
@@ -1027,6 +1174,7 @@ impl FieldEntities {
          FieldSlot::Url => &mut self.url,
          FieldSlot::Code => &mut self.code,
          FieldSlot::Search => &mut self.search,
+         FieldSlot::StoreSearch => &mut self.store,
       }
    }
 }
@@ -1036,6 +1184,7 @@ static FIELD_ENTITIES: LazyLock<Mutex<FieldEntities>> = LazyLock::new(|| {
       url:    None,
       code:   None,
       search: None,
+      store:  None,
    })
 });
 
@@ -1199,6 +1348,7 @@ enum FieldSlot {
    Url,
    Code,
    Search,
+   StoreSearch,
 }
 
 /// A text box drawn on a page, and what it holds.
@@ -1215,6 +1365,22 @@ pub fn search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> 
    // SAFETY: called from the settings section's render on the GPUI main
    // thread, with its live `app` and `window`.
    let ent = unsafe { ensure_field_entity(app, window, FieldSlot::Search, PLACEHOLDER) }?;
+   // SAFETY: as above, and the field's entity is not leased while the section
+   // renders.
+   let text = unsafe { read_field_text(app, &ent) }.unwrap_or_default();
+   // SAFETY: `ent` is the live search field's entity.
+   let element = unsafe { field_element(tf, ent, None, PLACEHOLDER) };
+   Some(PageField { element, text })
+}
+
+/// The theme store's search box on the Themes tab, apart from the plugins'
+/// one so each keeps its own text.
+pub fn store_search_field(app: *mut c_void, window: *mut c_void) -> Option<PageField> {
+   const PLACEHOLDER: &str = "Search themes by name, author, or tag...";
+   let tf = FIELD_SYM.get()?;
+   // SAFETY: called from the settings section's render on the GPUI main
+   // thread, with its live `app` and `window`.
+   let ent = unsafe { ensure_field_entity(app, window, FieldSlot::StoreSearch, PLACEHOLDER) }?;
    // SAFETY: as above, and the field's entity is not leased while the section
    // renders.
    let text = unsafe { read_field_text(app, &ent) }.unwrap_or_default();
@@ -1278,6 +1444,10 @@ pub const PHASE_CAPTURE: u8 = 1;
 ///
 /// Rust ABI like [`scrim_press`]: `call(self, window, cx)`.
 unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, _app: *mut c_void) {
+   // The account buttons' menu sits over any modal, so Escape closes it first.
+   if crate::panel_menu::close() {
+      return;
+   }
    // A stale entry lives until the next frame, so this may find none open.
    let _ = std::panic::catch_unwind(close_active);
 }
@@ -1286,7 +1456,7 @@ unsafe fn dismiss_modal(_data: *const u8, _window: *mut c_void, _app: *mut c_voi
 /// `name`, so Escape closes it before what it is drawn over.
 ///
 /// Runs only from a view's render, where `register` finds the view.
-fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
+pub(crate) fn register_dismiss(name: &'static str, window: *mut c_void, app: *mut c_void) {
    let Some(stack) = DISMISS_STACK.get() else {
       return;
    };
@@ -2817,6 +2987,10 @@ unsafe extern "C" fn overlay_render_detour(
             for notices in unsafe { crate::notices::build(window, app) } {
                push_overlay(sret, notices);
             }
+            // SAFETY: as above.
+            for div in unsafe { crate::panel_menu::build(window, app) } {
+               push_overlay(sret, div);
+            }
          });
       }
    });
@@ -2921,8 +3095,17 @@ unsafe extern "C" fn settings_layer_detour(
    let Some(orig) = ORIG_SETTINGS_LAYER.get().copied() else {
       return sret;
    };
+   // Discord dims the chat with a dark sheet of its own and lays its pages on
+   // another, which together hide the glass, so on glass neither is drawn.
+   let on_glass = matches!(settings_floor(), Floor::Window(_) | Floor::Blurred(..));
+   crate::mana_theme::clear_settings_panel(on_glass && COVERED.load(Ordering::Acquire));
    // SAFETY: Discord's own render first, with its own arguments.
-   let out = unsafe { orig(sret, layer, window, cx) };
+   let render = || unsafe { orig(sret, layer, window, cx) };
+   let out = if on_glass {
+      crate::mana_theme::without_settings_scrim(render)
+   } else {
+      render()
+   };
    SETTINGS_AT.store(gpui::now_ms().max(1), Ordering::Release);
    let modal = MODAL_OPEN.load(Ordering::Acquire);
    if !modal {
@@ -2949,7 +3132,20 @@ unsafe extern "C" fn settings_layer_detour(
          let notices = unsafe { crate::notices::build(window, app) };
          (scrim, notices)
       });
-      if scrim.is_none() && notices.is_empty() {
+      // With the main surface see-through, Settings would show the chat's
+      // text through it, so it is laid on the theme's own base made solid,
+      // or on glass once the workspace's body under it is hidden.
+      let floor = settings_floor();
+      floor.note();
+      let cover = COVERED_AT.load(Ordering::Acquire);
+      if COVERED.load(Ordering::Acquire)
+         && !BODY_HIDDEN.load(Ordering::Acquire)
+         && BODY_ASKED.swap(cover, Ordering::AcqRel) != cover
+      {
+         // Settings just opened: render the workspace again to hide its body.
+         redraw_body_soon();
+      }
+      if scrim.is_none() && notices.is_empty() && matches!(floor, Floor::Bare) {
          return;
       }
       if scrim.is_some() {
@@ -2958,11 +3154,25 @@ unsafe extern "C" fn settings_layer_detour(
       let Some(mut over) = gpui::raw_div() else {
          return;
       };
+      let (fill, sheet) = match floor {
+         Floor::Bare => (None, None),
+         Floor::Solid(argb) | Floor::Window(argb) => (Some(argb), None),
+         Floor::Blurred(argb, blur) => match blurred_sheet(argb, blur) {
+            Some(sheet) => (None, Some(sheet)),
+            None => (Some(argb | 0xFF00_0000), None),
+         },
+      };
       gpui::style_div(&mut over, |s| {
          s.set(s.at.position, POSITION_ABSOLUTE);
          s.lengths(&s.at.inset, gpui_px(0.0));
          s.lengths(&s.at.size, W_FULL);
+         if let Some(argb) = fill {
+            s.solid_background(gpui::argb_to_hsla(argb));
+         }
       });
+      if let Some(sheet) = sheet {
+         over = gpui::push_div(over, sheet);
+      }
       // SAFETY: takes the rendered Settings `AnyElement` out of `sret`; a
       // replacement is written back below either way.
       let mut settings = unsafe { ptr::read(sret) };
@@ -4544,7 +4754,7 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
                (
                   "Install Plugin from URL".to_owned(),
                   Some(
-                     "Paste an https:// URL pointing to a HaloCord Phoenix .js or .wasm plugin.".to_owned(),
+                     "Paste an https:// URL pointing to a HaloCord .js or .wasm plugin.".to_owned(),
                   ),
                )
             },
@@ -4627,6 +4837,13 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn settings_tint_is_light_on_the_windows_glass_and_solid_at_full() {
+      assert!(super::window_tint(55) < 32);
+      assert_eq!(super::window_tint(100), 255);
+      assert!((20..100).all(|p| super::window_tint(p) <= super::window_tint(p + 1)));
+   }
+
    #[test]
    fn coalesce_folds_whitespace_and_same_colors() {
       let tokens = [

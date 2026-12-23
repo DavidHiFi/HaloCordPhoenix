@@ -56,10 +56,16 @@ const SHELL_LINK: Guid = Guid::new(0x0002_1401_0000_0000_C000_0000_0000_0046);
 const ISHELL_LINK_W: Guid = Guid::new(0x0002_14F9_0000_0000_C000_0000_0000_0046);
 const IPERSIST_FILE: Guid = Guid::new(0x0000_010B_0000_0000_C000_0000_0000_0046);
 
+const IPROPERTY_STORE: Guid = Guid::new(0x886D_8EEB_8CF2_4446_8D02_CDBA_1DBD_CF99);
+
 const APARTMENT_THREADED: u32 = 2;
 const INPROC_SERVER: u32 = 1;
+const STGM_READ: u32 = 0;
+const STGM_READWRITE: u32 = 2;
 const MAX_PATH: usize = 260;
 const SHCNE_UPDATEITEM: i32 = 0x2000;
+const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
+const SHCNF_IDLIST: u32 = 0;
 const SHCNF_PATHW: u32 = 5;
 
 /// `IShellLinkW`'s vtable, with the slots this does not call left as padding.
@@ -190,10 +196,17 @@ impl Shortcut {
       )?;
       let file = Com(raw);
       let path = wide(path);
-      // SAFETY: a live `IPersistFile` and a NUL-terminated path; 0 is
-      // STGM_READ.
+      let open = file.vtable::<PersistFile>().load;
+      // The app ID can only be set on a shortcut opened for writing. One that
+      // can't be written still tells its target.
+      // SAFETY: a live `IPersistFile` and a NUL-terminated path.
       check(
-         unsafe { (file.vtable::<PersistFile>().load)(file.0, path.as_ptr(), 0) },
+         unsafe {
+            match open(file.0, path.as_ptr(), STGM_READWRITE) {
+               failed if failed < 0 => open(file.0, path.as_ptr(), STGM_READ),
+               opened => opened,
+            }
+         },
          "Load",
       )?;
       let shell = link.vtable::<ShellLink>();
@@ -224,6 +237,28 @@ impl Shortcut {
          unsafe { (self.link.vtable::<ShellLink>().set_icon)(self.link.0, icon.as_ptr(), index) },
          "SetIconLocation",
       )
+   }
+
+   /// Files the shortcut under HaloCord's app ID, which the window carries.
+   /// Docks and the shell look an app's icon up through a Start Menu shortcut
+   /// with its ID, and fall back to Discord's own icon without one. True when
+   /// it changed.
+   fn claim_app(&self) -> Result<bool, String> {
+      let mut raw = ptr::null_mut();
+      // SAFETY: a live `IShellLinkW`.
+      check(
+         unsafe {
+            (self.link.vtable::<ShellLink>().query_interface)(
+               self.link.0,
+               &IPROPERTY_STORE,
+               &raw mut raw,
+            )
+         },
+         "QueryInterface",
+      )?;
+      let store = Com(raw);
+      // SAFETY: a live `IPropertyStore`, held by `store` during the call.
+      unsafe { super::relaunch::claim(store.0) }
    }
 
    fn save(&self) -> Result<(), String> {
@@ -291,6 +326,13 @@ fn is_ours(shortcut: &Shortcut, exe: &Path) -> bool {
          .file_name()
          .and_then(OsStr::to_str)
          .is_some_and(|name| name.to_ascii_lowercase().starts_with("sunbird"))
+}
+
+/// Whether `path` is the shortcut that stands for HaloCord's app.
+fn is_app_link(path: &Path) -> bool {
+   path
+      .file_name()
+      .is_some_and(|name| name.eq_ignore_ascii_case("HaloCord.lnk"))
 }
 
 /// Copies `path` into `<home>/backups/shortcuts` unless a copy is there.
@@ -374,6 +416,13 @@ fn sync(config: &WindowConfig) {
    if changed + failed > 0 {
       log::info!("window: {changed} shortcut icons changed, {failed} failed");
    }
+   if changed > 0 {
+      // The shell keeps shortcut and taskbar icons in its cache; this makes
+      // it read them again instead of showing the old picture until a
+      // restart.
+      // SAFETY: asks the shell to reload its icons; it reads no pointers.
+      unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, ptr::null(), ptr::null()) };
+   }
 }
 
 /// Gives one shortcut the `wanted` icon, or Discord's back when `wanted` is
@@ -389,20 +438,107 @@ fn sync_one(
    if !is_ours(&shortcut, exe) {
       return Ok(false);
    }
-   let (icon, index) = match wanted {
-      Some(icon) => (icon, 0),
+   // The icon is still worth setting without the app ID.
+   let claimed = is_app_link(path)
+      && shortcut.claim_app().unwrap_or_else(|err| {
+         log::warn!("window: shortcut {}: app ID: {err}", path.display());
+         false
+      });
+   let icon = match wanted {
+      Some(icon) => Some(icon),
       // Only icons Sunbird set go back; one the owner chose stays.
-      None if shortcut.icon.starts_with(icons) => (exe, 0),
-      None => return Ok(false),
-   };
-   if same_path(&shortcut.icon, icon) && shortcut.index == index {
+      None if shortcut.icon.starts_with(icons) => Some(exe),
+      None => None,
+   }
+   .filter(|icon| !same_path(&shortcut.icon, icon) || shortcut.index != 0);
+   if icon.is_none() && !claimed {
       return Ok(false);
    }
    back_up(path, backups)?;
-   shortcut.set_icon(icon, index)?;
+   if let Some(icon) = icon {
+      shortcut.set_icon(icon, 0)?;
+   }
    shortcut.save()?;
    let path = wide(path);
    // SAFETY: a NUL-terminated path, read during the call.
    unsafe { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, path.as_ptr().cast(), ptr::null()) };
    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn a_shortcut_takes_halocords_app_id_once() -> Result<(), String> {
+      // SAFETY: this test thread's own COM; the thread ends with the test.
+      unsafe { CoInitializeEx(ptr::null_mut(), APARTMENT_THREADED) };
+      let mut raw = ptr::null_mut();
+      // SAFETY: COM is initialized on this thread.
+      check(
+         unsafe {
+            CoCreateInstance(&SHELL_LINK, ptr::null_mut(), INPROC_SERVER, &IPROPERTY_STORE, &raw mut raw)
+         },
+         "CoCreateInstance",
+      )?;
+      let store = Com(raw);
+      // SAFETY: a live `IPropertyStore`, held by `store` during the calls.
+      let claims = unsafe {
+         [
+            super::super::relaunch::claim(store.0)?,
+            super::super::relaunch::claim(store.0)?,
+         ]
+      };
+      assert_eq!(claims, [true, false]);
+      Ok(())
+   }
+
+   #[test]
+   fn a_saved_shortcut_takes_the_app_id_and_icon() -> Result<(), String> {
+      let folder = std::env::temp_dir().join(format!("halocord-link-{}", std::process::id()));
+      fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
+      let path = folder.join("HaloCord.lnk");
+      let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+      // SAFETY: this test thread's own COM; the thread ends with the test.
+      unsafe { CoInitializeEx(ptr::null_mut(), APARTMENT_THREADED) };
+      let mut raw = ptr::null_mut();
+      // SAFETY: COM is initialized on this thread.
+      check(
+         unsafe {
+            CoCreateInstance(&SHELL_LINK, ptr::null_mut(), INPROC_SERVER, &ISHELL_LINK_W, &raw mut raw)
+         },
+         "CoCreateInstance",
+      )?;
+      let link = Com(raw);
+      let mut raw = ptr::null_mut();
+      let (name, icon) = (wide(&path), wide(&exe));
+      // SAFETY: live objects and NUL-terminated strings.
+      unsafe {
+         let shell = link.vtable::<ShellLink>();
+         check((shell.set_icon)(link.0, icon.as_ptr(), 3), "SetIconLocation")?;
+         check(
+            (shell.query_interface)(link.0, &IPERSIST_FILE, &raw mut raw),
+            "QueryInterface",
+         )?;
+         let file = Com(raw);
+         check((file.vtable::<PersistFile>().save)(file.0, name.as_ptr(), 1), "Save")?;
+      }
+      let first = Shortcut::load(&path)?;
+      assert!(first.claim_app()?);
+      first.set_icon(&exe, 0)?;
+      first.save()?;
+      drop(first);
+      let again = Shortcut::load(&path)?;
+      assert!(!again.claim_app()?);
+      assert_eq!(again.index, 0);
+      drop(again);
+      fs::remove_dir_all(&folder).map_err(|err| err.to_string())
+   }
+
+   #[test]
+   fn only_the_halocord_shortcut_stands_for_the_app() {
+      assert!(is_app_link(Path::new(r"C:\Programs\halocord.lnk")));
+      assert!(!is_app_link(Path::new(r"C:\Programs\HaloCord (access gate only).lnk")));
+      assert!(!is_app_link(Path::new(r"C:\Programs\Discord.lnk")));
+   }
 }

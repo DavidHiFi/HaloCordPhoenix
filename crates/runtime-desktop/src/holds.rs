@@ -80,6 +80,7 @@ pub enum Hold {
    UploadButton,
    ViewerWheelZoom,
    NoMosaic,
+   HideFromCapture,
    SearchMessageActions,
 }
 
@@ -131,6 +132,7 @@ impl Hold {
          Self::UploadButton => "upload button",
          Self::ViewerWheelZoom => "media viewer wheel",
          Self::NoMosaic => "picture mosaic",
+         Self::HideFromCapture => "screen capture",
          Self::SearchMessageActions => "search result menu",
       }
    }
@@ -231,6 +233,7 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
       Hold::NoMosaic => crate::mosaic::ready(),
       #[cfg(not(all(windows, x86_desktop)))]
       Hold::NoMosaic => false,
+      Hold::HideFromCapture => cfg!(windows),
       Hold::SearchMessageActions => crate::context_menu::supports_search(),
       Hold::QuickReactions(_) => reactions::ready(),
       Hold::SoundVolume(_) => sound_volume::ready(),
@@ -340,6 +343,7 @@ fn drop_where(gone: impl Fn(&Held) -> bool) {
          | Hold::UploadButton
          | Hold::ViewerWheelZoom
          | Hold::NoMosaic
+         | Hold::HideFromCapture
          | Hold::SearchMessageActions
          | Hold::StreamQuality
          | Hold::SuperReactions
@@ -428,6 +432,8 @@ fn apply(held: &[Held]) {
    }));
    #[cfg(all(windows, x86_desktop))]
    crate::mosaic::enable(held.iter().any(|entry| entry.hold == Hold::NoMosaic));
+   #[cfg(windows)]
+   crate::capture::enable(held.iter().any(|entry| entry.hold == Hold::HideFromCapture));
    crate::context_menu::search_message_rows(
       held.iter().any(|entry| entry.hold == Hold::SearchMessageActions),
    );

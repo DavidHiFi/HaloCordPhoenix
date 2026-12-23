@@ -337,7 +337,7 @@ pub fn offer_on_start() -> bool {
       return true;
    };
    match state {
-      State::Available(distro) if crate::config::load().auto_update => {
+      State::Available(distro) if auto_fetch(&distro.version) => {
          crate::discord_prompt::fetch(distro);
          true
       },
@@ -348,6 +348,15 @@ pub fn offer_on_start() -> bool {
       State::Ready(_) => true,
       _ => false,
    }
+}
+
+/// Whether a start downloads Discord `version` by itself: when this loader
+/// was built against it and Discord updates are on, so the build only ever
+/// moves to one the hooks were checked on.
+#[must_use]
+pub fn auto_fetch(version: &str) -> bool {
+   let config = crate::config::load();
+   config.auto_update_discord && crate::discord_pins::built_for(version)
 }
 
 /// Checks on this thread, `None` when a check or download is running.
@@ -574,7 +583,7 @@ pub fn fetch_manifests() -> ManifestCatalog {
    {
       for entry in &mut entries {
          if !entry.pinned && past_pin(&entry.version, &pin) {
-            entry.label.push_str(" - held, newer than HaloCord Phoenix supports");
+            entry.label.push_str(" - held, newer than HaloCord supports");
          }
       }
    }
@@ -635,7 +644,7 @@ fn fetch_pinned_entry() -> Result<Option<ManifestEntry>, String> {
       return Ok(None);
    };
    Ok(Some(ManifestEntry {
-      label:   format!("Pinned {} (HaloCord Phoenix supported)", distro.version),
+      label:   format!("Pinned {} (HaloCord supported)", distro.version),
       channel: "pinned".to_owned(),
       version: distro.version,
       url:     distro.url,
@@ -724,8 +733,8 @@ pub fn install_manifest(entry: ManifestEntry) {
             && past_pin(&entry.version, &pin.version)
          {
             return Err(format!(
-               "Discord {} is newer than the build HaloCord Phoenix supports ({}). Turn off \"Keep \
-                Discord on HaloCord Phoenix's build\" to install it anyway.",
+               "Discord {} is newer than the build HaloCord supports ({}). Turn off \"Keep \
+                Discord on HaloCord's build\" to install it anyway.",
                entry.version, pin.version
             ));
          }
@@ -875,7 +884,7 @@ fn staging() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 fn staging() -> Result<PathBuf, String> {
    let root = managed_root()
-      .ok_or("HaloCord Phoenix can only update a Discord installed with install-discord.sh")?;
+      .ok_or("HaloCord can only update a Discord installed with install-discord.sh")?;
    let mut dir = root.into_os_string();
    dir.push(".update");
    Ok(PathBuf::from(dir))
@@ -1055,7 +1064,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
    match state {
       State::Unchecked | State::Checking => {
          (
-            "Checking for the Discord build HaloCord Phoenix supports...".to_owned(),
+            "Checking for the Discord build HaloCord supports...".to_owned(),
             None,
          )
       },
@@ -1065,7 +1074,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::Unmanaged => {
          (
             format!(
-               "{summary} Sunbird updates Discord when it was installed with `curl -fsSL \
+               "{summary} HaloCord updates Discord when it was installed with `curl -fsSL \
                 https://assets.sunbird.tools/plugins/install-discord.sh | sh`. An AppImage \
                 can't be updated in place."
             )
@@ -1078,7 +1087,7 @@ pub fn describe(state: &State) -> (String, Option<f32>) {
       State::ChannelInstall => {
          (
             format!(
-               "{summary} Discord's own updater picks this install's builds, so HaloCord Phoenix can't \
+               "{summary} Discord's own updater picks this install's builds, so HaloCord can't \
                 keep it on one it has tested."
             )
                .trim_start()

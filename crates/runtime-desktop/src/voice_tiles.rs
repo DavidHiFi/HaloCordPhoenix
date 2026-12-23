@@ -6,8 +6,12 @@
 
 use std::{
    cell::Cell,
+   collections::HashMap,
    ffi::c_void,
-   sync::OnceLock,
+   sync::{
+      Mutex,
+      OnceLock,
+   },
 };
 
 use phoenix_hook::image::Image;
@@ -20,7 +24,15 @@ use crate::{
       RawAnyElement,
       RawDiv,
    },
-   members::TILES,
+   members::{
+      STREAMS,
+      TILES,
+   },
+   tile_glow::{
+      self,
+      Band,
+   },
+   tile_hover,
    voice_meters::{
       self,
       Along,
@@ -45,7 +57,8 @@ use crate::{
 /// out), `ring` (`box` or `picture`, what lights up), `c1` and `c2` (its
 /// colors, `RRGGBB`), `hover` (`1` draws a line around the tile under the
 /// pointer), `deaf` (`1` keeps the light while the account is deafened), and
-/// `avatar` and `banner`, paths on Discord's CDN without an extension.
+/// `avatar` and `banner`, paths on Discord's CDN without an extension, and
+/// `play` (`hover`, `always` or `never`, when an animated banner moves).
 pub const SPEC: &str = "sunbird:call-tile?";
 
 const CDN: &str = "https://cdn.discordapp.com/";
@@ -57,8 +70,16 @@ const SIDE_ROOM: f32 = 12.0;
 const SMALLEST: f32 = 8.0;
 /// The width of the line around a hovered tile.
 const HOVER: f32 = 2.0;
-/// A banner's width over its height is at least this.
+/// A banner's width over its height until its own is known: Discord's 5:2.
 const BANNER: f32 = 2.5;
+/// The widest an animated banner is fetched, since every frame of it is kept.
+const MOVING: f32 = 512.0;
+/// Banners whose shape is kept before the oldest are forgotten.
+const RATIOS_KEPT: usize = 256;
+
+/// Each banner's own width over its height, by path, read once from the
+/// picture's first bytes. `None` while it is being read or if it couldn't be.
+static RATIOS: Mutex<Option<HashMap<String, Option<f32>>>> = Mutex::new(None);
 
 static FOUND: OnceLock<TilePicture> = OnceLock::new();
 static ORIG_CONTENT: OnceLock<ChildFn> = OnceLock::new();
@@ -85,6 +106,14 @@ enum Lit {
    Picture,
 }
 
+/// When an animated banner plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Play {
+   Hover,
+   Always,
+   Never,
+}
+
 /// How a plugin wants someone's tile.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -99,6 +128,7 @@ pub struct Look {
    hover:  bool,
    avatar: Option<String>,
    banner: Option<String>,
+   play:   Play,
 }
 
 impl Look {
@@ -119,6 +149,7 @@ impl Look {
          hover:  false,
          avatar: None,
          banner: None,
+         play:   Play::Hover,
       };
       for (key, value) in text
          .strip_prefix(SPEC)?
@@ -149,15 +180,32 @@ impl Look {
             "hover" => look.hover = value == "1",
             "avatar" => look.avatar = path(value),
             "banner" => look.banner = path(value),
+            "play" => {
+               look.play = match value {
+                  "always" => Play::Always,
+                  "never" => Play::Never,
+                  _ => Play::Hover,
+               };
+            },
             _ => {},
          }
       }
       Some(look)
    }
 
-   /// What a plugin asked for on `user`'s tile.
-   fn of(user: u64) -> Option<Self> {
-      Self::among(&TILES.lookup(user)?)
+   /// What a plugin asked for on `user`'s tile, or on the stream they share.
+   fn of(user: u64, stream: bool) -> Option<Self> {
+      let decorations = if stream { &STREAMS } else { &TILES };
+      Self::among(&decorations.lookup(user)?)
+   }
+
+   /// Whether the line around the whole tile lights up, not a glow around a
+   /// picture of ours. Streams and cameras show no picture of ours, so they
+   /// light the tile even when the picture was asked for: Discord's own border
+   /// would otherwise stay, at its smaller corners, and lose them to the
+   /// tile's rounder clip.
+   const fn lights_tile(&self, stream: bool, own_picture: bool) -> bool {
+      matches!(self.lit, Lit::Tile) || stream || !own_picture
    }
 
    /// The look among one tile's `items`. The light stays while the account is
@@ -217,7 +265,8 @@ fn path(value: &str) -> Option<String> {
 }
 
 /// The address of `path`'s picture, at least `px` pixels large where there is
-/// a choice.
+/// a choice. Animated hashes (`a_...`) fetch `.gif` so animated banners and
+/// avatars play instead of freezing on a static PNG.
 fn address(path: &str, px: f32) -> String {
    if path.starts_with("embed/") {
       return format!("{CDN}{path}.png");
@@ -226,7 +275,78 @@ fn address(path: &str, px: f32) -> String {
       .into_iter()
       .find(|&size| f32::from(size) >= px)
       .unwrap_or(1024);
-   format!("{CDN}{path}.png?size={size}")
+   let ext = if animated(path) { "gif" } else { "png" };
+   format!("{CDN}{path}.{ext}?size={size}")
+}
+
+/// Whether `path`'s picture is an animated one.
+fn animated(path: &str) -> bool {
+   path
+      .rsplit('/')
+      .next()
+      .is_some_and(|hash| hash.starts_with("a_"))
+}
+
+/// The address of `path`'s picture standing still.
+fn still(path: &str, px: f32) -> String {
+   address(path, px).replacen(".gif?", ".png?", 1)
+}
+
+/// `banner`'s width over its height, or [`BANNER`] until it is known. The
+/// first ask reads the picture's header in the background and redraws the
+/// tiles once it lands, so the banner can be fitted to its real shape.
+fn ratio(banner: &str) -> f32 {
+   let mut ratios = RATIOS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+   let ratios = ratios.get_or_insert_with(HashMap::new);
+   if let Some(known) = ratios.get(banner) {
+      return known.unwrap_or(BANNER);
+   }
+   if ratios.len() >= RATIOS_KEPT {
+      ratios.clear();
+   }
+   ratios.insert(banner.to_owned(), None);
+   let (banner, source) = (banner.to_owned(), address(banner, 256.0));
+   let _ = std::thread::Builder::new()
+      .name("sunbird-banner-shape".to_owned())
+      .spawn(move || {
+         let head = vec![("Range".to_owned(), "bytes=0-63".to_owned())];
+         let Some(found) = phoenix_runtime::fetch::get_with(&source, head)
+            .ok()
+            .and_then(|head| shape(&head))
+         else {
+            return;
+         };
+         let mut ratios = RATIOS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+         if let Some(slot) = ratios.as_mut().and_then(|ratios| ratios.get_mut(&banner)) {
+            *slot = Some(found);
+         }
+         drop(ratios);
+         crate::accessories::invalidate_discord_windows();
+      });
+   BANNER
+}
+
+/// The width over the height of the GIF or PNG starting with `head`.
+fn shape(head: &[u8]) -> Option<f32> {
+   let [width, height] = if head.starts_with(b"GIF8") {
+      let half = |at: usize| Some(u16::from_le_bytes(head.get(at..at + 2)?.try_into().ok()?));
+      [u32::from(half(6)?), u32::from(half(8)?)]
+   } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+      let word = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+      [word(16)?, word(20)?]
+   } else {
+      return None;
+   };
+   #[expect(clippy::cast_precision_loss, reason = "picture sides are far below 2^24")]
+   let ratio = width as f32 / height as f32;
+   (width > 0 && height > 0 && (0.5..=8.0).contains(&ratio)).then_some(ratio)
+}
+
+/// The size that covers a `width` by `height` tile with a picture of `ratio`
+/// (its width over its height) without stretching it, like CSS's `cover`.
+fn covering(width: f32, height: f32, ratio: f32) -> [f32; 2] {
+   let wide = width.max(height * ratio);
+   [wide, wide / ratio]
 }
 
 /// Hooks the two calls that fill a tile. Without them tiles keep Discord's
@@ -310,7 +430,7 @@ fn redraw(child: *mut RawAnyElement, frame: *const u8) -> Option<RawAnyElement> 
       return None;
    }
    let user = voice_rows::participant(frame, false)?;
-   let look = Look::of(user)?;
+   let look = Look::of(user, false)?;
    let picture = look.picture(width, height)?;
    // SAFETY: the slot holds the render's `&mut Context`, whose first word is
    // its `&mut App`, as the locator saw it read.
@@ -351,29 +471,67 @@ fn layer(look: &Look, user: u64, picture: Picture, width: f32, height: f32) -> O
    let (row, col) = (Along::Center, Along::Center);
    let mut layer = cover(gpui::v_stack(0.0)?, row, col, |_| {});
    if let Some(banner) = &look.banner {
-      let tall = height.max(width / BANNER);
-      // Wide enough for any banner, which keeps its shape inside.
-      let mut back = block([4.0 * tall, tall])?;
-      let source = address(banner, width.max(BANNER * tall));
-      let _ = gpui::push_any(
-         &mut back,
-         &mut gpui::image_any(&source, 4.0 * tall, tall, 0.0)?,
-      );
-      let holder = cover(gpui::v_stack(0.0)?, row, col, |s| {
-         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
-         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
-         s.lengths(&s.at.corner_radii, gpui::gpui_px(look.corner));
-      });
+      // Fills the tile at the banner's own shape, centred and clipped by the
+      // holder, as the web plugin's `background-size: cover` did. Discord's
+      // `Img` keeps a picture's shape from its width, so a guessed shape only
+      // ever grows past the tile until the real one is read.
+      let size = covering(width, height, ratio(banner));
+      let mut back = block(size)?;
+      let source = still(banner, size[0]);
+      let _ = gpui::push_any(&mut back, &mut gpui::image_any(&source, size[0], size[1], 0.0)?);
+      let clipped = || {
+         Some(cover(gpui::v_stack(0.0)?, row, col, |s| {
+            s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+            s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+            s.lengths(&s.at.corner_radii, gpui::gpui_px(look.corner));
+         }))
+      };
+      let mut holder = clipped()?;
+      let moves = animated(banner) && look.play != Play::Never;
+      if moves && look.play == Play::Hover {
+         tile_hover::track(&mut holder, user);
+      }
       layer = gpui::push_div(layer, gpui::push_div(holder, back));
+      // Over the still one, which shows until the first frame is in.
+      if moves
+         && (look.play == Play::Always || tile_hover::over(user))
+         && let Some(playing) = gpui::moving_image(
+            &address(banner, size[0].min(MOVING)),
+            &format!("halocord-banner-{user}"),
+            size[0],
+            size[1],
+         )
+      {
+         layer = gpui::push_div(layer, gpui::push_div(clipped()?, playing));
+      }
    }
    let mut square = block([picture.side; 2])?;
    if look.lit == Lit::Picture
       && let Some(slot) = glow_slot(look, user)
    {
-      for reach in (1..=GLOW_REACH).rev() {
-         let past = f32::from(reach);
-         let glow = marker(slot, Part::Glow(reach), -past, picture.radius + past)?;
-         square = gpui::push_div(square, glow);
+      // A picture that does not fill its rounded square glows along its own
+      // outline, as the web plugin's drop-shadow did; a filled one keeps the
+      // rounded glow, which is the same all the way round.
+      let outline = look.avatar.as_deref().and_then(|avatar| {
+         tile_glow::outline(avatar, picture.side, picture.radius)
+      });
+      if let Some(outline) = outline {
+         for (index, bands) in outline.layers.iter().enumerate().rev() {
+            let Ok(index) = u8::try_from(index) else {
+               continue;
+            };
+            for &band in bands {
+               if let Some(glow) = band_marker(slot, Part::Shell(index), band, picture.side) {
+                  square = gpui::push_div(square, glow);
+               }
+            }
+         }
+      } else {
+         for reach in (1..=GLOW_REACH).rev() {
+            let [inset, radius] = glow_layer(picture.radius, reach);
+            let glow = marker(slot, Part::Glow(reach), inset, radius)?;
+            square = gpui::push_div(square, glow);
+         }
       }
    }
    let source = address(look.avatar.as_ref()?, picture.side);
@@ -399,6 +557,21 @@ fn block([width, height]: [f32; 2]) -> Option<RawDiv> {
    Some(block)
 }
 
+/// Where the glow layer reaching `reach` pixels past a picture with corners of
+/// `radius` sits: as far out as it reaches, its corners grown by as much, so
+/// every layer runs the same distance from the picture all the way round.
+fn glow_layer(radius: f32, reach: u8) -> [f32; 2] {
+   let past = f32::from(reach);
+   [-past, radius + past]
+}
+
+/// Where the line around a speaker's tile with corners of `corner` sits: on
+/// the tile's very edge with the tile's own corners, so its rounded clip
+/// leaves the whole line, corners too, and no gap opens inside the edge.
+const fn tile_ring(corner: f32) -> [f32; 2] {
+   [0.0, corner]
+}
+
 /// A marker over its parent, `inset` pixels in from its edges.
 fn marker(slot: u16, part: Part, inset: f32, radius: f32) -> Option<RawDiv> {
    let mut marker = gpui::raw_div()?;
@@ -406,6 +579,28 @@ fn marker(slot: u16, part: Part, inset: f32, radius: f32) -> Option<RawDiv> {
       s.set(s.at.position, gpui::POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui::gpui_px(inset));
       s.lengths(&s.at.corner_radii, gpui::gpui_px(radius));
+      s.solid_background(
+         Marker {
+            slot,
+            part,
+            tile: true,
+         }
+         .color(),
+      );
+   });
+   Some(marker)
+}
+
+/// A marker covering `band` of a picture `side` pixels square: the band's
+/// place is the inset from each edge, since a marker fills between them.
+fn band_marker(slot: u16, part: Part, band: Band, side: f32) -> Option<RawDiv> {
+   let mut marker = gpui::raw_div()?;
+   gpui::style_div(&mut marker, |s| {
+      s.set(s.at.position, gpui::POSITION_ABSOLUTE);
+      s.length(s.at.inset[0], gpui::gpui_px(band.y));
+      s.length(s.at.inset[1], gpui::gpui_px(side - band.x - band.w));
+      s.length(s.at.inset[2], gpui::gpui_px(side - band.y - band.h));
+      s.length(s.at.inset[3], gpui::gpui_px(band.x));
       s.solid_background(
          Marker {
             slot,
@@ -474,17 +669,27 @@ unsafe extern "C" fn speaking_detour(
 /// Whether the tile drawn at `frame` shows who speaks in a way of ours, so
 /// Discord's border goes.
 fn replaced(frame: *const u8) -> bool {
-   let Some(user) = voice_rows::participant(frame, false) else {
+   let Some((user, stream)) = voice_rows::participant(frame, false)
+      .map(|user| (user, false))
+      .or_else(|| voice_rows::participant(frame, true).map(|owner| (owner, true)))
+   else {
       return false;
    };
-   let Some(look) = Look::of(user) else {
+   let Some(look) = Look::of(user, stream) else {
       return false;
    };
    if !look.glow.deaf && voice_meters::deafened() {
       return true;
    }
-   let drawn = look.lit == Lit::Tile || content(frame).is_some_and(|content| content.own);
-   drawn && glow_slot(&look, user).is_some()
+   // Either the tile's line or the picture's glow is ours, whichever `dress`
+   // and `layer` drew.
+   glow_slot(&look, user).is_some()
+}
+
+/// Whether the tile last filled on this thread shows a picture of ours. The
+/// tile's children come right after its content in the same render.
+fn own_picture() -> bool {
+   CONTENT.get().is_some_and(|(_, content)| content.own)
 }
 
 fn content(frame: *const u8) -> Option<Content> {
@@ -526,14 +731,17 @@ pub unsafe fn dress(div: *mut c_void, look: &Look, user: u64, stream: bool) {
          });
       }
    }
-   if stream {
-      return;
-   }
-   if look.lit == Lit::Tile
-      && let Some(ring) =
-         glow_slot(look, user).and_then(|slot| marker(slot, Part::Ring, 0.0, look.corner))
+   let own = !stream && own_picture();
+   if look.lights_tile(stream, own)
+      && let Some(ring) = glow_slot(look, user).and_then(|slot| {
+         let [inset, radius] = tile_ring(look.corner);
+         marker(slot, Part::Ring, inset, radius)
+      })
    {
       voice_rows::add(div, ring);
+   }
+   if stream {
+      return;
    }
    if look.hover {
       // Two colors take two elements: the top left corner's and the bottom
@@ -602,7 +810,7 @@ mod tests {
    fn a_look_reads_back() {
       let look = asks(
          "corner=16&radius=12&zoom=90&at=top-left&hide=1&ring=picture&c1=89B4FA&c2=CBA6F7&hover=1&\
-          deaf=1&avatar=avatars/1/a_b2&banner=banners/1/c3",
+          deaf=1&avatar=avatars/1/a_b2&banner=banners/1/c3&play=always",
       );
       assert!(close(look.corner, 16.0) && close(look.radius, 0.12) && close(look.zoom, 0.9));
       assert_eq!(look.at, Spot::at(Along::Start, Along::Start));
@@ -610,6 +818,9 @@ mod tests {
       assert_eq!(look.glow.colors, [0xFF89_B4FA, 0xFFCB_A6F7]);
       assert_eq!(look.avatar.as_deref(), Some("avatars/1/a_b2"));
       assert_eq!(look.banner.as_deref(), Some("banners/1/c3"));
+      assert_eq!(look.play, Play::Always);
+      assert_eq!(asks("").play, Play::Hover);
+      assert_eq!(asks("play=never").play, Play::Never);
    }
 
    #[test]
@@ -648,9 +859,31 @@ mod tests {
          "https://cdn.discordapp.com/banners/1/a.png?size=1024"
       );
       assert_eq!(
+         address("banners/1/a_9ad5", 600.0),
+         "https://cdn.discordapp.com/banners/1/a_9ad5.gif?size=1024"
+      );
+      assert_eq!(
+         address("avatars/1/a_b2", 100.0),
+         "https://cdn.discordapp.com/avatars/1/a_b2.gif?size=256"
+      );
+      assert_eq!(
+         address("avatars/a_1/b2", 100.0),
+         "https://cdn.discordapp.com/avatars/a_1/b2.png?size=256"
+      );
+      assert_eq!(
          address("embed/avatars/3", 270.0),
          "https://cdn.discordapp.com/embed/avatars/3.png"
       );
+   }
+
+   #[test]
+   fn a_resting_banner_stands_still() {
+      assert!(animated("banners/1/a_9ad5") && !animated("banners/a_1/9ad5"));
+      assert_eq!(
+         still("banners/1/a_9ad5", 600.0),
+         "https://cdn.discordapp.com/banners/1/a_9ad5.png?size=1024"
+      );
+      assert_eq!(still("banners/1/b", 300.0), address("banners/1/b", 300.0));
    }
 
    #[test]
@@ -673,6 +906,75 @@ mod tests {
          }
       }
       assert_eq!(asks("ring=picture").picture(30.0, 30.0), None);
+   }
+
+   #[test]
+   fn the_tile_ring_follows_the_tiles_own_corners() {
+      for corner in [0.0, 8.0, 12.0, 16.0, 100.0] {
+         let look = asks(&format!("corner={corner}"));
+         let [inset, radius] = tile_ring(look.corner);
+         // On the edge, not a pixel in, and rounded exactly as the clip is.
+         assert!(close(inset, 0.0) && close(radius, look.corner), "{corner}");
+      }
+   }
+
+   #[test]
+   fn every_glow_layer_runs_parallel_to_the_picture() {
+      for radius in [0.0, 4.0, 20.0, 40.0] {
+         let mut last = None;
+         for reach in 1..=GLOW_REACH {
+            let [inset, grown] = glow_layer(radius, reach);
+            // Out by its reach, corners grown by as much: a constant gap.
+            assert!(close(-inset, f32::from(reach)) && close(grown + inset, radius));
+            if let Some(previous) = last {
+               assert!(grown > previous);
+            }
+            last = Some(grown);
+         }
+      }
+   }
+
+   #[test]
+   fn tiles_without_a_picture_of_ours_light_their_edge() {
+      let tile = asks("");
+      let picture = asks("ring=picture");
+      assert!(tile.lights_tile(false, true) && tile.lights_tile(true, false));
+      // The picture glows where it is ours.
+      assert!(!picture.lights_tile(false, true));
+      // Cameras and streams have none, so Discord's border must not stay.
+      assert!(picture.lights_tile(false, false) && picture.lights_tile(true, false));
+   }
+
+   #[test]
+   fn a_banner_covers_its_tile_at_its_own_shape() {
+      // The owner's 750 by 370 banner on a 16:9 tile: the tile's height bounds it.
+      let [wide, tall] = covering(748.0, 420.0, 750.0 / 370.0);
+      assert!(close(tall, 420.0) && close(wide, 420.0 * 750.0 / 370.0));
+      // A tile wider than the banner: its width bounds it.
+      let [wide, tall] = covering(900.0, 300.0, 2.5);
+      assert!(close(wide, 900.0) && close(tall, 360.0));
+      for ratio in [1.0, 2.03, 2.5, 2.83] {
+         let [wide, tall] = covering(500.0, 280.0, ratio);
+         assert!(wide >= 500.0 - 0.01 && tall >= 280.0 - 0.01 && close(wide / tall, ratio));
+         assert!(close(wide, 500.0) || close(tall, 280.0), "{ratio}");
+      }
+   }
+
+   #[test]
+   fn a_banners_shape_reads_from_its_header() {
+      let mut gif = b"GIF89a".to_vec();
+      gif.extend_from_slice(&750u16.to_le_bytes());
+      gif.extend_from_slice(&370u16.to_le_bytes());
+      assert!(close(shape(&gif).unwrap(), 750.0 / 370.0));
+      let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+      png.extend_from_slice(&680u32.to_be_bytes());
+      png.extend_from_slice(&240u32.to_be_bytes());
+      assert!(close(shape(&png).unwrap(), 680.0 / 240.0));
+      assert_eq!(shape(&gif[..8]), None);
+      assert_eq!(shape(b"RIFF....WEBP"), None);
+      let mut flat = b"GIF89a".to_vec();
+      flat.extend_from_slice(&[1, 0, 0, 0]);
+      assert_eq!(shape(&flat), None);
    }
 
    #[test]

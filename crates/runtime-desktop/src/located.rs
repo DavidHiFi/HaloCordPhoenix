@@ -407,6 +407,12 @@ pub static TILE_PICTURE: Locator<phoenix_sigs::locate::voice_row::TilePicture> =
    Locator::new("voice_row::picture", |ix| {
       phoenix_sigs::locate::voice_row::tile_picture(ix)
    });
+/// How a person's own voice state looks, which `own_voice` answers.
+#[cfg(x86_desktop)]
+pub static VOICE_LOOK: Locator<phoenix_sigs::locate::voice_row::VoiceLook> =
+   Locator::new("voice_row::look", |ix| {
+      phoenix_sigs::locate::voice_row::voice_look(ix)
+   });
 pub static RAIL_LIST: Locator<List> = Locator::new("rail::list", |ix| rail::list(ix));
 pub static RAIL_ITEM: Locator<usize> = Locator::new("rail::item", |ix| rail::item(ix));
 pub static DISMISS_STACK: Locator<DismissStack> =
@@ -421,6 +427,10 @@ pub static CHANNEL_SIDEBAR: Locator<ChannelSidebar> =
 pub static RAIL_RESERVE: Locator<usize> = Locator::new("channel::rail_reserve", |ix| {
    channel::rail_reserve(ix, CHANNEL_SIDEBAR.get(ix)?.publish)
 });
+#[cfg(all(windows, x86_desktop))]
+pub static COVERED_MARKS: Locator<Vec<usize>> = Locator::new("channel::covered_marks", |ix| {
+   channel::covered_marks(ix, CHANNEL_SIDEBAR.get(ix)?.publish)
+});
 pub static STREAM_QUALITY: Locator<StreamQuality> =
    Locator::new("stream::stream_quality", |ix| stream::stream_quality(ix));
 pub static VIDEO_PICK: Locator<usize> =
@@ -431,6 +441,23 @@ pub static MESSAGE_ROW: Locator<MessageRow> =
    Locator::new("message::message_row", |ix| message::message_row(ix));
 pub static SCALE_FADE: Locator<ScaleFade> =
    Locator::new("scale_fade::scale_fade", |ix| scale_fade::scale_fade(ix));
+#[cfg(x86_desktop)]
+pub static BACKDROP_BLUR: Locator<usize> =
+   Locator::new("backdrop_blur::backdrop_blur", |ix| {
+      locate::backdrop_blur::backdrop_blur(ix)
+   });
+#[cfg(all(windows, x86_desktop))]
+pub static BLUR_DRAW: Locator<usize> =
+   Locator::new("blur_draw::blur_draw", |ix| locate::blur_draw::blur_draw(ix));
+#[cfg(x86_desktop)]
+pub static CHAT_TOAST_OUTLINE: Locator<usize> =
+   Locator::new("chat_toast::pill_outline", |ix| locate::chat_toast::pill_outline(ix));
+#[cfg(all(windows, x86_desktop))]
+pub static TOAST_CARD: Locator<locate::toast_card::ToastCard> =
+   Locator::new("toast_card::toast_card", |ix| locate::toast_card::toast_card(ix));
+#[cfg(x86_desktop)]
+pub static APP_SPINNER: Locator<usize> =
+   Locator::new("connecting::app_spinner", |ix| locate::connecting::app_spinner(ix));
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
    Locator::new("folder_icon::folder_grid", |ix| {
       let interactivity = GPUI_LAYOUTS.get(ix)?.div.interactivity_size;
@@ -466,6 +493,16 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SEARCH_MENU,
       &DM_ROW,
       &MODAL,
+      #[cfg(x86_desktop)]
+      &BACKDROP_BLUR,
+      #[cfg(all(windows, x86_desktop))]
+      &BLUR_DRAW,
+      #[cfg(x86_desktop)]
+      &CHAT_TOAST_OUTLINE,
+      #[cfg(all(windows, x86_desktop))]
+      &TOAST_CARD,
+      #[cfg(x86_desktop)]
+      &APP_SPINNER,
       #[cfg(target_os = "linux")]
       &PRIMARY_DISPLAY,
       #[cfg(target_os = "linux")]
@@ -516,6 +553,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &CALL_TILE,
       #[cfg(x86_desktop)]
       &TILE_PICTURE,
+      #[cfg(x86_desktop)]
+      &VOICE_LOOK,
       // Reads the server list entry's body, which `server_list` hooks.
       &FOLDER_GRID,
    ];

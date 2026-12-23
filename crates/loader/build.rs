@@ -4,7 +4,7 @@ fn main() {
    winres::embed(
       winres::Kind::Dll,
       "phoenix.dll",
-      "HaloCord Phoenix runtime for Discord Phoenix",
+      "HaloCord runtime for Discord",
       None,
    );
 }

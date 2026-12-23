@@ -90,18 +90,18 @@ fn spec() -> PageModalSpec {
          }
       };
    PageModalSpec {
-      title:    "Welcome to HaloCord Phoenix".to_owned(),
+      title:    "Welcome to HaloCord".to_owned(),
       sections: vec![
          ModalSection::Text {
             title: None,
-            text:  "HaloCord Phoenix is running inside Discord. Choose how it starts; you can change this \
+            text:  "HaloCord is running inside Discord. Choose how it starts; you can change this \
                     any time in User Settings -> HaloCord Settings -> General."
                .to_owned(),
          },
          switch(
             "sunbird-onboard-auto-start",
-            "Start HaloCord Phoenix on login",
-            "Open Discord with HaloCord Phoenix when you sign in to your computer.",
+            "Start HaloCord on login",
+            "Open Discord with HaloCord when you sign in to your computer.",
             config.auto_start,
             |config, on| config.auto_start = on,
          ),

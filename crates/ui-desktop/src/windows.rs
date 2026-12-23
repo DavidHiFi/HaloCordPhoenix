@@ -304,6 +304,7 @@ const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
 const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
 const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 const OFN_EXPLORER: u32 = 0x0008_0000;
+const OFN_ALLOWMULTISELECT: u32 = 0x0000_0200;
 
 fn wide(text: &str) -> Vec<u16> {
    text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -385,7 +386,7 @@ unsafe fn create_sunbird_icon() -> *mut c_void {
             let pixel = if dist <= 5.5 {
                0xFFFF_F3B0 // warm bright core (BGRA: 0xAARRGGBB in little-endian u32)
             } else if dist <= 12.5 {
-               0xFFF5_9E0B // Sunbird amber
+               0xFFF5_9E0B // HaloCord amber
             } else if dist <= 14.5 {
                0xFF1E_1F22 // dark Discord surface border
             } else {
@@ -448,7 +449,7 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
    let mut nid = empty_nid(hwnd);
    nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
    nid.h_icon = icon;
-   fill_wide(&mut nid.sz_tip, "HaloCord Phoenix — Click for DevTools");
+   fill_wide(&mut nid.sz_tip, "HaloCord — Click for DevTools");
    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
    unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
@@ -469,7 +470,7 @@ fn start_tray() {
 
 fn run_tray_loop() {
    let class_name = wide("SunbirdTrayWindow");
-   let title = wide("HaloCord Phoenix");
+   let title = wide("HaloCord");
    let taskbar_msg_name = wide("TaskbarCreated");
    // SAFETY: Win32 hidden message window, hotkey, and tray registration on
    // dedicated thread.
@@ -894,6 +895,78 @@ fn pick_path(pick: &Pick) -> Option<PathBuf> {
    Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..nul])))
 }
 
+/// Opens the native Windows file picker for one or more files, listing
+/// `pick`'s extensions first; none when the user cancels.
+fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
+   // Room for a folder and a few hundred names after it.
+   let mut file_buf = vec![0u16; 1 << 16];
+   let patterns = pick.patterns();
+   let filter: Vec<u16> = format!(
+      "{} ({})\0{}\0All Files (*.*)\0*.*\0\0",
+      pick.label,
+      patterns.join(", "),
+      patterns.join(";"),
+   )
+   .encode_utf16()
+   .collect();
+   let title = wide(pick.title);
+   #[expect(
+      clippy::cast_possible_truncation,
+      reason = "OPENFILENAMEW is 152 bytes"
+   )]
+   let mut ofn = OpenFileNameW {
+      l_struct_size:       size_of::<OpenFileNameW>() as u32,
+      hwnd_owner:          ptr::null_mut(),
+      h_instance:          ptr::null_mut(),
+      lpstr_filter:        filter.as_ptr(),
+      lpstr_custom_filter: ptr::null_mut(),
+      n_max_cust_filter:   0,
+      n_filter_index:      1,
+      lpstr_file:          file_buf.as_mut_ptr(),
+      n_max_file:          u32::try_from(file_buf.len()).unwrap_or(32_768),
+      lpstr_file_title:    ptr::null_mut(),
+      n_max_file_title:    0,
+      lpstr_initial_dir:   ptr::null(),
+      lpstr_title:         title.as_ptr(),
+      flags:               OFN_PATHMUSTEXIST
+         | OFN_FILEMUSTEXIST
+         | OFN_NOCHANGEDIR
+         | OFN_EXPLORER
+         | OFN_ALLOWMULTISELECT,
+      n_file_offset:       0,
+      n_file_extension:    0,
+      lpstr_def_ext:       ptr::null(),
+      l_cust_data:         0,
+      lpfn_hook:           ptr::null(),
+      lp_template_name:    ptr::null(),
+      pv_reserved:         ptr::null_mut(),
+      dw_reserved:         0,
+      flags_ex:            0,
+   };
+   // SAFETY: all pointers in `ofn` stay valid for the duration of the modal
+   // `GetOpenFileNameW` call.
+   if unsafe { GetOpenFileNameW(&raw mut ofn) } == 0 {
+      return None;
+   }
+   Some(split_picked(&file_buf)).filter(|paths| !paths.is_empty())
+}
+
+/// The paths in an Open dialog's answer: one full path, or with several
+/// files their folder and then each name, every part ended by a NUL and the
+/// whole by another.
+fn split_picked(answer: &[u16]) -> Vec<PathBuf> {
+   let parts: Vec<PathBuf> = answer
+      .split(|&unit| unit == 0)
+      .take_while(|part| !part.is_empty())
+      .map(|part| PathBuf::from(String::from_utf16_lossy(part)))
+      .collect();
+   match parts.split_first() {
+      Some((only, [])) => vec![only.clone()],
+      Some((folder, names)) => names.iter().map(|name| folder.join(name)).collect(),
+      None => Vec::new(),
+   }
+}
+
 /// `MB_SETFOREGROUND | MB_TOPMOST`, so a box opened from a worker thread
 /// shows over Discord instead of behind it.
 const MB_FRONT: u32 = 0x0001_0000 | 0x0004_0000;
@@ -1229,7 +1302,7 @@ fn utf16_text(units: &[u16]) -> String {
 fn installed_launcher() -> Result<PathBuf, Error> {
    launcher().ok_or_else(|| {
       Error::Platform {
-         message: "the HaloCord Phoenix launcher is not installed".to_owned(),
+         message: "the HaloCord launcher is not installed".to_owned(),
       }
    })
 }
@@ -1354,6 +1427,10 @@ impl DesktopHost for Host {
 
    fn pick_path(pick: &Pick) -> Option<PathBuf> {
       pick_path(pick)
+   }
+
+   fn pick_paths(pick: &Pick) -> Option<Vec<PathBuf>> {
+      pick_paths(pick)
    }
 
    fn notify(title: &str, body: &str) {
@@ -1614,7 +1691,7 @@ mod toast {
    fn notifier() -> Option<Com> {
       static REGISTERED: OnceLock<bool> = OnceLock::new();
       let registered = *REGISTERED.get_or_init(|| {
-         super::write_value(APP_KEY, "DisplayName", Some("HaloCord Phoenix"))
+         super::write_value(APP_KEY, "DisplayName", Some("HaloCord"))
             .inspect_err(|err| log::info!("toast: {err}"))
             .is_ok()
       });
@@ -2064,5 +2141,35 @@ mod toast {
          let broken = "<toast><visual>Broken</visual></toast>";
          assert_eq!(loaded("discord", broken), broken);
       }
+   }
+}
+
+#[cfg(test)]
+mod pick_tests {
+   use std::path::PathBuf;
+
+   use super::split_picked;
+
+   fn wide(text: &str) -> Vec<u16> {
+      text.encode_utf16().collect()
+   }
+
+   #[test]
+   fn one_file_is_its_full_path() {
+      assert_eq!(split_picked(&wide("C:\\a\\b.png\0\0")), vec![PathBuf::from("C:\\a\\b.png")]);
+   }
+
+   #[test]
+   fn several_files_follow_their_folder() {
+      assert_eq!(
+         split_picked(&wide("C:\\a\0b.png\0c d.txt\0\0")),
+         vec![PathBuf::from("C:\\a\\b.png"), PathBuf::from("C:\\a\\c d.txt")],
+      );
+   }
+
+   #[test]
+   fn an_empty_answer_has_no_paths() {
+      assert_eq!(split_picked(&wide("\0\0")), Vec::<PathBuf>::new());
+      assert_eq!(split_picked(&[]), Vec::<PathBuf>::new());
    }
 }

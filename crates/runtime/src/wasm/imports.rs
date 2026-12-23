@@ -2942,6 +2942,20 @@ impl ui::HostUserPanel for Guest {
       self.show_user_panel(&held, panel);
    }
 
+   fn faces(&mut self, held: Resource<UserPanel>, urls: Vec<String>, more: u32) {
+      let Ok(user_panel) = self.table.get(&held) else {
+         return;
+      };
+      let id = user_panel.id;
+      let urls = urls
+         .into_iter()
+         .filter(|uri| self.plugin.permissions.image(uri))
+         .collect::<Vec<_>>();
+      if let Some(platform) = crate::platform() {
+         platform.user_panel_faces(id, &urls, more);
+      }
+   }
+
    fn drop(&mut self, held: Resource<UserPanel>) -> wasmtime::Result<()> {
       self.table.delete(held)?;
       Ok(())

@@ -137,7 +137,7 @@ pub(super) fn set_filter(filter: ThemeFilter) {
 
 /// Shows `result` on the tab, and a failure as a toast too in case the page
 /// is gone, then redraws the page.
-fn report(result: Result<String, String>) {
+pub(super) fn report(result: Result<String, String>) {
    let notice = match result {
       Ok(done) => {
          log::info!("sunbird themes: {done}");
@@ -159,7 +159,7 @@ pub(super) fn toggle(file: String, on: bool) {
    std::thread::spawn(move || {
       let result = if on {
          looks::apply_file(Owner::Settings, &file).map(|()| format!("Theme {file} on"))
-      } else if looks::active_file().as_deref() == Some(file.as_str()) {
+      } else if looks::shown_file().as_deref() == Some(file.as_str()) {
          looks::clear_theme();
          Ok(format!("Theme {file} off"))
       } else {
@@ -239,7 +239,7 @@ pub(super) fn confirm_delete(file: String) {
 
 pub(super) fn delete(file: String) {
    std::thread::spawn(move || {
-      if looks::active_file().as_deref() == Some(file.as_str()) {
+      if looks::shown_file().as_deref() == Some(file.as_str()) {
          looks::clear_theme();
       }
       // Held until the file is gone, so the theme's dialog closes here, or
@@ -1203,18 +1203,24 @@ const fn node(key: u32, kind: PageKind) -> PageNode {
    }
 }
 
-/// The import buttons and the last action's result, the quick CSS card,
-/// then a card per theme the filter keeps.
-pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
+/// The import buttons and the last action's result, then a card per theme
+/// the filter keeps, then the Theme Marketplace. QuickCSS lives on the
+/// HaloCord tab.
+pub(super) fn render_tab(
+   b: &Builder,
+   root: RawDiv,
+   store_search: Option<crate::modal::PageField>,
+) -> RawDiv {
    let supported = mana_theme::is_supported();
    let installed = gpui_theme::list(&looks::themes_dir());
-   let active = looks::active_file();
+   let active = looks::shown_file();
    let on = installed
       .iter()
       .filter(|theme| active.as_deref() == Some(theme.file.as_str()))
       .count();
    let root = b.push_div(root, toolbar(b, supported, installed.len(), on));
-   let root = b.push_div(root, quick_css_card(b, supported));
+   let files: std::collections::HashSet<String> =
+      installed.iter().map(|theme| theme.file.clone()).collect();
    let filter = theme_filter();
    let cards: Vec<super::RawDiv> = installed
       .into_iter()
@@ -1222,12 +1228,13 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
       .map(|theme| card(b, theme, active.as_deref(), supported))
       .collect();
    let total = cards.len();
-   b.push_div(root, grid(b, "Themes", cards, filter.empty_text(), total))
+   let root = b.push_div(root, grid(b, "Themes", cards, filter.empty_text(), total));
+   super::theme_store::render(b, root, &files, store_search)
 }
 
 /// Quick CSS's status over the theme showing, its editor button, and its
 /// on/off switch while it holds text.
-fn quick_css_card(b: &Builder, supported: bool) -> RawDiv {
+pub(super) fn quick_css_card(b: &Builder, supported: bool) -> RawDiv {
    let text = mana_theme::quick_css();
    let on = mana_theme::quick_css_on();
    let status = if text.trim().is_empty() {

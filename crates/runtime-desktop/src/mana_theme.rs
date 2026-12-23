@@ -100,6 +100,53 @@ static PENDING_APPLY: AtomicBool = AtomicBool::new(false);
 /// from the resolved active mode's palette.
 static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
+/// The solid `0xAARRGGBB` colour Settings is laid on while the window's main
+/// surface draws see-through (glass, or a shader theme), `0` while it is
+/// solid. Settings draws over the chat inside the same window, so no blur can
+/// reach behind it: a see-through main surface would leave the chat's text
+/// readable through every Settings page.
+static SETTINGS_BACKING: AtomicU32 = AtomicU32::new(0);
+/// The glass `0xAARRGGBB` colour Settings is laid on instead while the chat
+/// under it is hidden (`modal::body_hidden`), so the window's own blur shows
+/// with nothing readable behind it: the main colour at the panels' `shade`.
+/// `0` without DWM glass, where nothing blurs.
+static SETTINGS_GLASS: AtomicU32 = AtomicU32::new(0);
+
+/// What Settings is laid on, see [`SETTINGS_BACKING`].
+#[must_use]
+pub fn settings_backing() -> Option<u32> {
+   Some(SETTINGS_BACKING.load(Ordering::Acquire)).filter(|&argb| argb != 0)
+}
+
+/// What Settings is laid on while the chat under it is hidden, see
+/// [`SETTINGS_GLASS`].
+#[must_use]
+pub fn settings_glass() -> Option<u32> {
+   Some(SETTINGS_GLASS.load(Ordering::Acquire)).filter(|&argb| argb != 0)
+}
+
+/// The main surface's colour made solid for Settings, or `0` when it is
+/// already solid.
+fn backing_for(main: Option<Color>) -> u32 {
+   see_through(main).map_or(0, |color| argb(color, u8::MAX))
+}
+
+/// The main surface's colour at the glass `shade`, or `0` without glass or
+/// when the main surface is solid.
+fn glass_for(main: Option<Color>, glass: Option<u8>) -> u32 {
+   see_through(main)
+      .zip(glass)
+      .map_or(0, |(color, shade)| argb(color, shade.max(1)))
+}
+
+fn see_through(main: Option<Color>) -> Option<Color> {
+   main.filter(|color| color.a < u8::MAX)
+}
+
+fn argb(color: Color, alpha: u8) -> u32 {
+   (u32::from(alpha) << 24) | (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)
+}
+
 /// Lock-free cached `SunbirdPalette` RGBA words, refreshed once whenever
 /// `active_colors` changes so GPUI render passes never lock `STATE` or call
 /// `SemanticColors::get_mut`.
@@ -866,7 +913,7 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
       let (home, mut cfg) = {
          let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          let Some(home) = state.home.clone() else {
-            return Err("sunbird home directory is not initialized".to_owned());
+            return Err("HaloCord’s settings folder is not ready".to_owned());
          };
          (home, state.config.clone())
       };
@@ -948,7 +995,7 @@ pub fn set_quick_css_on(on: bool) -> Result<(), String> {
       let (home, mut cfg) = {
          let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
          let Some(home) = state.home.clone() else {
-            return Err("sunbird home directory is not initialized".to_owned());
+            return Err("HaloCord’s settings folder is not ready".to_owned());
          };
          (home, state.config.clone())
       };
@@ -1022,7 +1069,7 @@ pub fn set_theme_settings(file: &str, picked: Picked) -> Result<(), String> {
    let recolor = {
       let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
       if state.home.is_none() {
-         return Err("sunbird home directory is not initialized".to_owned());
+         return Err("HaloCord’s settings folder is not ready".to_owned());
       }
       if picked.is_empty() {
          state.config.settings.remove(file);
@@ -1910,6 +1957,91 @@ fn make_restored_theme(
    restored
 }
 
+/// The sheet Discord's Settings paints under itself to dim the chat.
+const SETTINGS_SCRIM: &str = "background-scrim";
+/// The panel colour every Settings page is laid on.
+const SETTINGS_PANEL: &str = "background-base-lower";
+
+/// Tokens made clear in the live colour tables, with what each word was.
+struct Cleared(Vec<(usize, u32)>);
+
+// Settings' pages render after its layer does, so their panel stays clear for as long as Settings covers the
+// chat. The scrim is only clear for one render call.
+static PANEL_CLEARED: Mutex<Cleared> = Mutex::new(Cleared(Vec::new()));
+
+/// `word`, a packed `0xRRGGBBAA`, with no alpha left.
+const fn cleared(word: u32) -> u32 {
+   word & 0xFFFF_FF00
+}
+
+impl Cleared {
+   /// Makes `name` clear in every live table where it isn't yet. The tables
+   /// are the ones Discord draws with, so what renders next sees it.
+   fn clear(&mut self, name: &str) {
+      let Some(hooks) = HOOKS.get() else {
+         return;
+      };
+      let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+      for slot in &mut state.color_ring {
+         let len = slot.len() * size_of::<u64>();
+         let table = slot.as_mut_ptr().cast::<u8>();
+         // SAFETY: `slot` is a whole `SemanticColors` copy, and `get_mut` was
+         // self-tested in `install`.
+         let word = unsafe { (hooks.get_mut)(table, name.as_ptr(), name.len()) };
+         let inside = (word as usize)
+            .checked_sub(table as usize)
+            .is_some_and(|at| at + 4 <= len && at.is_multiple_of(4));
+         if !inside {
+            continue;
+         }
+         // SAFETY: `word` was just checked to be an aligned word of `slot`.
+         unsafe {
+            let was = word.read();
+            if was != cleared(was) {
+               word.write(cleared(was));
+               self.0.push((word as usize, was));
+            }
+         }
+      }
+   }
+
+   /// Puts back each word that nothing has changed since.
+   fn restore(&mut self) {
+      for (word, was) in self.0.drain(..).rev() {
+         let word = word as *mut u32;
+         // SAFETY: slots of `color_ring` are never freed or moved, and only
+         // the UI thread draws with or changes them.
+         unsafe {
+            if word.read() == cleared(was) {
+               word.write(was);
+            }
+         }
+      }
+   }
+}
+
+/// Runs `render`, Settings' own render on the UI thread, with nothing dimming
+/// the glass it is laid on. Dialogs read the same colour outside it, so they
+/// still dim what is behind them.
+pub fn without_settings_scrim<T>(render: impl FnOnce() -> T) -> T {
+   let mut scrim = Cleared(Vec::new());
+   scrim.clear(SETTINGS_SCRIM);
+   let out = render();
+   scrim.restore();
+   out
+}
+
+/// Makes the panel Settings' pages are laid on clear while Settings is on
+/// glass, or puts it back. Only on the UI thread.
+pub fn clear_settings_panel(clear: bool) {
+   let mut panel = PANEL_CLEARED.lock().unwrap_or_else(PoisonError::into_inner);
+   if clear {
+      panel.clear(SETTINGS_PANEL);
+   } else {
+      panel.restore();
+   }
+}
+
 /// Copies `table` into the next slot of `state.color_ring`, allocating up to
 /// [`COLOR_RING_SLOTS`] stable 8-byte-aligned heap buffers once and reusing
 /// them round-robin so every `set_global` receives a distinct pointer with
@@ -2005,6 +2137,11 @@ fn build_active_colors(
          }
       }
    }
+   let main = lookup_token_mut(hooks.get_mut, &mut table, "background-base-low")
+      // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
+      .map(|ptr| Color::from_rgba_u32(unsafe { ptr.read() }));
+   SETTINGS_BACKING.store(backing_for(main), Ordering::Release);
+   SETTINGS_GLASS.store(glass_for(main, glass), Ordering::Release);
    (table, mode, hits, radius)
 }
 
@@ -2067,8 +2204,11 @@ mod tests {
    };
 
    use super::{
+      Cleared,
       Flush,
       PENDING_APPLY,
+      backing_for,
+      glass_for,
       STATE,
       WATCH_STATE,
       apply_file,
@@ -2092,6 +2232,39 @@ mod tests {
    };
 
    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+   #[test]
+   fn cleared_words_go_back_unless_something_changed_them() {
+      let mut words = [0x1111_1BCCu32, 0x1818_25FF];
+      let at = words.as_mut_ptr();
+      let mut held = Cleared(Vec::new());
+      for (i, was) in words.into_iter().enumerate() {
+         // SAFETY: `at` points at the two words of `words`.
+         unsafe { at.add(i).write(was & 0xFFFF_FF00) };
+         held.0.push((at as usize + i * 4, was));
+      }
+      // A new theme lands on the second while it is clear.
+      // SAFETY: as above.
+      unsafe { at.add(1).write(0x3132_44FF) };
+      held.restore();
+      // SAFETY: as above.
+      assert_eq!(unsafe { [at.read(), at.add(1).read()] }, [0x1111_1BCC, 0x3132_44FF]);
+      assert!(held.0.is_empty());
+   }
+
+   #[test]
+   fn settings_backing_only_under_a_see_through_main_surface() {
+      use phoenix_themes::Color;
+      let mocha = Color::rgb(0x1e, 0x1e, 0x2e);
+      assert_eq!(backing_for(Some(mocha)), 0);
+      assert_eq!(backing_for(None), 0);
+      assert_eq!(backing_for(Some(mocha.with_alpha(0))), 0xFF1E_1E2E);
+      assert_eq!(backing_for(Some(mocha.with_alpha(128))), 0xFF1E_1E2E);
+      assert_eq!(glass_for(Some(mocha), Some(50)), 0);
+      assert_eq!(glass_for(Some(mocha.with_alpha(0)), None), 0);
+      assert_eq!(glass_for(Some(mocha.with_alpha(0)), Some(50)), 0x321E_1E2E);
+      assert_eq!(glass_for(Some(mocha.with_alpha(0)), Some(0)), 0x011E_1E2E);
+   }
 
    #[test]
    fn flip_table_to_dark_mirrors_every_word() {

@@ -9,13 +9,20 @@ mod announced_stream;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
+#[cfg(all(windows, x86_desktop))]
+mod blur_draw;
 mod builtins;
 mod cache;
 mod call_buttons;
 mod call_idle;
+#[cfg(windows)]
+mod capture;
 mod channel_gate;
 mod channels;
-#[cfg(windows)]
+#[cfg(x86_desktop)]
+mod chat_toasts;
+#[cfg(all(windows, x86_desktop))]
+mod toast_card;
 #[cfg(windows)]
 mod channel_hold;
 mod channel_sidebar_rows;
@@ -53,6 +60,8 @@ mod gpui;
 mod gpui_shortcuts;
 mod gpui_font;
 mod gpui_theme;
+#[cfg(windows)]
+mod halocord_update;
 mod headers;
 mod health;
 mod here_guild;
@@ -105,6 +114,11 @@ mod notification_text;
 mod observers;
 mod onboarding;
 mod os;
+mod panel_footer;
+#[cfg(x86_desktop)]
+mod panel_fit;
+mod panel_menu;
+mod panel_tune;
 mod pending_delete;
 #[cfg(any(x86_desktop, arm64_desktop))]
 mod place_watch;
@@ -123,12 +137,15 @@ mod safe_mode;
 mod selectable;
 mod server_list;
 mod server_tooltip;
+mod session_guard;
 mod settings;
 mod shortcuts;
 mod sidebar;
 mod sound_volume;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod speech;
+#[cfg(all(windows, x86_desktop))]
+mod spinner;
 mod spotify;
 mod staff;
 #[cfg(all(target_os = "linux", x86_desktop))]
@@ -137,6 +154,7 @@ mod sticker;
 mod stream;
 mod super_reactions;
 #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has the strip to draw in"))]
+mod tile_glow;
 mod title_bar;
 #[cfg(target_os = "linux")]
 mod titlebar;
@@ -146,11 +164,15 @@ mod typing_dots;
 mod user_link;
 mod user_panel;
 #[cfg(all(windows, x86_desktop))]
+mod own_voice;
+#[cfg(all(windows, x86_desktop))]
 mod voice_meters;
 #[cfg(x86_desktop)]
 mod voice_panel;
 #[cfg(all(windows, x86_desktop))]
 mod voice_rows;
+#[cfg(all(windows, x86_desktop))]
+mod tile_hover;
 #[cfg(all(windows, x86_desktop))]
 mod voice_tiles;
 mod user_volume;
@@ -504,6 +526,11 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    };
 
    phoenix_runtime::set_platform(&Desktop);
+   // Before Discord reads its sign-in pointers, so a torn write from a crash
+   // can't start it signed out.
+   session_guard::install(home);
+   // Before Discord draws its startup screen, whose spinner reads them.
+   window::remember_home(home);
    let image = phoenix_runtime::target()?;
    located::load(&image, home);
    let ix = located::LazyIndex::new(&image);
@@ -518,6 +545,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       "gpui",
       require(gpui::located(), "GPUI builders did not decode"),
    );
+   #[cfg(x86_desktop)]
+   feature("blur", || gpui::locate_blur(&ix));
    critical(
       "settings",
       require(
@@ -541,6 +570,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    if X86_CODE {
       selectable::install(&ix);
       edge_scroll::install(&ix);
+      gpui::virtual_list::install(&ix);
+      panel_menu::install(&ix);
    }
    let modal = require(modal::hooked(), "Workspace::render_overlays is not hooked");
    health::record("notices", health::Kind::Feature, modal.clone());
@@ -579,6 +610,14 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("favorite_media", || favorite_media::install(&image, &ix));
    feature("icons", || icons::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("blur_draw", || blur_draw::install(&image, &ix));
+   #[cfg(x86_desktop)]
+   feature("chat_toasts", || chat_toasts::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("toast_card", || toast_card::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("spinner", || spinner::install(&image, &ix));
    feature("composer", || composer::install(&ix));
    feature("composer_buttons", || composer::buttons::install(&image, &ix));
    feature("gif_picker", || gif_picker::install(&image, &ix));
@@ -586,6 +625,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    #[cfg(x86_desktop)]
    feature("voice_panel", || voice_panel::install(&image, &ix, home));
    composer::buttons::read_layout(home);
+   panel_tune::set_home(home);
+   panel_footer::note_start();
    if X86_CODE {
       views::install(&ix);
    }
@@ -657,6 +698,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    // After the two above, whose hooks the meters draw through.
    #[cfg(all(windows, x86_desktop))]
    feature("voice_rows", || voice_rows::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("own_voice", || own_voice::install(&image, &ix));
    feature("os_redraw", || Os::install(&image, &ix));
    #[cfg(target_os = "macos")]
    feature("krisp", || krisp::install(&image));
@@ -1085,7 +1128,12 @@ impl Platform for Desktop {
    }
 
    fn remove_user_panel(&self, id: u64) {
+      user_panel::faces(id, &[], 0);
       user_panel::remove(&[id]);
+   }
+
+   fn user_panel_faces(&self, id: u64, urls: &[String], more: u32) {
+      user_panel::faces(id, urls, more);
    }
 
    fn open_page(&self, id: u64, page: &PageSpec) -> Result<(), UiRefusal> {
@@ -1171,6 +1219,7 @@ impl Platform for Desktop {
          Tweak::UploadButton if cfg!(all(windows, x86_desktop)) => Hold::UploadButton,
          Tweak::ViewerWheelZoom if cfg!(all(windows, x86_desktop)) => Hold::ViewerWheelZoom,
          Tweak::NoMosaic if cfg!(all(windows, x86_desktop)) => Hold::NoMosaic,
+         Tweak::HideFromCapture if cfg!(windows) => Hold::HideFromCapture,
          Tweak::SearchMessageActions => Hold::SearchMessageActions,
          Tweak::QuickReactions(count) if (1..=reactions::MOST).contains(&count) => {
             Hold::QuickReactions(count)
@@ -1217,7 +1266,8 @@ impl Platform for Desktop {
          | Tweak::AdvancedPermissions
          | Tweak::UploadButton
          | Tweak::ViewerWheelZoom
-         | Tweak::NoMosaic => {
+         | Tweak::NoMosaic
+         | Tweak::HideFromCapture => {
             return Err(UiRefusal::NotOnThisPlatform);
          },
          Tweak::NoF1 => Hold::NoF1,
@@ -1623,7 +1673,7 @@ impl Platform for Desktop {
             safe_mode::Reason::Unclean => "Discord crashed or froze twice in a row.",
          };
          phoenix_ui_desktop::notify(
-            "HaloCord Phoenix safe mode",
+            "HaloCord safe mode",
             Some(&format!(
                "{why} Plugins are off for this start. Restart Discord to load them again."
             )),
@@ -1646,6 +1696,8 @@ impl Platform for Desktop {
       }
       // Read before an update this start installs replaces what it compares.
       let _ = managed::applied();
+      #[cfg(windows)]
+      halocord_update::start();
       let config = config::load();
       #[cfg(windows)]
       windows_updates::start();
@@ -1767,18 +1819,18 @@ impl Platform for Desktop {
                   && !loader_is_installed(version)
                {
                   parts.push(format!(
-                     "HaloCord Phoenix {version} did not apply: {}",
+                     "HaloCord {version} did not apply: {}",
                      why.describe()
                   ));
                } else {
                   let hint = if loader_is_installed(version) {
                      "restart to apply"
                   } else if recovery::installs_loader() {
-                     "apply in HaloCord Phoenix Settings"
+                     "apply in HaloCord Settings"
                   } else {
                      "restart to update"
                   };
-                  parts.push(format!("HaloCord Phoenix {version} ({hint})"));
+                  parts.push(format!("HaloCord {version} ({hint})"));
                }
             }
             if !update.plugins.is_empty() {
@@ -1789,7 +1841,7 @@ impl Platform for Desktop {
             } else {
                parts.join(" · ")
             };
-            phoenix_ui_desktop::notify("HaloCord Phoenix update available", Some(&body));
+            phoenix_ui_desktop::notify("HaloCord update available", Some(&body));
          },
          Notice::PluginsUpdated(names) if !names.is_empty() => {
             let body = format!("Reloaded: {}", names.join(", "));
@@ -1799,8 +1851,14 @@ impl Platform for Desktop {
       }
    }
 
+   /// HaloCord's loader comes from HaloCord's feed (`halocord_update`), so
+   /// the site's loader, upstream's, is never offered in its place.
    fn loader_updates(&self) -> phoenix_runtime::update::LoaderUpdates {
-      managed::loader().updates()
+      if cfg!(windows) {
+         phoenix_runtime::update::LoaderUpdates::Development(None)
+      } else {
+         managed::loader().updates()
+      }
    }
 
    fn discord_build(&self) -> Option<String> {
@@ -1963,7 +2021,7 @@ impl Platform for Desktop {
          ("Patches", patches),
       ];
       if config::load().developer_mode {
-         info.push(("HaloCord Phoenix developer mode", "on".to_owned()));
+         info.push(("HaloCord developer mode", "on".to_owned()));
       }
       info
    }
@@ -1989,7 +2047,7 @@ impl Platform for Desktop {
             }
          })
          .collect();
-      let title = title.unwrap_or("HaloCord Phoenix").to_owned();
+      let title = title.unwrap_or("HaloCord").to_owned();
       let picked = modal::ask(title, body, items, Duration::from_secs(600));
       Ok(u32::try_from(picked).ok())
    }
@@ -2284,7 +2342,7 @@ fn dialog(body: &[u8], sheet: bool) -> remote::Reply {
          },
       );
    }
-   let title = request.title.unwrap_or_else(|| "HaloCord Phoenix".to_owned());
+   let title = request.title.unwrap_or_else(|| "HaloCord".to_owned());
    let index = modal::ask(title, content, options, Duration::from_secs(120));
    remote::ok_json(&DialogAnswer { index })
 }
@@ -2328,18 +2386,18 @@ fn update_is_staged(update: &phoenix_runtime::update::Update) -> bool {
 
 fn check_updates() {
    #[cfg(windows)]
-   windows_updates::manual();
+   halocord_update::check(true);
    phoenix_runtime::update::check_now();
 }
 
 fn restart_after_update() {
-   let Some(slot) = phoenix_runtime::update::begin("Restarting HaloCord Phoenix...") else {
+   let Some(slot) = phoenix_runtime::update::begin("Restarting HaloCord...") else {
       phoenix_ui_desktop::toast("Another update is running. Check for updates again when it finishes.");
       return;
    };
    std::thread::spawn(move || {
       if let Err(err) = recovery::restart() {
-         let msg = format!("Couldn't restart HaloCord Phoenix: {err}");
+         let msg = format!("Couldn't restart HaloCord: {err}");
          slot.finish(Some(msg.clone()));
          phoenix_ui_desktop::toast(&msg);
       }
@@ -2353,7 +2411,7 @@ fn install_update(
 ) -> Result<String, String> {
    use phoenix_runtime::update;
 
-   let ready = format!("Updated to HaloCord Phoenix {version}. Restart HaloCord Phoenix to apply.");
+   let ready = format!("Updated to HaloCord {version}. Restart HaloCord to apply.");
    if update_is_staged(update) {
       return Ok(ready);
    }
@@ -2362,7 +2420,7 @@ fn install_update(
       // restart installs together with it.
       #[cfg(any(windows, target_os = "linux"))]
       discord_update::stage_for_loader(&|step| slot.step(step))?;
-      slot.step(format!("Downloading HaloCord Phoenix {version}..."));
+      slot.step(format!("Downloading HaloCord {version}..."));
       recovery::install_loader(version, update)?;
       *INSTALLED_UPDATE
          .lock()
@@ -2394,8 +2452,8 @@ fn install_update(
       ready
    } else {
       format!(
-         "Updated loader to HaloCord Phoenix {version}, but failed to stage {} plugin(s) ({}). Restart \
-          HaloCord Phoenix to apply.",
+         "Updated loader to HaloCord {version}, but failed to stage {} plugin(s) ({}). Restart \
+          HaloCord to apply.",
          failed_plugins.len(),
          failed_plugins.join("; ")
       )

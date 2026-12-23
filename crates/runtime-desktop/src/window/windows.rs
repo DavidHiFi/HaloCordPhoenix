@@ -47,12 +47,16 @@ use super::{
    Unfocused,
    WindowConfig,
 };
-use crate::gpui::{
-   RawAnyElement,
-   RawDiv,
+use crate::{
+   channel_hold::Key,
+   gpui::{
+      RawAnyElement,
+      RawDiv,
+   },
 };
 
 mod links;
+mod relaunch;
 
 /// The strip's builder, which writes its `AnyElement` to the slot in `rcx`.
 type StripFn =
@@ -67,8 +71,9 @@ type WndProc = unsafe extern "system" fn(isize, u32, usize, isize) -> isize;
 type NotifyFn = unsafe extern "system" fn(u32, *mut c_void) -> i32;
 type CompositionFn = unsafe extern "system" fn(isize, *mut CompositionData) -> i32;
 
-const MOCHA_ICO: &[u8] = include_bytes!("halocord-mocha.ico");
-const GREEN_ICO: &[u8] = include_bytes!("halocord.ico");
+const HALO_ICO: &[u8] = include_bytes!("halocord.ico");
+const MOCHACORD_ICO: &[u8] = include_bytes!("mochacord.ico");
+const GRADIENT_ICO: &[u8] = include_bytes!("gradient.ico");
 
 /// GPUI's window class.
 const CLASS: &str = "Zed::Window";
@@ -90,6 +95,8 @@ const WM_NCPAINT: u32 = 0x0085;
 const WM_NCACTIVATE: u32 = 0x0086;
 const WM_NCMOUSEMOVE: u32 = 0x00A0;
 const WM_NCXBUTTONDBLCLK: u32 = 0x00AD;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_MOUSEWHEEL: u32 = 0x020A;
@@ -137,10 +144,18 @@ const ICON_BIG: usize = 1;
 const GCLP_HICON: i32 = -14;
 const GCLP_HICONSM: i32 = -34;
 const GWLP_WNDPROC: i32 = -4;
+const VK_RETURN: usize = 0x0D;
+const VK_CONTROL: i32 = 0x11;
+const VK_MENU: i32 = 0x12;
+const VK_ESCAPE: usize = 0x1B;
+const VK_UP: usize = 0x26;
+const VK_DOWN: usize = 0x28;
+const VK_K: usize = 0x4B;
 const SM_CXICON: i32 = 11;
 const SM_CXSMICON: i32 = 49;
 const GWL_STYLE: i32 = -16;
 const SM_CYCAPTION: i32 = 4;
+const SM_CXSIZEFRAME: i32 = 32;
 const SM_CYSIZEFRAME: i32 = 33;
 const SM_CXPADDEDBORDER: i32 = 92;
 const SM_CXMINTRACK: i32 = 34;
@@ -329,6 +344,7 @@ unsafe extern "system" {
       flags: u32,
    ) -> isize;
    fn GetDpiForWindow(hwnd: isize) -> u32;
+   fn GetKeyState(key: i32) -> i16;
    fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
    fn GetDpiForSystem() -> u32;
    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
@@ -397,6 +413,9 @@ static SHADE: AtomicU8 = AtomicU8::new(0);
 static TRAY_ON: AtomicBool = AtomicBool::new(false);
 /// The tray icon to show, or 0 for Discord's own.
 static TRAY_ICON: AtomicIsize = AtomicIsize::new(0);
+/// Set while this module is putting its icon on a window, so the `WM_SETICON`
+/// it sends does not ask for itself again.
+static SETTING_ICONS: AtomicBool = AtomicBool::new(false);
 static WORKER: AtomicU32 = AtomicU32::new(0);
 
 static STRIP: OnceLock<StripFn> = OnceLock::new();
@@ -578,15 +597,12 @@ unsafe extern "C" fn row(
    if hide_under_caption() && HIDE_ROW.load(Ordering::Acquire) && !out.is_null() {
       let _ = panic::catch_unwind(AssertUnwindSafe(|| {
          // SAFETY: the render wrote a whole `Div` to `out`.
-         crate::gpui::style_div(unsafe { &mut *out }, |s| s.set(s.at.display, DISPLAY_NONE));
-         if !title_buttons() {
-            crate::title_bar::cleared();
-         } else if let Some(bar) = crate::title_bar::bar() {
-            // The hidden div goes along in the buttons' row, which the shell
-            // places in its stead.
-            // SAFETY: as above; the div moves into the row and `out` gets the
-            // row back.
-            unsafe { ptr::write(out, crate::gpui::push_div(bar, ptr::read(out))) };
+         // The whole row hides: keeping back and forward out of it also
+         // kept Discord Development's app icon and a clipped "..." above
+         // the DM button (owner, 22 Dec). Only plugin buttons draw here.
+         unsafe {
+            crate::gpui::style_div(&mut *out, |s| s.set(s.at.display, DISPLAY_NONE));
+            ptr::write(out, crate::title_bar::place(ptr::read(out)));
          }
       }));
    }
@@ -906,7 +922,7 @@ fn release(hwnd: isize) {
 }
 
 /// Tells [`crate::channel_hold`] where a click or wheel turn landed. Wheel
-/// messages carry screen coordinates, clicks the window's own.
+/// messages, `screen`, carry screen coordinates, clicks the window's own.
 fn note_touch(hwnd: isize, lparam: isize, screen: bool) {
    let mut point = Point {
       x: i32::from(lparam as u16 as i16),
@@ -918,7 +934,7 @@ fn note_touch(hwnd: isize, lparam: isize, screen: bool) {
    }
    // SAFETY: as above.
    let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
-   crate::channel_hold::touched(point.x as f32 / scale, point.y as f32 / scale);
+   crate::channel_hold::touched(point.x as f32 / scale, point.y as f32 / scale, screen);
 }
 
 /// Whether `y` is below a caption of `caption` pixels under a frame of `frame`
@@ -966,6 +982,17 @@ fn caption_spread(hwnd: isize, lparam: isize) {
       lparam as u32
    );
    frame(hwnd);
+}
+
+/// The key [`crate::channel_hold`] should hear about, if `key` is one.
+const fn channel_key(key: usize, ctrl: bool, alt: bool) -> Option<Key> {
+   match key {
+      VK_UP | VK_DOWN if alt => Some(Key::Step),
+      VK_K if ctrl && !alt => Some(Key::Switcher),
+      VK_RETURN => Some(Key::Enter),
+      VK_ESCAPE => Some(Key::Escape),
+      _ => None,
+   }
 }
 
 /// How far a wheel message turns, from its `wparam`'s high word.
@@ -1025,6 +1052,16 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          note_touch(hwnd, lparam, false);
          forward()
       },
+      WM_KEYDOWN | WM_SYSKEYDOWN => {
+         // SAFETY: reads this thread's own keyboard state.
+         let ctrl = unsafe { GetKeyState(VK_CONTROL) } < 0;
+         // SAFETY: as above.
+         let alt = unsafe { GetKeyState(VK_MENU) } < 0;
+         if let Some(key) = channel_key(wparam, ctrl, alt) {
+            crate::channel_hold::keyed(key);
+         }
+         forward()
+      },
       WM_NCDESTROY => {
          // SAFETY: puts GPUI's procedure back before the window goes.
          unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, old) };
@@ -1046,6 +1083,17 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          post(POST_REFRESH);
          default()
       },
+      // Below the frame and the title strip everything is content, decided
+      // by where the point is. GPUI's handler answers from the last control
+      // the mouse was over, so one stale drag area, such as one left behind
+      // when the call view mounts, turned the whole window into a title bar
+      // that took every click as a drag until Discord restarted.
+      WM_NCHITTEST if body_point(hwnd, lparam) => {
+         if native && default() == HTCAPTION {
+            caption_spread(hwnd, lparam);
+         }
+         HTCLIENT
+      },
       WM_NCHITTEST if native => {
          let hit = default();
          if hit == HTCAPTION && below_caption(hwnd, lparam) {
@@ -1056,18 +1104,7 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          if hit != HTCLIENT {
             return hit;
          }
-         // GPUI's own edges and buttons sat where Windows' frame is now, and
-         // Discord's drag strip stays over the strip its title row leaves,
-         // where a drag would steal clicks from the plugin buttons in it.
-         match forward() {
-            HTLEFT..=HTBOTTOMRIGHT | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP => {
-               HTCLIENT
-            },
-            HTCAPTION if HIDE_ROW.load(Ordering::Acquire) => {
-               if title_buttons() && over_empty_strip(hwnd, lparam) { HTCAPTION } else { HTCLIENT }
-            },
-            hit => hit,
-         }
+         client_hit(hwnd, lparam, forward)
       },
       WM_GETMINMAXINFO => {
          let ret = forward();
@@ -1083,12 +1120,25 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
          }
          ret
       },
+      WM_SETICON if !SETTING_ICONS.load(Ordering::Acquire) => {
+         let ret = forward();
+         // Someone, usually Discord, replaced the icon: put the chosen one
+         // back once this message is done.
+         post(POST_ICONS);
+         ret
+      },
       WM_DPICHANGED => {
          post(POST_ICONS);
          forward()
       },
-      WM_ACTIVATE
-      | WM_SHOWWINDOW
+      WM_ACTIVATE => {
+         post(POST_REFRESH);
+         // Discord can put its own icon back on a view change; the chosen
+         // one is put on again whenever the window is used.
+         post(POST_ICONS);
+         forward()
+      },
+      WM_SHOWWINDOW
       | WM_SETTINGCHANGE
       | WM_THEMECHANGED
       | WM_DWMCOMPOSITIONCHANGED
@@ -1105,16 +1155,55 @@ unsafe extern "system" fn procedure(hwnd: isize, msg: u32, wparam: usize, lparam
    }
 }
 
-/// Whether `lparam`, a hit test's screen point, is over the part of the title
-/// strip in `hwnd` that holds no plugin button.
-fn over_empty_strip(hwnd: isize, lparam: isize) -> bool {
-   // The point is two signed 16-bit halves, negative left of and above the
-   // primary monitor.
+/// The x and y of a hit test's screen point: two signed 16-bit halves,
+/// negative left of and above the primary monitor.
+fn screen_point(lparam: isize) -> Point {
    let [x_low, x_high, y_low, y_high, ..] = lparam.to_le_bytes();
-   let mut point = Point {
+   Point {
       x: i32::from(i16::from_le_bytes([x_low, x_high])),
       y: i32::from(i16::from_le_bytes([y_low, y_high])),
-   };
+   }
+}
+
+/// Whether `point` lies inside `rect` past its resize edges and below a
+/// `header` of caption and title strip.
+const fn in_body(rect: &Rect, point: Point, edge_x: i32, edge_y: i32, header: i32) -> bool {
+   point.x >= rect.left + edge_x
+      && point.x < rect.right - edge_x
+      && point.y >= rect.top + edge_y + header
+      && point.y < rect.bottom - edge_y
+}
+
+/// Whether the screen point in `lparam` is over the window's content: past
+/// the resize edges and below the caption and the title strip, measured from
+/// the window's own rectangle with either frame.
+fn body_point(hwnd: isize, lparam: isize) -> bool {
+   let mut rect = Rect::default();
+   // SAFETY: fills the struct passed; the metrics are plain calls.
+   unsafe {
+      if GetWindowRect(hwnd, &raw mut rect) == 0 {
+         return false;
+      }
+      let dpi = GetDpiForWindow(hwnd).max(96);
+      let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+      let edge_x = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad;
+      let edge_y = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad;
+      let caption = GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+      #[expect(
+         clippy::cast_possible_truncation,
+         clippy::cast_possible_wrap,
+         reason = "the strip is a few dozen pixels and a DPI far below 2^31"
+      )]
+      let strip = (crate::title_bar::STRIP_PX as i32 * dpi as i32 + 95) / 96;
+      in_body(&rect, screen_point(lparam), edge_x, edge_y, caption + strip)
+   }
+}
+
+/// What a point in the client area that is not plain content is: one in the
+/// title strip asks Discord, but a drag only counts over the strip's empty
+/// part, never over the plugin buttons.
+fn client_hit(hwnd: isize, lparam: isize, forward: impl FnOnce() -> isize) -> isize {
+   let mut point = screen_point(lparam);
    let mut client = Rect::default();
    // SAFETY: `hwnd` is the live window this message came for, and both
    // pointers are to locals these calls fill.
@@ -1124,9 +1213,52 @@ fn over_empty_strip(hwnd: isize, lparam: isize) -> bool {
          GetDpiForWindow(hwnd).max(96),
       )
    };
+   if !known || point.x < 0 || point.x >= client.right || point.y >= client.bottom {
+      return HTCLIENT;
+   }
    #[expect(clippy::cast_precision_loss, reason = "a DPI is far below 2^23")]
    let scale = dpi as f32 / 96.0;
-   known && crate::title_bar::drags(point.x, point.y, client.right, scale)
+   let hidden = HIDE_ROW.load(Ordering::Acquire);
+   strip_hit(
+      point.y,
+      scale,
+      hidden,
+      || (!hidden || title_buttons()) && crate::title_bar::drags(point.x, point.y, client.right, scale),
+      forward,
+   )
+}
+
+/// The hit test for a client point `y` pixels down. Below the title strip it
+/// is content. In the strip with Discord's row hidden, only the empty part
+/// drags, and only while plugin buttons fill the rest; with the row shown,
+/// Discord's own answer stands, except that its edges and buttons sit where
+/// Windows' frame is now and a drag needs the empty part too.
+fn strip_hit(
+   y: i32,
+   scale: f32,
+   hidden: bool,
+   empty: impl FnOnce() -> bool,
+   forward: impl FnOnce() -> isize,
+) -> isize {
+   #[expect(clippy::cast_precision_loss, reason = "a client y is far below 2^23")]
+   let below = y as f32 >= crate::title_bar::STRIP_PX * scale;
+   if y < 0 || below {
+      return HTCLIENT;
+   }
+   if hidden {
+      return if empty() { HTCAPTION } else { HTCLIENT };
+   }
+   match forward() {
+      HTLEFT..=HTBOTTOMRIGHT | HTSYSMENU | HTMINBUTTON | HTMAXBUTTON | HTCLOSE | HTHELP => HTCLIENT,
+      HTCAPTION => {
+         if empty() {
+            HTCAPTION
+         } else {
+            HTCLIENT
+         }
+      },
+      hit => hit,
+   }
 }
 
 /// Gives `hwnd` Windows' frame or GPUI's, per the setting.
@@ -1364,8 +1496,11 @@ fn icon_file(config: &WindowConfig) -> Option<PathBuf> {
    let (name, bytes) = match config.icon {
       Icon::Discord => return None,
       Icon::Custom => return custom_icon(&config.icon_path),
-      Icon::Mocha => ("halocord-mocha.ico", MOCHA_ICO),
-      Icon::Green => ("halocord.ico", GREEN_ICO),
+      // Named apart from the files earlier builds wrote, whose pictures Windows
+      // and docks keep cached by path.
+      Icon::Halo => ("halocord-green.ico", HALO_ICO),
+      Icon::Mocha => ("mochacord-blue.ico", MOCHACORD_ICO),
+      Icon::Gradient => ("mocha-gradient.ico", GRADIENT_ICO),
    };
    let dir = phoenix_runtime::state()?.home.join("icons");
    let path = dir.join(name);
@@ -1451,7 +1586,7 @@ fn load_icons(config: &WindowConfig) {
    icons.key = key;
    let file = icon_file(config);
    if config.icon == Icon::Custom && file.is_none() {
-      phoenix_ui_desktop::toast("HaloCord Phoenix could not use that icon file, so Discord's icon shows.");
+      phoenix_ui_desktop::toast("HaloCord could not use that icon file, so Discord's icon shows.");
    }
    icons.file.clone_from(&file);
    let old_tray = std::mem::take(&mut icons.tray);
@@ -1485,6 +1620,7 @@ fn set_window_icons(config: &WindowConfig) {
    load_icons(config);
    let file = ICONS.lock().unwrap_or_else(PoisonError::into_inner).file.clone();
    for hwnd in windows() {
+      relaunch::mark(hwnd, file.as_deref());
       let Some(file) = &file else {
          set_icons_on(hwnd, 0, 0);
          continue;
@@ -1535,6 +1671,7 @@ fn set_icons_on(hwnd: isize, big: isize, small: isize) {
       SetClassLongPtrW(hwnd, GCLP_HICON, class_big);
       SetClassLongPtrW(hwnd, GCLP_HICONSM, class_small);
       let mut result = 0;
+      SETTING_ICONS.store(true, Ordering::Release);
       for (kind, icon) in [(ICON_BIG, big), (ICON_SMALL, small)] {
          SendMessageTimeoutW(
             hwnd,
@@ -1546,6 +1683,7 @@ fn set_icons_on(hwnd: isize, big: isize, small: isize) {
             &raw mut result,
          );
       }
+      SETTING_ICONS.store(false, Ordering::Release);
    }
 }
 
@@ -1720,16 +1858,42 @@ pub fn status() -> String {
 #[cfg(test)]
 mod tests {
    use super::{
+      GRADIENT_ICO,
+      HALO_ICO,
+      HTBOTTOMRIGHT,
+      HTCAPTION,
+      HTCLIENT,
+      HTCLOSE,
+      MOCHACORD_ICO,
       Msg,
       PeekMessageW,
+      Point,
+      Rect,
       WM_MOUSEWHEEL,
       WM_QUIT,
+      in_body,
       merge_wheel,
       past_caption,
       png_to_ico,
+      strip_hit,
       wheel_delta,
       wide,
    };
+
+   #[test]
+   fn built_in_icons_carry_every_size() {
+      for bytes in [HALO_ICO, MOCHACORD_ICO, GRADIENT_ICO] {
+         assert_eq!(&bytes[..4], [0, 0, 1, 0]);
+         let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+         assert!(count >= 9, "only {count} sizes");
+         // A zero width or height in a directory entry stands for 256.
+         let has_256 = (0..count).any(|at| {
+            let entry = 6 + at * 16;
+            bytes[entry] == 0 && bytes[entry + 1] == 0
+         });
+         assert!(has_256, "no 256 pixel picture");
+      }
+   }
 
    #[link(name = "user32")]
    unsafe extern "system" {
@@ -1760,6 +1924,48 @@ mod tests {
       assert!(!past_caption(-1030, -1060, 8, 23));
       assert!(past_caption(-1029, -1060, 8, 23));
       assert!(past_caption(-60, -1060, 8, 23));
+   }
+
+   #[test]
+   fn content_on_an_upper_monitor_never_goes_to_a_frame_handler() {
+      // The live window on the monitor above the main one, at 100%: 8 pixel
+      // edges, then 23 of caption and 32 of strip.
+      let rect = Rect { left: 334, top: -1060, right: 2228, bottom: -13 };
+      let body = |x, y| in_body(&rect, Point { x, y }, 8, 8, 23 + 32);
+      assert!(body(1000, -1060 + 8 + 55));
+      assert!(body(1000, -500));
+      assert!(body(342, -500));
+      assert!(body(2219, -22));
+      assert!(!body(1000, -1060 + 8 + 54), "the title strip still asks Discord");
+      assert!(!body(1000, -1060), "the top edge still resizes");
+      assert!(!body(334, -500), "the left edge still resizes");
+      assert!(!body(2220, -500), "the right edge still resizes");
+      assert!(!body(1000, -21), "the bottom edge still resizes");
+   }
+
+   #[test]
+   fn body_never_asks_the_hovered_control_to_classify_a_click() {
+      // Below the strip a stale drag hover must not matter: Discord is never
+      // asked, so its answer cannot make content a title bar.
+      for hidden in [false, true] {
+         let hit = strip_hit(40, 1.0, hidden, || true, || panic!("asked Discord for content"));
+         assert_eq!(hit, HTCLIENT);
+         let hit = strip_hit(64, 2.0, hidden, || true, || panic!("asked Discord for content"));
+         assert_eq!(hit, HTCLIENT);
+      }
+   }
+
+   #[test]
+   fn title_controls_stay_clickable_when_the_last_hover_was_a_drag() {
+      // Discord says drag, but the point is over a button or the arrows.
+      assert_eq!(strip_hit(10, 1.0, false, || false, || HTCAPTION), HTCLIENT);
+      assert_eq!(strip_hit(10, 1.0, true, || false, || HTCAPTION), HTCLIENT);
+      // Over the empty part a drag still moves the window.
+      assert_eq!(strip_hit(10, 1.0, false, || true, || HTCAPTION), HTCAPTION);
+      assert_eq!(strip_hit(10, 1.0, true, || true, || panic!("row hidden")), HTCAPTION);
+      // GPUI's old frame parts under Windows' frame are content now.
+      assert_eq!(strip_hit(10, 1.0, false, || true, || HTCLOSE), HTCLIENT);
+      assert_eq!(strip_hit(10, 1.0, false, || true, || HTBOTTOMRIGHT), HTCLIENT);
    }
 
    fn turn(delta: i16) -> usize {

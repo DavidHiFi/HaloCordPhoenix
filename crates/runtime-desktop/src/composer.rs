@@ -142,6 +142,7 @@ pub mod buttons {
          PoisonError,
          atomic::{
             AtomicBool,
+            AtomicU64,
             Ordering,
          },
          mpsc,
@@ -250,6 +251,20 @@ pub mod buttons {
 
    static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
    static ACCOUNT: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+   /// The mounted Profiles action, or zero while the plugin has no mount.
+   static ACCOUNT_PROFILE: AtomicU64 = AtomicU64::new(0);
+
+   fn update_account_profile(buttons: &[Button]) {
+      let id = buttons
+         .iter()
+         .find(|button| {
+            button.id & OWNED != 0
+               && button.owner == "hc-halo-account-panel-server-profile"
+               && button.label == "Profiles"
+         })
+         .map_or(0, |button| button.id);
+      ACCOUNT_PROFILE.store(id, Ordering::Release);
+   }
 
    fn list(place: Place) -> &'static Mutex<Vec<Button>> {
       match place {
@@ -278,6 +293,9 @@ pub mod buttons {
                buttons.sort_by_key(|button| rank(&order, &button.owner));
             }
          },
+      }
+      if place == Place::Account {
+         update_account_profile(&buttons);
       }
       drop(buttons);
       match place {
@@ -308,9 +326,6 @@ pub mod buttons {
    /// The plugins whose account buttons come first, left to right, from a
    /// line `order=name,name` in the same file.
    static ORDER: Mutex<Vec<String>> = Mutex::new(Vec::new());
-   /// Owners that stay beside the native voice controls when other buttons
-   /// go above the account row.
-   static INLINE: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
    /// Where `owner`'s account buttons go: its place in `order`, else last.
    fn rank(order: &[String], owner: &str) -> usize {
@@ -322,27 +337,46 @@ pub mod buttons {
 
    /// The plugin names on the `order=` line of the layout file `text`.
    fn parse_order(text: &str) -> Vec<String> {
-      layout_owners(text, "order=").unwrap_or_default()
-   }
-
-   /// An empty `inline=` explicitly puts every extra button above the row
-   /// when that layout is selected.
-   fn parse_inline(text: &str) -> Vec<String> {
-      layout_owners(text, "inline=").unwrap_or_else(|| vec!["hc-fake-voice".to_owned()])
-   }
-
-   fn layout_owners(text: &str, key: &str) -> Option<Vec<String>> {
-      let names = text
+      text
          .lines()
-         .find_map(|line| line.trim().strip_prefix(key))?;
-      Some(
-         names
+         .find_map(|line| line.trim().strip_prefix("order="))
+         .unwrap_or_default()
+         .split(',')
+         .map(str::trim)
+         .filter(|name| !name.is_empty())
+         .map(str::to_owned)
+         .collect()
+   }
+
+   /// The plugins whose account buttons stay beside Mute and Deafen even when
+   /// the rest go above the account row, from a line `inline=name,name`.
+   /// Fake mute and deafen are toggles of the real mic and headset, so they
+   /// sit with them unless the file says otherwise.
+   static INLINE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+   /// Kept beside Mute and Deafen when the file has no `inline=` line.
+   const DEFAULT_INLINE: &[&str] = &[];
+
+   /// The plugin names on the `inline=` line of the layout file `text`, else
+   /// [`DEFAULT_INLINE`]. An empty `inline=` line keeps none inline.
+   fn parse_inline(text: &str) -> Vec<String> {
+      match text.lines().find_map(|line| line.trim().strip_prefix("inline=")) {
+         Some(names) => names
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect(),
-      )
+         None => DEFAULT_INLINE.iter().map(|name| (*name).to_owned()).collect(),
+      }
+   }
+
+   fn inline(owner: &str) -> bool {
+      INLINE
+         .lock()
+         .unwrap_or_else(PoisonError::into_inner)
+         .iter()
+         .any(|name| name == owner)
    }
 
    /// What turns [`ABOVE`] on, in Sunbird's home: a line `above=1`.
@@ -368,53 +402,26 @@ pub mod buttons {
    /// Whether this frame draws the account buttons in a row above the account
    /// row: the layout says so and a plugin has one.
    pub fn above() -> bool {
-      let layout = layout().unwrap_or_default();
-      above_on(&layout) && has_account_buttons(AccountRow::Above, &layout, true)
+      let layout = layout();
+      above_on(layout.as_ref())
+         && ACCOUNT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|button| {
+               !inline(&button.owner)
+                  && !layout
+                     .as_ref()
+                     .is_some_and(|layout| layout.hidden.contains(&button.owner))
+            })
    }
 
-   fn above_on(layout: &phoenix_runtime::AccountLayoutSpec) -> bool {
+   /// Whether the layout puts account buttons above the account row: a
+   /// layout plugin's word, else the file's.
+   fn above_on(layout: Option<&phoenix_runtime::AccountLayoutSpec>) -> bool {
       layout
-         .above
+         .and_then(|layout| layout.above)
          .unwrap_or_else(|| ABOVE.load(Ordering::Acquire))
-   }
-
-   #[derive(Clone, Copy, PartialEq, Eq)]
-   enum AccountRow {
-      Inline,
-      Above,
-   }
-
-   impl AccountRow {
-      fn shows(
-         self,
-         owner: &str,
-         layout: &phoenix_runtime::AccountLayoutSpec,
-         split: bool,
-         inline: &[String],
-      ) -> bool {
-         let row = if split && !inline.iter().any(|name| name == owner) {
-            Self::Above
-         } else {
-            Self::Inline
-         };
-         self == row && !layout.hidden.iter().any(|name| name == owner)
-      }
-
-      fn trailing_gap(self, sizes: &AccountSizes) -> Option<u64> {
-         (self == Self::Inline).then(|| sizes.gap_length())
-      }
-   }
-
-   fn has_account_buttons(
-      row: AccountRow,
-      layout: &phoenix_runtime::AccountLayoutSpec,
-      split: bool,
-   ) -> bool {
-      let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
-      let inline = INLINE.lock().unwrap_or_else(PoisonError::into_inner);
-      buttons
-         .iter()
-         .any(|button| row.shows(&button.owner, layout, split, &inline))
    }
 
    /// The colour behind the row of buttons above the account row, when a
@@ -429,6 +436,9 @@ pub mod buttons {
          let mut buttons = list(place).lock().unwrap_or_else(PoisonError::into_inner);
          let before = buttons.len();
          buttons.retain(|button| !ids.contains(&button.id));
+         if place == Place::Account && buttons.len() != before {
+            update_account_profile(&buttons);
+         }
          buttons.len() != before
       });
       if account_changed {
@@ -597,13 +607,12 @@ pub mod buttons {
       }
       #[cfg(x86_desktop)]
       crate::voice_panel::note(id, out);
+      #[cfg(x86_desktop)]
+      crate::panel_fit::named(id, out, crate::panel_fit::account_row());
+      crate::modal::note_body(id, out);
+      back_box(id, out);
       let in_bar = IN_BAR.get();
       let in_panel = crate::user_panel::inside();
-      #[cfg(x86_desktop)]
-      if in_panel {
-         // SAFETY: `out` holds the div `Div::id` just returned.
-         fit_account_control(id, unsafe { &mut *out });
-      }
       #[cfg(any(x86_desktop, arm64_desktop))]
       let in_box = in_bar || super::input::in_field();
       #[cfg(any(x86_desktop, arm64_desktop))]
@@ -620,20 +629,42 @@ pub mod buttons {
          crate::user_panel::join(out);
       } else if in_panel && id == ACCOUNT_ANCHOR {
          let _ = panic::catch_unwind(AssertUnwindSafe(|| join_account(out)));
+      } else if in_panel {
+         crate::user_panel::note_panel_div(id, out);
       }
       out
+   }
+
+   /// The message box's full-size layer, which Discord only uses to catch
+   /// clicks, under the frame and the text.
+   const BACKING: &[u8] = b"composer-backing";
+   /// The message box's own corner size.
+   const BACKING_RADIUS_PX: f32 = 8.0;
+
+   /// Fills the message box while the chat draws see-through. Messages scroll
+   /// under the box inside the same window, so no blur can cover them and the
+   /// last one read through it.
+   fn back_box(id: &[u8], div: *mut RawDiv) {
+      static TOLD: std::sync::Once = std::sync::Once::new();
+      if id != BACKING || div.is_null() {
+         return;
+      }
+      let Some(fill) = crate::mana_theme::settings_backing() else {
+         return;
+      };
+      // SAFETY: `div` is the live div `Div::id` just returned.
+      style_div(unsafe { &mut *div }, |s| {
+         s.solid_background(gpui::argb_to_hsla(fill));
+         s.lengths(&s.at.corner_radii, gpui::zoomed(BACKING_RADIUS_PX));
+      });
+      TOLD.call_once(|| log::info!("message box: filled so messages do not read through it"));
    }
 
    /// Whether the arrows beside Mute and Deafen stay hidden. `voice_panel`
    /// hooks the `Div::id` that names them.
    #[cfg(x86_desktop)]
    pub fn chevrons_hidden() -> bool {
-      hide_chevrons(layout().as_ref())
-   }
-
-   #[cfg(x86_desktop)]
-   fn hide_chevrons(layout: Option<&phoenix_runtime::AccountLayoutSpec>) -> bool {
-      layout
+      layout()
          .and_then(|layout| layout.hide_chevrons)
          .unwrap_or_else(|| CHEVRONS_HIDDEN.load(Ordering::Acquire))
    }
@@ -683,9 +714,17 @@ pub mod buttons {
    /// Puts the account buttons first in the microphone pair, so they sit
    /// ahead of Mute, in boxes the size of the row's own buttons.
    fn join_account(pair: *mut RawDiv) {
-      let Some(ours) = draw_account_row(AccountRow::Inline) else {
+      // With the rest above the row in the user panel stack, only the inline
+      // plugins' buttons (fake mute and deafen) stay here beside Mute.
+      let split = above_on(layout().as_ref()) && crate::user_panel::hooked();
+      let Some(ours) = row_where(|owner| !split || inline(owner)) else {
          return;
       };
+      // Apart from Mute, so a boxed button reads as its own.
+      let mut ours = ours;
+      style_div(&mut ours, |s| {
+         s.length(s.at.padding[1], gpui_rems(ACCOUNT_GAP_REMS));
+      });
       // SAFETY: `pair` holds the div `Div::id` just returned, and gets back the
       // div it becomes.
       let div = unsafe { ptr::read(pair) };
@@ -694,22 +733,21 @@ pub mod buttons {
    }
 
    /// The account buttons in a row, apart from each other, in boxes the size
-   /// of the account row's own buttons; none without any above the account.
+   /// of the account row's own buttons; none without any.
+   /// These are the ones above the account row, so the inline plugins'
+   /// buttons are left for the row itself.
    pub fn account_row() -> Option<RawDiv> {
-      draw_account_row(AccountRow::Above)
+      row_where(|owner| !inline(owner))
    }
 
-   fn draw_account_row(row: AccountRow) -> Option<RawDiv> {
+   /// [`account_row`] for the buttons of the owners `keep` takes.
+   fn row_where(keep: impl Fn(&str) -> bool) -> Option<RawDiv> {
       let layout = layout().unwrap_or_default();
-      let split = above_on(&layout) && crate::user_panel::hooked();
       let buttons = ACCOUNT.lock().unwrap_or_else(PoisonError::into_inner);
-      let mut shown: Vec<&Button> = {
-         let inline = INLINE.lock().unwrap_or_else(PoisonError::into_inner);
-         buttons
-            .iter()
-            .filter(|button| row.shows(&button.owner, &layout, split, &inline))
-            .collect()
-      };
+      let mut shown: Vec<&Button> = buttons
+         .iter()
+         .filter(|button| !layout.hidden.contains(&button.owner) && keep(&button.owner))
+         .collect();
       if shown.is_empty() {
          return None;
       }
@@ -719,16 +757,9 @@ pub mod buttons {
          shown.sort_by_key(|button| rank(&layout.order, &button.owner));
       }
       let sizes = AccountSizes::of(&layout);
-      let gap = sizes.gap_length();
       let mut ours = h_row(0.0, false)?;
       style_div(&mut ours, |s| {
-         s.lengths(&s.at.gap, gap);
-         if let Some(trailing) = row.trailing_gap(&sizes) {
-            // The gap to the native mic is the same as between plug-in
-            // buttons, even when there is just one plug-in button.
-            s.length(s.at.padding[1], trailing);
-            s.float(s.at.flex_shrink, 0.0);
-         }
+         s.lengths(&s.at.gap, gpui_rems(sizes.gap));
       });
       for button in shown {
          let look = Look {
@@ -738,52 +769,22 @@ pub mod buttons {
                .active_fill
                .filter(|_| layout.colorful.contains(&button.owner)),
             hover:       layout.hover,
+            account:     true,
          };
          if let Some(cell) =
             icon_button_with(button, gpui_rems(sizes.icon), gpui_rems(sizes.pad), &look)
          {
-            ours = push_cell(ours, cell, button, "sunbird-account");
+            // With the panel menu's hover tracking found, its own tooltip
+            // shows, solid like Discord's, so Mana's would only double it.
+            ours = if crate::panel_menu::ready() {
+               push_div(ours, cell)
+            } else {
+               push_cell(ours, cell, button, "sunbird-account")
+            };
          }
       }
       drop(buttons);
       Some(ours)
-   }
-
-   /// Applies the inline row's dimensions to the native voice controls when
-   /// the device menus are hidden. Called by both forms of `Div::id`.
-   #[cfg(x86_desktop)]
-   pub(crate) fn fit_account_control(id: &[u8], div: &mut RawDiv) {
-      const CENTER: u8 = 4;
-      let pair = matches!(id, ACCOUNT_ANCHOR | b"account-output-pair");
-      if !pair && !matches!(id, b"user-panel-mute" | b"user-panel-deafen") {
-         return;
-      }
-      let layout = layout().unwrap_or_default();
-      if !hide_chevrons(Some(&layout))
-         || !has_account_buttons(AccountRow::Inline, &layout, above_on(&layout))
-      {
-         return;
-      }
-      let sizes = AccountSizes::of(&layout);
-      let Some(side) = sizes.native_side_length() else {
-         return;
-      };
-      style_div(div, |s| {
-         s.set(s.at.align_items, CENTER);
-         s.float(s.at.flex_shrink, 0.0);
-         if pair {
-            // A pair grows around the inline buttons. Its own child gap is
-            // zero because the inline row supplies the gap to Mute.
-            s.lengths(&s.at.gap, gpui_rems(0.0));
-            s.length(s.at.padding[1], sizes.gap_length());
-            s.length(s.at.min_size[1], side);
-         } else {
-            s.lengths(&s.at.size, side);
-            s.lengths(&s.at.min_size, side);
-            s.lengths(&s.at.max_size, side);
-            s.set(s.at.justify_content, CENTER);
-         }
-      });
    }
 
    /// The account row's sizes in rems, which follow Discord's zoom.
@@ -811,17 +812,6 @@ pub mod buttons {
             radius: layout.radius.map_or(BUTTON_RADIUS_REMS, |px| px / PX_PER_REM),
          }
       }
-
-      #[cfg(any(x86_desktop, test))]
-      fn native_side_length(&self) -> Option<u64> {
-         let side = self.pad.mul_add(2.0, self.icon);
-         // A custom plug-in box can be smaller than the native glyph.
-         (side >= ICON_REMS).then(|| gpui_rems(side))
-      }
-
-      fn gap_length(&self) -> u64 {
-         gpui_rems(self.gap)
-      }
    }
 
    /// How a plugin button's box looks beyond its icon.
@@ -834,6 +824,9 @@ pub mod buttons {
       active_fill: Option<u32>,
       /// ARGB of the hover box, else the theme's.
       hover:       Option<u32>,
+      /// An account row button: a right click opens its plugin's menu
+      /// instead of pressing it.
+      account:     bool,
    }
 
    /// A sounding button's background is rounded 0.5rem.
@@ -844,6 +837,7 @@ pub mod buttons {
       fill:        None,
       active_fill: None,
       hover:       None,
+      account:     false,
    };
 
    /// `row` with `cell` added, inside a tooltip of `button`'s label when
@@ -1051,7 +1045,12 @@ pub mod buttons {
          cell = push_div(cell, label);
       }
       // The id is never 0, so the data pointer is never null.
-      modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      if look.account {
+         modal::listen_mouse_down(&mut cell, button.id as *mut u8, &ACCOUNT_MOUSE_VTBL);
+         crate::panel_menu::track(&mut cell, button.id, &button.owner, &button.label);
+      } else {
+         modal::listen_mouse_down(&mut cell, button.id as *mut u8, &MOUSE_VTBL);
+      }
       Some(cell)
    }
 
@@ -1068,6 +1067,89 @@ pub mod buttons {
    };
 
    const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
+
+   /// A press on an account row button, which carries its id like
+   /// [`MOUSE_VTBL`].
+   static ACCOUNT_MOUSE_VTBL: RcFnVtbl = RcFnVtbl::zst(account_press as *const c_void);
+
+   /// Where a `MouseDownEvent` keeps its button, and a right click's.
+   const EVENT_BUTTON: usize = 0x10;
+   const RIGHT_BUTTON: u8 = 3;
+
+   static PROFILE_MOUSE_VTBL: RcFnVtbl = RcFnVtbl::zst(account_profile_press as *const c_void);
+
+   /// The account stack owns the hit target. The avatar itself is an image
+   /// on some builds and never reaches the named Div listener.
+   pub fn profile_mounted() -> bool {
+      ACCOUNT_PROFILE.load(Ordering::Acquire) != 0
+   }
+
+   pub fn listen_profile(target: &mut RawDiv) -> bool {
+      modal::listen_mouse_down(target, ptr::dangling_mut::<u8>(), &PROFILE_MOUSE_VTBL)
+   }
+
+   /// Routes a right-click on Discord's own account avatar to the mounted
+   /// Profiles action. If the mount disappeared after render, pass through.
+   unsafe fn account_profile_press(
+      _data: *const u8,
+      event: *mut u8,
+      phase: u8,
+      hitbox: *const c_void,
+      window: *const c_void,
+      app: *mut u8,
+   ) {
+      let _ = panic::catch_unwind(|| {
+         if phase != modal::PHASE_CAPTURE || event.is_null() || app.is_null() {
+            return;
+         }
+         // SAFETY: GPUI passes the live MouseDownEvent.
+         if unsafe { event.add(EVENT_BUTTON).read() } != RIGHT_BUTTON
+            || !modal::hovered(hitbox, window)
+         {
+            return;
+         }
+         let id = ACCOUNT_PROFILE.load(Ordering::Acquire);
+         if id != 0 && worker().send(id).is_ok() {
+            // SAFETY: GPUI passes its live app during dispatch.
+            unsafe { modal::stop_propagation(app) };
+         }
+      });
+   }
+
+   /// A right click opens the button's plugin menu, as TestCord's panel
+   /// buttons do; any other press works as on any plugin button.
+   ///
+   /// Rust ABI like [`mouse_press`].
+   unsafe fn account_press(
+      data: *const u8,
+      event: *mut u8,
+      phase: u8,
+      hitbox: *const c_void,
+      window: *const c_void,
+      app: *mut u8,
+   ) {
+      // SAFETY: GPUI passes the live `MouseDownEvent`.
+      let right = !event.is_null() && unsafe { event.add(EVENT_BUTTON).read() } == RIGHT_BUTTON;
+      if !right {
+         if phase == modal::PHASE_BUBBLE && modal::hovered(hitbox, window) {
+            crate::panel_menu::hide_tooltip();
+         }
+         // SAFETY: the same arguments, as GPUI passed them.
+         unsafe { mouse_press(data, event, phase, hitbox, window, app) };
+         return;
+      }
+      let _ = panic::catch_unwind(|| {
+         if phase != modal::PHASE_BUBBLE || !modal::hovered(hitbox, window) {
+            return;
+         }
+         // SAFETY: GPUI passes the live hitbox of the hovered button.
+         if let Some(bounds) = unsafe { crate::panel_menu::bounds_of(hitbox) } {
+            crate::panel_menu::open(data as u64, bounds);
+         }
+         // SAFETY: GPUI's live app, during its dispatch.
+         unsafe { modal::stop_propagation(app) };
+      });
+   }
 
    /// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
    unsafe fn mouse_press(
@@ -1245,12 +1327,8 @@ pub mod buttons {
 
    #[cfg(test)]
    mod tests {
-      use phoenix_runtime::AccountLayoutSpec;
-
       use super::{
-         AccountRow,
          AccountSizes,
-         gpui_rems,
          parse_inline,
          parse_order,
          rank,
@@ -1294,94 +1372,13 @@ pub mod buttons {
       }
 
       #[test]
-      fn inline_selection_keeps_fake_voice_beside_mute_without_duplicate_buttons() {
-         let inline = parse_inline("above=1\n");
-         assert_eq!(inline, ["hc-fake-voice"]);
-         for split in [false, true] {
-            let layout = AccountLayoutSpec {
-               hidden: vec!["hidden".to_owned()],
-               ..Default::default()
-            };
-            for (owner, inline_shown, above_shown) in [
-               ("hc-fake-voice", true, false),
-               ("other", !split, split),
-               ("hidden", false, false),
-            ] {
-               assert_eq!(
-                  AccountRow::Inline.shows(owner, &layout, split, &inline),
-                  inline_shown
-               );
-               assert_eq!(
-                  AccountRow::Above.shows(owner, &layout, split, &inline),
-                  above_shown
-               );
-            }
-         }
-         assert!(parse_inline("above=1\ninline=\n").is_empty());
-         assert_eq!(parse_inline("inline= hc-fake-voice, other ,"), [
-            "hc-fake-voice",
-            "other"
-         ]);
-      }
-
-      #[test]
-      fn one_inline_icon_uses_the_voice_gap_even_without_a_sibling() {
-         let sizes = AccountSizes::of(&AccountLayoutSpec {
-            gap: Some(6.0),
-            ..Default::default()
-         });
-         assert_eq!(sizes.native_side_length(), Some(gpui_rems(2.0)));
-         assert_eq!(sizes.gap_length(), gpui_rems(0.375));
+      fn no_plugins_stay_inline_by_default() {
+         assert!(parse_inline("above=1\nchevrons=hide\n").is_empty());
          assert_eq!(
-            AccountRow::Inline.trailing_gap(&sizes),
-            Some(sizes.gap_length())
+            parse_inline("above=1\ninline= hc-fake-voice, hc-solo-audio ,\n"),
+            ["hc-fake-voice", "hc-solo-audio"]
          );
-         assert_eq!(AccountRow::Above.trailing_gap(&sizes), None);
-      }
-
-      #[test]
-      fn multiple_inline_icons_keep_even_pitch_at_fractional_dpi_and_zoom() {
-         let sizes = AccountSizes::of(&AccountLayoutSpec {
-            icon_size: Some(22.0),
-            button_size: Some(34.0),
-            gap: Some(10.0),
-            ..Default::default()
-         });
-         for (dpi, discord_zoom) in [(1.0, 1.0), (1.25, 1.0), (1.5, 0.8), (1.5, 1.25), (2.0, 1.0)] {
-            let rem = 16.0 * dpi * discord_zoom;
-            let pixels = |length: u64| {
-               assert_eq!(
-                  length & 0xFFFF_FFFF,
-                  1,
-                  "GPUI must scale this length in rems"
-               );
-               f32::from_bits((length >> 32) as u32) * rem
-            };
-            let icon = pixels(gpui_rems(sizes.icon));
-            let pad = pixels(gpui_rems(sizes.pad));
-            let plugin_side = pad.mul_add(2.0, icon);
-            let native_side = pixels(sizes.native_side_length().unwrap());
-            let gap = pixels(sizes.gap_length());
-            let leading_gap = pixels(AccountRow::Inline.trailing_gap(&sizes).unwrap());
-            let fake_mute = plugin_side / 2.0;
-            let fake_deafen = fake_mute + plugin_side + gap;
-            let mute = 2.0 * plugin_side + gap + leading_gap + native_side / 2.0;
-            let deafen = mute + native_side + gap;
-            let expected = 44.0 * dpi * discord_zoom;
-            for pitch in [fake_deafen - fake_mute, mute - fake_deafen, deafen - mute] {
-               assert!((pitch - expected).abs() < 0.001);
-            }
-         }
-      }
-
-      #[test]
-      fn a_tiny_plugin_box_does_not_clip_the_native_icons() {
-         let sizes = AccountSizes::of(&AccountLayoutSpec {
-            icon_size: Some(10.0),
-            button_size: Some(14.0),
-            ..Default::default()
-         });
-         assert_eq!(sizes.native_side_length(), None);
+         assert!(parse_inline("above=1\ninline=\n").is_empty());
       }
    }
 }

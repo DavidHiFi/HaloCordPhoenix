@@ -207,7 +207,7 @@ pub enum Error {
    NotUtf8 { url: String },
    #[error(transparent)]
    Fetch(#[from] fetch::FetchError),
-   #[error("update HaloCord Phoenix to {version} first, the site's plugins need it")]
+   #[error("update HaloCord to {version} first, the site's plugins need it")]
    LoaderOutdated { version: String },
    #[error("{url}: SHA-256 {actual} is not the {expected} the repository lists")]
    HashMismatch {
@@ -1149,7 +1149,9 @@ fn add(
 ) -> Result<installer::Installed, Error> {
    let _guard = initial_plugins::file_lock();
    reserve_managed_name(&name)?;
-   native::forget(&name);
+   // A reinstall keeps the user's yes to its native code (only an uninstall
+   // forgets it), so a rebuilt copy dropped in doesn't ask again.
+   native::pin(&name);
    let previous = plugins().into_iter().find(|plugin| plugin.name == name);
    if bytes.starts_with(WASM_MAGIC) {
       {

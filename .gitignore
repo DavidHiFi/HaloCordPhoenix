@@ -41,12 +41,17 @@
 !crates/*/src/**/
 !crates/*/src/**/*.rs
 !crates/runtime-desktop/src/window/*.ico
+!crates/runtime-desktop/src/spinner/*.webp
+!crates/runtime-desktop/src/spinner/render.py
 !crates/plugin-harness/tests/
 !crates/plugin-harness/tests/*.rs
 !crates/plugin-harness/tests/plugins/
 !crates/plugin-harness/tests/plugins/*.rs
 !crates/inject/testdata/
 !crates/inject/testdata/*.bin
+!crates/runtime/testdata/
+!crates/runtime/testdata/*.mp3
+!crates/runtime/testdata/*.ogg
 !crates/runtime/phoenix.d.ts
 !crates/ui-desktop/src/dashboard.html
 !crates/ui-mobile/src/props.in

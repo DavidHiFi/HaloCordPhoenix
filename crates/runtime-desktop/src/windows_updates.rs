@@ -7,7 +7,7 @@ use std::{
    os::windows::process::CommandExt as _,
    path::PathBuf,
    process::Command,
-   sync::{Mutex, Once, PoisonError},
+   sync::{Mutex, Once, OnceLock, PoisonError},
    thread,
    time::{
       Duration,
@@ -149,6 +149,13 @@ fn installed() -> Option<String> {
       && dll.with_file_name("HaloCordPhoenix.exe").is_file()
       && dll.with_file_name("HaloCordPhoenix-Setup.exe").is_file())
    .then(|| version.to_owned())
+}
+
+/// Whether HaloCord's Setup installed this loader, so its updater runs in
+/// place of `halocord_update`. Read once: an update keeps the answer.
+pub fn by_setup() -> bool {
+   static BY_SETUP: OnceLock<bool> = OnceLock::new();
+   *BY_SETUP.get_or_init(|| !halocord_paths::upstream_updates() && installed().is_some())
 }
 
 fn setup(offer: Option<&Offer>) -> Option<String> {
@@ -406,7 +413,7 @@ fn check(manual: bool) {
 }
 
 pub fn manual() {
-   if !halocord_paths::upstream_updates() && managed::managed().is_some() {
+   if by_setup() {
       thread::spawn(|| check(true));
    }
 }
@@ -421,7 +428,7 @@ pub fn disabled() {
 
 pub fn start() {
    static START: Once = Once::new();
-   if halocord_paths::upstream_updates() || managed::managed().is_none() {
+   if !by_setup() {
       return;
    }
    START.call_once(|| {

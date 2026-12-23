@@ -74,6 +74,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   // Read before any hook changes the render's calls.
+   #[cfg(all(windows, x86_desktop))]
+   let marks = matches!(found.gate, HandleGate::Field(_))
+      .then(|| crate::located::COVERED_MARKS.get(ix));
    // SAFETY: `rail` is a small function taking no arguments and returning an
    // `f32`, which the locator checked by the column width calling it alone.
    let _ = RAIL.set(unsafe { std::mem::transmute::<usize, RailFn>(found.rail) });
@@ -100,6 +104,52 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          HandleGate::Field(patch) => FLAG.set(patch).is_ok(),
       };
    READY.store(hooked, Ordering::Release);
+   #[cfg(all(windows, x86_desktop))]
+   if let Some(marks) = marks {
+      watch_covered(image, marks);
+   }
+}
+
+/// `mark(out, layer, covered) -> out`.
+#[cfg(all(windows, x86_desktop))]
+type MarkFn = unsafe extern "C" fn(*mut c_void, *mut c_void, u8) -> *mut c_void;
+#[cfg(all(windows, x86_desktop))]
+static MARK: OnceLock<MarkFn> = OnceLock::new();
+
+/// Learns when an overlay covers the workspace on builds with no gate to
+/// call, from the calls that mark the workspace's layers covered.
+#[cfg(all(windows, x86_desktop))]
+fn watch_covered(image: &Image<'static>, marks: Result<Vec<usize>, String>) {
+   let sites = match marks {
+      Ok(sites) => sites,
+      Err(err) => {
+         log::warn!("settings glass: {err}, Settings stays on a blur of the chat");
+         return;
+      },
+   };
+   for site in sites {
+      // SAFETY: runs from `prepare` before Discord's threads; the locator names
+      // calls of this signature, all to the one function `MARK` keeps.
+      let orig = unsafe {
+         crate::hook_call::<MarkFn>(
+            image,
+            site,
+            mark_detour as *const () as usize,
+            "settings glass",
+         )
+      };
+      if let Some(orig) = orig {
+         let _ = MARK.set(orig);
+      }
+   }
+}
+
+#[cfg(all(windows, x86_desktop))]
+unsafe extern "C" fn mark_detour(out: *mut c_void, layer: *mut c_void, covered: u8) -> *mut c_void {
+   crate::modal::note_covered(covered != 0);
+   let mark = *MARK.wait();
+   // SAFETY: forwards the mark's own arguments.
+   unsafe { mark(out, layer, covered) }
 }
 
 /// Hooks the gate's call in `Workspace::render`, since build 2383 also calls
@@ -266,10 +316,9 @@ unsafe extern "C" fn publish_detour(root: *const c_void, target: *const c_void, 
 }
 
 unsafe extern "C" fn covered_detour(root: *const c_void, extra: *const c_void) -> bool {
-   if COLLAPSED.load(Ordering::Acquire) {
-      return true;
-   }
    let covered = *COVERED.wait();
    // SAFETY: forwards the predicate's own arguments.
-   unsafe { covered(root, extra) }
+   let covered = unsafe { covered(root, extra) };
+   crate::modal::note_covered(covered);
+   covered || COLLAPSED.load(Ordering::Acquire)
 }

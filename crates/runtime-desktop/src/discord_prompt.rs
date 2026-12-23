@@ -116,7 +116,7 @@ pub fn follow() {
 /// again.
 pub fn fetch(distro: Distro) {
    log::info!(
-      "discord update: downloading Discord {} for HaloCord Phoenix",
+      "discord update: downloading Discord {} for HaloCord",
       distro.version
    );
    follow();
@@ -128,9 +128,9 @@ pub fn fetch(distro: Distro) {
 /// Offers `distro` unless it or a newer build was offered before. Blocks
 /// until it is answered.
 pub fn offer(distro: &Distro) {
-   let title = format!("Discord update for HaloCord Phoenix {SUNBIRD}");
+   let title = format!("Discord update for HaloCord {SUNBIRD}");
    let body = format!(
-      "Discord {} is ready to download ({:.0} MB). HaloCord Phoenix is tested with this build, and the \
+      "Discord {} is ready to download ({:.0} MB). HaloCord is tested with this build, and the \
        next restart installs it.",
       distro.version,
       mb(distro.size)
@@ -167,7 +167,7 @@ pub fn changed(state: &State) {
          thread::spawn(move || {
             let body =
                if phoenix_runtime::update::found().is_some_and(|found| found.loader.is_some()) {
-                  "Restart Discord to install it with the HaloCord Phoenix update. Later installs both the \
+                  "Restart Discord to install it with the HaloCord update. Later installs both the \
                    next time Discord starts."
                } else {
                   "Restart Discord to install it. Later installs it the next time Discord starts."
@@ -196,7 +196,7 @@ pub fn changed(state: &State) {
 fn banner(title: &str, body: &str) {
    let notice = Notice {
       duration: None,
-      ..Notice::plain("HaloCord Phoenix", title, Some(body))
+      ..Notice::plain("HaloCord", title, Some(body))
    };
    if notices::show(notice).is_none() {
       phoenix_ui_desktop::notify(title, Some(body));

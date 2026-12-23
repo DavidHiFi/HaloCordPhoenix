@@ -23,6 +23,7 @@ pub mod endpoint;
 pub mod entities;
 pub mod imports;
 mod pace;
+mod probe;
 pub mod json;
 pub mod notifications;
 pub mod pages;
@@ -128,11 +129,11 @@ pub enum WasmError {
    UnknownImport { name: String, import: String },
    #[error("{name}: the sunbird:manifest section is missing or not JSON")]
    Manifest { name: String },
-   #[error("{name}: needs HaloCord Phoenix {min} or newer")]
+   #[error("{name}: needs HaloCord {min} or newer")]
    TooOld { name: String, min: String },
    /// The plugin imports a function or type this host lacks. The WIT only
    /// grows, so the plugin was built for a newer Sunbird.
-   #[error("{name}: needs a newer HaloCord Phoenix ({detail})")]
+   #[error("{name}: needs a newer HaloCord ({detail})")]
    Outdated { name: String, detail: String },
    #[error("{name}: {message}")]
    Start { name: String, message: String },
@@ -343,8 +344,8 @@ pub(crate) struct Plugin {
    header:    Header,
    /// The settings it defined the last time it ran, shown while it is off
    /// and has defined none this time.
-   declared:  Vec<Setting>,
-   state:     Mutex<Lifecycle>,
+   declared: Mutex<Vec<Setting>>,
+   state:    Mutex<Lifecycle>,
 }
 
 pub(super) struct Checked {
@@ -677,6 +678,7 @@ impl Host {
       let state = crate::state().ok_or(WasmError::NotStarted)?;
       let manifest = vet(name, &bytes)?;
       let checked = if manifest.platform.supported() && !manifest.starts(choices.enabled) {
+         self.probe_later();
          Checked {
             manifest,
             code: Code::Deferred,
@@ -742,7 +744,7 @@ impl Host {
          bytes: bytes.into(),
          user_path,
          header,
-         declared: crate::saved_settings(name),
+         declared: Mutex::new(crate::saved_settings(name)),
          state: Mutex::new(if matches!(code, Code::Foreign) {
             Lifecycle::Unsupported { requested }
          } else if requested {
@@ -1405,7 +1407,7 @@ impl Plugin {
          installed: true,
          header: self.header.clone(),
          settings: if specs.is_empty() {
-            crate::with_chosen(&self.declared, &chosen)
+            crate::with_chosen(&lock(&self.declared), &chosen)
          } else {
             specs
                .iter()

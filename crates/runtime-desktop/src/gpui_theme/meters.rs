@@ -33,6 +33,7 @@ use crate::{
       GLOW_REACH,
       Marker,
       Part,
+      SHELLS,
    },
 };
 
@@ -127,6 +128,7 @@ pub unsafe fn paint(scene: usize) -> Option<Painted> {
          match marker.part {
             Part::Glow(reach) => draw_glow(quad, reach, voice_meters::lit(marker.slot)),
             Part::Ring => draw_ring(quad, voice_meters::lit(marker.slot)),
+            Part::Shell(index) => draw_shell(quad, index, voice_meters::lit(marker.slot)),
             _ => draw(quad, marker, voice_meters::shown(marker.slot)),
          }
          hash.write(quad);
@@ -196,7 +198,7 @@ fn draw(quad: &mut Quad, marker: Marker, shown: Option<(f32, Option<f32>)>) {
          }
          return;
       },
-      Part::Glow(_) | Part::Ring => return,
+      Part::Glow(_) | Part::Ring | Part::Shell(_) => return,
    };
    let [x, y, w, h] = read4(quad, BOUNDS);
    // The colors stay put and the level uncovers them.
@@ -250,11 +252,36 @@ fn draw_glow(quad: &mut Quad, reach: u8, lit: Option<(f32, [u32; 2])>) {
 }
 
 fn glow_alpha(reach: u8, lit: f32) -> f32 {
-   let through = |reach: usize| 1.0 - lit * GLOW.get(reach).copied().unwrap_or(0.0);
-   let reach = usize::from(reach);
    reach
       .checked_sub(1)
-      .map_or(0.0, |inner| 1.0 - through(inner) / through(reach))
+      .map_or(0.0, |inner| glow_between(inner, reach, lit))
+}
+
+/// The opacity of a glow's layer reaching `outer` pixels past its picture, on
+/// top of the layers reaching further, so that together they leave what lies
+/// between `inner` and `outer` pixels out as opaque as [`GLOW`] says at
+/// `inner`.
+fn glow_between(inner: u8, outer: u8, lit: f32) -> f32 {
+   let through = |reach: u8| 1.0 - lit * GLOW.get(usize::from(reach)).copied().unwrap_or(0.0);
+   1.0 - through(inner) / through(outer)
+}
+
+/// The layer of a glow that follows its picture's outline reaching
+/// [`SHELLS`]`[index]` pixels out, as [`draw_glow`] draws the rounded ones.
+fn draw_shell(quad: &mut Quad, index: u8, lit: Option<(f32, [u32; 2])>) {
+   let (lit, [left, right]) = lit.unwrap_or_default();
+   let index = usize::from(index);
+   let inner = index.checked_sub(1).map_or(0, |before| SHELLS[before]);
+   let Some(&outer) = SHELLS.get(index) else {
+      hide(quad);
+      return;
+   };
+   let alpha = glow_between(inner, outer, lit) * opacity(quad, Part::Shell(0));
+   if alpha <= 0.0 {
+      hide(quad);
+      return;
+   }
+   gradient(quad, 90.0, solid(left, alpha), solid(right, alpha));
 }
 
 /// The line just inside the edge of a speaker's tile.
@@ -422,6 +449,27 @@ mod tests {
             assert!((1.0 - through - wanted).abs() < 0.001, "{reach} at {lit}");
          }
       }
+   }
+
+   #[test]
+   fn an_outlines_layers_add_up_to_the_same_glow() {
+      for lit in [0.3, 1.0] {
+         let mut through = 1.0;
+         for index in (0..SHELLS.len()).rev() {
+            let index = u8::try_from(index).unwrap();
+            let (mut quad, _) = quad(Part::Shell(index));
+            draw_shell(&mut quad, index, Some((lit, COLORS)));
+            assert_eq!(quad[TAG..TAG + 4], GRADIENT_TAG.to_le_bytes());
+            through *= 1.0 - read4(&quad, STOPS[0])[3];
+            // Up to its inner edge, as opaque as the rounded glow is there.
+            let inner = usize::from(index).checked_sub(1).map_or(0, |before| SHELLS[before]);
+            let wanted = lit * GLOW[usize::from(inner)];
+            assert!((1.0 - through - wanted).abs() < 0.001, "{index} at {lit}");
+         }
+      }
+      let (mut quad, _) = quad(Part::Shell(0));
+      draw_shell(&mut quad, 0, None);
+      assert!(hidden(&quad));
    }
 
    #[test]

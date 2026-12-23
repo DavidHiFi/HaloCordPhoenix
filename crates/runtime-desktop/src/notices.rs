@@ -25,6 +25,7 @@ use std::{
 };
 
 use phoenix_runtime::Corner;
+use phoenix_themes::Color;
 
 use crate::gpui::{
    self,
@@ -32,8 +33,13 @@ use crate::gpui::{
    BtnVariant,
    RawDiv,
    RcFnVtbl,
+   W_FULL,
    argb_to_hsla,
    gpui_px,
+};
+use crate::{
+   mana_theme::SunbirdPalette,
+   window::NoticeMotion,
 };
 
 pub const DURATION: Duration = Duration::from_secs(5);
@@ -51,10 +57,20 @@ const TOP_MARGIN: f32 = 48.0;
 /// Whole-window redraws are expensive on builds without GPUI frame scheduling.
 const FALLBACK_TICK: Duration = Duration::from_millis(250);
 
+/// How long a banner takes to open and to close at full speed.
+const OPEN_MS: u64 = 160;
+const CLOSE_MS: u64 = 120;
+/// How far a banner slides in from its side of the window.
+const SLIDE: f32 = 28.0;
+
 /// A banner picture's side, and a square one's corner radius.
 const PICTURE: f32 = 40.0;
 const PICTURE_RADIUS: f32 = 10.0;
 
+/// The width of a banner's one edge.
+const EDGE: f32 = 2.0;
+
+const POSITION_RELATIVE: u8 = 0;
 const POSITION_ABSOLUTE: u8 = 1;
 /// `CursorStyle::PointingHand`, GPUI's sixth cursor.
 const CURSOR_POINTING_HAND: u8 = 5;
@@ -158,15 +174,66 @@ struct Shown {
    /// Set when it first shows, so a banner waiting behind the shown ones keeps
    /// its whole duration.
    until:  Option<Instant>,
+   /// When it first drew.
+   opened: Option<Instant>,
+   /// When it began to close. It takes no more presses from then on.
+   closed: Option<Instant>,
 }
 
 static READY: AtomicBool = AtomicBool::new(false);
+/// Whether GPUI draws frame by frame here, which moving banners need.
+static MOVES: AtomicBool = AtomicBool::new(false);
 static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
 /// Wakes [`expire`] when a banner starts counting down.
 static WAKE: Condvar = Condvar::new();
 
 fn shown() -> MutexGuard<'static, Vec<Shown>> {
    SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `ms` at the speed the owner set, or nothing where banners don't move.
+fn paced(ms: u64) -> Duration {
+   let config = crate::window::load();
+   if config.notice_motion == NoticeMotion::Off || !MOVES.load(Ordering::Acquire) {
+      return Duration::ZERO;
+   }
+   Duration::from_millis(ms * 100 / u64::from(config.notice_speed.max(1)))
+}
+
+/// The share of `length` gone since `start`, easing out.
+fn eased(start: Instant, now: Instant, length: Duration) -> f32 {
+   if length.is_zero() {
+      return 1.0;
+   }
+   let gone = now.saturating_duration_since(start).as_secs_f32() / length.as_secs_f32();
+   1.0 - (1.0 - gone.min(1.0)).powi(3)
+}
+
+/// Starts closing the banners `which` picks, dropping at once those that never
+/// drew or don't move. Returns whether any was still open.
+fn close(shown: &mut Vec<Shown>, which: impl Fn(&Shown) -> bool) -> bool {
+   let now = Instant::now();
+   let moves = !paced(CLOSE_MS).is_zero();
+   let mut any = false;
+   shown.retain_mut(|shown| {
+      if shown.closed.is_some() || !which(shown) {
+         return true;
+      }
+      any = true;
+      shown.closed = Some(now);
+      moves && shown.opened.is_some()
+   });
+   any
+}
+
+/// [`close`] on the banners kept, redrawing when any closes.
+fn close_shown(which: impl Fn(&Shown) -> bool) -> bool {
+   let any = close(&mut shown(), which);
+   if any {
+      WAKE.notify_one();
+      crate::modal::refresh_overlays();
+   }
+   any
 }
 
 /// Which of the banners at `places`, oldest first, are drawn: the newest ones
@@ -199,9 +266,10 @@ pub fn enable(native_animation: bool) {
    if READY.swap(true, Ordering::AcqRel) {
       return;
    }
+   MOVES.store(native_animation, Ordering::Release);
    std::thread::spawn(move || expire(native_animation));
    phoenix_ui_desktop::show_in_app(|title, body| {
-      show(Notice::plain("HaloCord Phoenix", title, body)).is_some()
+      show(Notice::plain("HaloCord", title, body)).is_some()
    });
 }
 
@@ -230,6 +298,8 @@ pub fn show(notice: Notice) -> Option<u64> {
          id,
          notice: Arc::new(notice),
          until: None,
+         opened: None,
+         closed: None,
       });
       let extra = shown.len().saturating_sub(MAX_KEPT);
       shown.drain(..extra);
@@ -250,7 +320,9 @@ fn expire(native_animation: bool) {
       let mut shown = shown();
       let now = Instant::now();
       let before = shown.len();
-      shown.retain(|shown| shown.until.is_none_or(|until| until > now));
+      let closing = paced(CLOSE_MS);
+      let ended = close(&mut shown, |shown| shown.until.is_some_and(|until| until <= now));
+      shown.retain(|shown| shown.closed.is_none_or(|closed| closed + closing > now));
       if !native_animation
          && up(&shown)
             .iter()
@@ -261,7 +333,7 @@ fn expire(native_animation: bool) {
       } else {
          animate_at = None;
       }
-      if shown.len() != before || animate_at.is_some_and(|at| at <= now) {
+      if ended || shown.len() != before || animate_at.is_some_and(|at| at <= now) {
          animate_at = None;
          drop(shown);
          crate::modal::refresh_overlays();
@@ -269,13 +341,13 @@ fn expire(native_animation: bool) {
       }
       let next = shown
          .iter()
-         .filter_map(|shown| shown.until)
+         .filter_map(|shown| shown.closed.map(|closed| closed + closing).or(shown.until))
          .chain(animate_at)
          .min();
       drop(match next {
          Some(until) => {
             WAKE
-               .wait_timeout(shown, until - now)
+               .wait_timeout(shown, until.saturating_duration_since(now))
                .unwrap_or_else(PoisonError::into_inner)
                .0
          },
@@ -284,35 +356,24 @@ fn expire(native_animation: bool) {
    }
 }
 
-pub fn dismiss(id: u64) {
-   shown().retain(|shown| shown.id != id);
-   crate::modal::refresh_overlays();
+/// Closes banner `id`. Returns whether it was open, so a second press while it
+/// closes does nothing.
+pub fn dismiss(id: u64) -> bool {
+   close_shown(|shown| shown.id == id)
 }
 
 pub fn is_shown(id: u64) -> bool {
-   shown().iter().any(|shown| shown.id == id)
+   shown().iter().any(|shown| shown.id == id && shown.closed.is_none())
 }
 
 /// Drops wasm banner `id`, if it is still kept.
 pub fn remove_wasm(id: u64) {
-   let mut shown = shown();
-   let before = shown.len();
-   shown.retain(|shown| shown.notice.place.wasm != Some(id));
-   if shown.len() != before {
-      drop(shown);
-      crate::modal::refresh_overlays();
-   }
+   close_shown(|shown| shown.notice.place.wasm == Some(id));
 }
 
 /// Drops the banners `plugin` sent.
 pub fn remove_plugin(plugin: &str) {
-   let mut shown = shown();
-   let before = shown.len();
-   shown.retain(|shown| shown.notice.source != plugin);
-   if shown.len() != before {
-      drop(shown);
-      crate::modal::refresh_overlays();
-   }
+   close_shown(|shown| shown.notice.source == plugin);
 }
 
 static BUTTON_VTBL: RcFnVtbl = RcFnVtbl {
@@ -338,9 +399,10 @@ unsafe extern "C" fn button_callback(
    let _ = std::panic::catch_unwind(|| {
       // SAFETY: `self_ptr` points to the `u64` in the button's `RcInner`.
       let id = unsafe { *self_ptr };
-      dismiss(id);
-      // Off the render thread, as modal page buttons do.
-      std::thread::spawn(move || crate::js::ui::press_notice(id));
+      if dismiss(id) {
+         // Off the render thread, as modal page buttons do.
+         std::thread::spawn(move || crate::js::ui::press_notice(id));
+      }
    });
 }
 
@@ -373,8 +435,9 @@ unsafe extern "C" fn action_callback(
          .find(|shown| shown.id == id)
          .and_then(|shown| shown.notice.actions.get(usize::try_from(index).ok()?))
          .map(|action| Arc::clone(&action.run));
-      dismiss(id);
-      if let Some(run) = run {
+      if dismiss(id)
+         && let Some(run) = run
+      {
          std::thread::spawn(move || run());
       }
    });
@@ -445,8 +508,9 @@ unsafe fn card_press(
          .iter()
          .find(|shown| shown.id == id)
          .and_then(|shown| shown.notice.place.wasm);
-      dismiss(id);
-      if let Some(wasm) = wasm {
+      if dismiss(id)
+         && let Some(wasm) = wasm
+      {
          // Off the render thread, as button presses are.
          std::thread::spawn(move || phoenix_runtime::wasm_button_pressed(wasm));
       }
@@ -456,8 +520,8 @@ unsafe fn card_press(
 /// Ends `header` with a plain `×` that closes banner `id`, light enough to keep
 /// the header as tall as its text.
 fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
-   let muted = crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().text_muted);
-   let mut cross = text("\u{d7}", muted, 20.0)?;
+   let color = body_text(&crate::mana_theme::sunbird_palette());
+   let mut cross = text("\u{d7}", color, 20.0)?;
    gpui::style_div(&mut cross, |s| {
       s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
       s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
@@ -469,30 +533,140 @@ fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
 /// How many banners wait behind the shown ones, in a pill on the right styled
 /// like the cards, so it stays readable over chat and pictures.
 fn waiting_pill(waiting: usize) -> Option<RawDiv> {
+   let radius = f32::from(crate::window::load().notice_radius).min(12.0);
    let pal = crate::mana_theme::sunbird_palette();
    let mut pill = text(
       &format!("+{waiting} more"),
-      crate::mana_theme::color_to_argb(pal.text_muted),
+      body_text(&pal),
       12.0,
    )?;
    gpui::style_div(&mut pill, |s| {
       s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(2.0));
       s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(8.0));
-      s.lengths(&s.at.corner_radii, gpui_px(10.0));
-      s.lengths(&s.at.border_widths, gpui_px(1.0));
+      s.lengths(&s.at.corner_radii, gpui_px(radius));
+      s.lengths(&s.at.border_widths, gpui_px(EDGE));
       s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.border, None));
       s.solid_background(surface(100));
    });
    // An empty first child pushes the pill to the right.
    let row = gpui::push_div(gpui::h_row(0.0, true)?, gpui::raw_div()?);
-   Some(gpui::push_div(row, pill))
+   on_glass(row, pill, radius, 1.0)
 }
 
-/// Banners sit on the theme's darkest base, as Discord's own popouts do,
-/// rather than its raised surface, which reads as gray against dark themes.
+/// How far banners blur what is behind them, in pixels, or `None` where they
+/// are solid.
+fn blur() -> Option<f32> {
+   let blur = crate::window::load().notice_blur;
+   (blur > 0 && gpui::can_blur()).then(|| f32::from(blur))
+}
+
+/// `share` of the way from `from` to `to`.
+fn mix(from: Color, to: Color, share: f32) -> Color {
+   let step = |from: u8, to: u8| {
+      (f32::from(to) - f32::from(from))
+         .mul_add(share, f32::from(from))
+         .round() as u8
+   };
+   Color::rgb(step(from.r, to.r), step(from.g, to.g), step(from.b, to.b))
+}
+
+/// Solid banners sit on the theme's darkest base, as Discord's own popouts do.
+/// Over a blur that base would only darken what is behind, which looks like
+/// flat paint on a dark theme, so glass takes a lighter tint.
 fn surface(opacity: u8) -> [f32; 4] {
-   let alpha = 0.98 * f32::from(opacity) / 100.0;
-   crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().bg_code, Some(alpha))
+   /// How far the tint goes from the darkest base to the edge's colour.
+   const LIFT: f32 = 0.6;
+   let pal = crate::mana_theme::sunbird_palette();
+   let (tint, full) = if blur().is_some() {
+      let full = f32::from(crate::window::load().notice_opacity) / 100.0;
+      (mix(pal.bg_code, pal.border, LIFT), full)
+   } else {
+      (pal.bg_code, 0.98)
+   };
+   crate::mana_theme::color_to_hsla(tint, Some(full * f32::from(opacity) / 100.0))
+}
+
+/// A banner's small text, brighter than the theme's quiet text so it reads
+/// over whatever the glass shows.
+fn body_text(pal: &SunbirdPalette) -> u32 {
+   crate::mana_theme::color_to_argb(mix(pal.text_muted, pal.text, 0.5))
+}
+
+/// How Discord's own pop-up cards are drawn to match the banners.
+#[cfg(all(windows, x86_desktop))]
+pub struct SheetLook {
+   pub fill:   [f32; 4],
+   pub border: [f32; 4],
+   pub edge:   f32,
+   pub radius: f32,
+}
+
+#[cfg(all(windows, x86_desktop))]
+pub fn sheet_look() -> SheetLook {
+   let pal = crate::mana_theme::sunbird_palette();
+   SheetLook {
+      fill:   crate::mana_theme::color_to_hsla(pal.bg_code, Some(1.0)),
+      border: crate::mana_theme::color_to_hsla(pal.border, None),
+      edge:   EDGE,
+      radius: f32::from(crate::window::load().notice_radius),
+   }
+}
+
+/// Puts `div`, whose corners are `radius`, in `parent` over a blur of what is
+/// behind it, `open` of the way in.
+fn on_glass(mut parent: RawDiv, div: RawDiv, radius: f32, open: f32) -> Option<RawDiv> {
+   let Some(blur) = blur() else {
+      return Some(gpui::push_div(parent, div));
+   };
+   let mut glass = gpui::backdrop_blurred(div, [radius; 4], blur * open)?;
+   gpui::push_any(&mut parent, &mut glass).then_some(parent)
+}
+
+/// A pill-shaped sheet of notice glass that fills whatever it is pushed into,
+/// or `None` where notices are solid.
+#[cfg(x86_desktop)]
+pub fn glass_sheet() -> Option<RawDiv> {
+   /// Discord's one-line pop-up is 40 px high.
+   const ROUND: f32 = 20.0;
+   let blur = blur()?;
+   let pal = crate::mana_theme::sunbird_palette();
+   let mut fill = gpui::raw_div()?;
+   gpui::style_div(&mut fill, |s| {
+      s.lengths(&s.at.size, W_FULL);
+      s.lengths(&s.at.corner_radii, gpui_px(ROUND));
+      s.lengths(&s.at.border_widths, gpui_px(EDGE));
+      s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.border, None));
+      s.solid_background(surface(100));
+   });
+   let mut glass = gpui::backdrop_blurred(fill, [ROUND; 4], blur)?;
+   let mut sheet = gpui::raw_div()?;
+   gpui::style_div(&mut sheet, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.lengths(&s.at.size, W_FULL);
+   });
+   gpui::push_any(&mut sheet, &mut glass).then_some(sheet)
+}
+
+/// `card` on its glass, `open` of the way in from its side of the window.
+fn arrive(card: RawDiv, corner: Corner, radius: f32, open: f32) -> Option<RawDiv> {
+   let mut place = gpui::raw_div()?;
+   if open < 1.0 {
+      let slides = crate::window::load().notice_motion == NoticeMotion::Slide;
+      let away = SLIDE * (1.0 - open);
+      let left = match corner {
+         Corner::BottomRight | Corner::TopRight => away,
+         Corner::BottomLeft | Corner::TopLeft => -away,
+      };
+      gpui::style_div(&mut place, |s| {
+         s.float(s.at.opacity, open);
+         if slides {
+            s.set(s.at.position, POSITION_RELATIVE);
+            s.length(s.at.inset[3], gpui_px(left));
+         }
+      });
+   }
+   on_glass(place, card, radius, open)
 }
 
 fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
@@ -506,24 +680,49 @@ fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
    gpui::push_any(&mut div, &mut any).then_some(div)
 }
 
+/// A banner's title. Mana's own `TextBlock` leaves a line for a subtitle even
+/// when it has none, so it only stands in where text has no weight to set.
+fn title(words: &str, argb: u32) -> Option<RawDiv> {
+   const MEDIUM: f32 = 500.0;
+   let mut line = text(words, argb, 16.0)?;
+   let mut weighted = false;
+   gpui::style_div(&mut line, |s| {
+      if let Some(field) = s.at.font_weight {
+         // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
+         s.float(field, MEDIUM);
+         weighted = true;
+      }
+   });
+   if weighted {
+      Some(line)
+   } else {
+      gpui::text_block(words, "")
+   }
+}
+
 /// One banner. Button IDs go by `slot`, so they stay a handful however many
 /// banners come and go.
-fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<RawDiv> {
+fn banner(slot: usize, card: &Card) -> Option<RawDiv> {
    const ALIGN_START: u8 = 2;
+   let Card { id, ref notice, left, open } = *card;
+   let radius = f32::from(crate::window::load().notice_radius);
    let pal = crate::mana_theme::sunbird_palette();
    let accent_hsla = notice.accent.map_or_else(
       || crate::mana_theme::color_to_hsla(pal.accent, None),
       argb_to_hsla,
    );
 
-   // Mana's own title and subtitle, the only text Discord draws bold.
    let mut words = gpui::raw_div()?;
    gpui::style_div(&mut words, |s| {
       s.length(s.at.min_size[0], gpui_px(0.0));
       s.float(s.at.flex_shrink, 1.0);
    });
-   let body = notice.body.as_deref().unwrap_or_default();
-   words = gpui::push_div(words, gpui::text_block(&notice.title, body)?);
+   words = gpui::push_div(words, title(&notice.title, crate::mana_theme::color_to_argb(pal.text))?);
+   if let Some(body) = notice.body.as_deref().filter(|body| !body.is_empty()) {
+      let mut body = text(body, body_text(&pal), 14.0)?;
+      gpui::style_div(&mut body, |s| s.length(s.at.padding[0], gpui_px(4.0)));
+      words = gpui::push_div(words, body);
+   }
    let mut heading = gpui::h_row(8.0, true)?;
    gpui::style_div(&mut heading, |s| s.set(s.at.align_items, ALIGN_START));
    // The heading spreads its children apart, so a picture goes in a row of its
@@ -553,16 +752,17 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
    let mut card = gpui::v_stack(12.0)?;
    gpui::style_div(&mut card, |s| {
       s.lengths(&s.at.padding, gpui_px(16.0));
-      s.lengths(&s.at.corner_radii, gpui_px(8.0));
-      s.lengths(&s.at.border_widths, gpui_px(1.0));
-      s.hsla(
-         s.at.border_color,
-         crate::mana_theme::color_to_hsla(pal.border, Some(0.5)),
-      );
+      s.lengths(&s.at.corner_radii, gpui_px(radius));
+      s.lengths(&s.at.border_widths, gpui_px(EDGE));
+      s.hsla(s.at.border_color, crate::mana_theme::color_to_hsla(pal.border, None));
       s.solid_background(surface(notice.place.opacity));
       if notice.place.press {
          s.set(s.at.mouse_cursor, CURSOR_POINTING_HAND);
       }
+   });
+   #[cfg(x86_desktop)]
+   gpui::hover_style(&mut card, &format!("sunbird-notice-{slot}-card"), |s| {
+      s.hsla(s.at.border_color, accent_hsla);
    });
    if notice.place.press {
       crate::modal::listen_mouse_down(&mut card, id as *mut u8, &CARD_VTBL);
@@ -616,7 +816,7 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
       });
       card = gpui::push_div(card, bar);
    }
-   Some(card)
+   arrive(card, notice.place.corner, radius, open)
 }
 
 /// The newest banners still up, in one stack for each corner with any, under a
@@ -627,6 +827,7 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
 /// Called during a GPUI render with its live `window` and `app` pointers.
 pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Vec<RawDiv> {
    let now = Instant::now();
+   let (opening, closing) = (paced(OPEN_MS), paced(CLOSE_MS));
    let mut corners: Vec<(Corner, Vec<Card>, usize)> = Vec::new();
    {
       let mut shown = shown();
@@ -655,6 +856,9 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Vec<RawDiv> {
             entry.until = now.checked_add(duration);
             started |= entry.until.is_some();
          }
+         let opened = *entry.opened.get_or_insert(now);
+         let gone = entry.closed.map_or(0.0, |closed| eased(closed, now, closing));
+         let open = eased(opened, now, opening) * (1.0 - gone);
          let left = entry
             .until
             .zip(entry.notice.duration)
@@ -667,6 +871,7 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Vec<RawDiv> {
             id: entry.id,
             notice: Arc::clone(&entry.notice),
             left,
+            open,
          });
       }
       drop(shown);
@@ -677,7 +882,7 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Vec<RawDiv> {
    let animating = corners
       .iter()
       .flat_map(|(_, cards, _)| cards)
-      .any(|card| card.left.is_some_and(|left| left > 0.0));
+      .any(|card| card.open < 1.0 || card.left.is_some_and(|left| left > 0.0));
    // Button IDs go by slot, so the slots count on across corners.
    let mut slot = 0;
    let stacks = corners
@@ -701,6 +906,8 @@ struct Card {
    notice: Arc<Notice>,
    /// The share of its time left.
    left:   Option<f32>,
+   /// How far in it is, from 0 to 1.
+   open:   f32,
 }
 
 /// One corner's `cards`, whose buttons take slots from `first` on.
@@ -734,7 +941,7 @@ fn stack(corner: Corner, cards: &[Card], waiting: usize, first: usize) -> Option
       stack = gpui::push_div(stack, waiting_pill(waiting)?);
    }
    for (index, card) in cards.iter().enumerate() {
-      if let Some(banner) = banner(first + index, card.id, &card.notice, card.left) {
+      if let Some(banner) = banner(first + index, card) {
          stack = gpui::push_div(stack, banner);
       }
    }
@@ -744,6 +951,42 @@ fn stack(corner: Corner, cards: &[Card], waiting: usize, first: usize) -> Option
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn a_mix_runs_between_its_colours() {
+      let (dark, edge) = (Color::rgb(17, 17, 27), Color::rgb(69, 71, 90));
+      assert_eq!(mix(dark, edge, 0.0), dark);
+      assert_eq!(mix(dark, edge, 1.0), edge);
+      assert_eq!(mix(edge, dark, 1.0), dark);
+      assert_eq!(mix(dark, edge, 0.5), Color::rgb(43, 44, 59));
+   }
+
+   #[test]
+   fn motion_eases_from_shut_to_open() {
+      let start = Instant::now();
+      let length = Duration::from_millis(100);
+      assert_eq!(eased(start, start, length), 0.0);
+      let half = eased(start, start + length / 2, length);
+      assert!(half > 0.5 && half < 1.0);
+      assert_eq!(eased(start, start + length * 3, length), 1.0);
+      assert_eq!(eased(start, start, Duration::ZERO), 1.0);
+   }
+
+   #[test]
+   fn a_closing_banner_closes_once() {
+      let entry = |id| Shown {
+         id,
+         notice: Arc::new(Notice::plain("Test", "Title", None)),
+         until: None,
+         opened: Some(Instant::now()),
+         closed: None,
+      };
+      let mut kept = vec![entry(1), entry(2)];
+      kept[0].closed = Some(Instant::now());
+      assert!(!close(&mut kept, |shown| shown.id == 1));
+      assert!(close(&mut kept, |shown| shown.id == 2));
+      assert!(!close(&mut kept, |shown| shown.id == 2));
+   }
 
    #[test]
    fn each_corner_draws_its_newest() {

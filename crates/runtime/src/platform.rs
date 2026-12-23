@@ -226,6 +226,9 @@ pub enum Tweak {
    /// The pictures of one message stand under each other instead of in a grid.
    /// Windows only.
    NoMosaic,
+   /// Discord's windows stay out of screenshots, screen recordings and screen
+   /// shares. Windows only.
+   HideFromCapture,
    /// The menu on a message search result shows the plugin rows the message
    /// menu has. Desktop on x86-64.
    SearchMessageActions,
@@ -296,6 +299,7 @@ impl FromStr for Tweak {
          "upload-button" => Self::UploadButton,
          "viewer-wheel-zoom" => Self::ViewerWheelZoom,
          "no-mosaic" => Self::NoMosaic,
+         "hide-from-capture" => Self::HideFromCapture,
          "search-message-actions" => Self::SearchMessageActions,
          _ => {
             if let Some(percent) = name.strip_prefix(SOUND_VOLUME) {
@@ -1095,7 +1099,7 @@ pub trait Platform: Sync {
    /// How the user gets a newer loader when [`Self::loader_updates`] is
    /// [`LoaderUpdates::ByHand`].
    fn loader_update_hint(&self) -> &'static str {
-      "restart HaloCord Phoenix to update"
+      "restart HaloCord to update"
    }
 
    /// Installs the site's loader `version`, with `update`'s plugins, and
@@ -1191,6 +1195,11 @@ pub trait Platform: Sync {
    fn show_user_panel(&self, _id: u64, _panel: Option<&PanelSpec>) {}
 
    fn remove_user_panel(&self, _id: u64) {}
+
+   /// Draws `urls` as a row of round pictures in wasm user panel `id`, then a
+   /// chip counting `more` beyond them, or takes the row away when both are
+   /// empty.
+   fn user_panel_faces(&self, _id: u64, _urls: &[String], _more: u32) {}
 
    /// Opens wasm page `id`. What the user does there reaches
    /// [`crate::wasm_page_event`].

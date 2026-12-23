@@ -1,6 +1,11 @@
 //! The Plugins tab: one toolbar for search, install and bulk actions, then an
 //! equal-height card grid.
 
+use std::sync::atomic::{
+   AtomicUsize,
+   Ordering,
+};
+
 use phoenix_runtime::PluginInfo;
 
 use super::{
@@ -44,7 +49,7 @@ const FILTERS: [PluginFilter; 3] = [
    PluginFilter::Disabled,
 ];
 
-const KNOWN_SOURCES: [&str; 5] = ["HaloCord", "TestCord", "Equicord", "Vencord", "Sunbird"];
+const KNOWN_SOURCES: [&str; 5] = ["HaloCord", "TestCord", "Equicord", "Vencord", "Built in"];
 
 /// The filters, the install buttons and the bulk controls, then the plugin
 /// grid.
@@ -84,9 +89,7 @@ pub(super) fn render_tab(
    #[cfg(windows)]
    let root = b.push_div(root, user_plugins_card(b));
 
-   // Only the first window of cards is built; building every card on every
-   // draw stalls the page at a few hundred installed plugins.
-   let kept: Vec<&PluginInfo> = plugins
+   let mut kept: Vec<(String, &PluginInfo)> = plugins
       .iter()
       .filter(|plugin| {
          ui.filter.keeps(plugin)
@@ -109,7 +112,10 @@ pub(super) fn render_tab(
                &query,
             )
       })
+      .map(|plugin| (display_title(plugin), plugin))
       .collect();
+   // A to Z by the name on the card, as Vencord sorts its list.
+   kept.sort_by_cached_key(|(title, plugin)| (title.to_lowercase(), plugin.name.clone()));
    let total = kept.len();
    // This is a built-in action, not a downloadable WASM. Surface it for
    // searches without adding a phantom plugin to the installed count.
@@ -132,31 +138,105 @@ pub(super) fn render_tab(
    } else {
       root
    };
-   let shown = ui.plugins_shown.min(total);
-   let cards: Vec<RawDiv> = kept
-      .into_iter()
-      .take(shown)
-      .map(|plugin| card(b, plugin))
-      .collect();
    let empty = if plugins.is_empty() {
       "Open Plugin Catalog to install plugins."
    } else {
       "No plugins match the current filters."
    };
-   let mut root = b.push_div(root, grid(b, "Plugins", cards, empty, total));
-   if shown < total {
-      let mut row = b.h_row(6.0, false);
-      row = b.push_button(
-         row,
-         "sunbird-plugins-show-more",
-         &format!("Show more ({shown} of {total})"),
-         BtnVariant::Secondary,
-         BtnSize::Medium,
-         Action::ShowMorePlugins,
-      );
-      root = b.push_div(root, row);
+   let (list, built) = virtual_grid(b, &kept, empty);
+   BUILT.store(built, Ordering::Relaxed);
+   b.push_div(root, titled(b, "Plugins", list, total))
+}
+
+/// How many cards the last Plugins draw built, for its timing line.
+pub(super) static BUILT: AtomicUsize = AtomicUsize::new(0);
+
+/// Two cards to a row.
+const COLUMNS: usize = 2;
+/// Pixels between cards, across and down.
+const CARD_GAP: f32 = 12.0;
+/// The list's id for [`super::virtual_list`].
+const LIST_ID: &str = "sunbird-plugins";
+const ALIGN_START: u8 = 2;
+const OVERFLOW_HIDDEN: u8 = 2;
+
+/// `title` and `total` over `list`.
+fn titled(b: &Builder, title: &str, list: RawDiv, total: usize) -> RawDiv {
+   let mut body = b.v_stack(10.0);
+   if let Some(label) = b.text_line_weighted(
+      &format!("{title} ({total})"),
+      b.theme.text,
+      16.0,
+      Some(600.0),
+   ) {
+      body = b.push_div(body, label);
    }
-   root
+   b.push_div(body, list)
+}
+
+/// Every plugin in `kept` as fixed-height cards two to a row, with only the
+/// rows near the window built and spacers standing in for the rest, or
+/// `empty` when there are none. Also returns how many cards it built.
+fn virtual_grid(b: &Builder, kept: &[(String, &PluginInfo)], empty: &str) -> (RawDiv, usize) {
+   if kept.is_empty() {
+      let mut message = b.card(8.0, 16.0, 8.0, 0.18);
+      message = b.push_div(message, b.text_block("Nothing here", empty));
+      return (message, 0);
+   }
+   let config = super::virtual_list::config();
+   let pitch = config.card_height + CARD_GAP;
+   let rows = kept.len().div_ceil(COLUMNS);
+   let span = super::virtual_list::plan(LIST_ID, rows, pitch);
+
+   let mut list = b.v_stack(0.0);
+   super::virtual_list::attach(&mut list, LIST_ID);
+   list = b.push_div(list, spacer(b, span.before));
+   let mut built = 0;
+   for row in span.first..span.end {
+      // The gap under the cards is part of the row's pitch.
+      let mut line = b.h_row(CARD_GAP, false);
+      b.style_div(&mut line, |s| {
+         s.length(s.at.size[1], gpui_px(pitch));
+         s.length(s.at.min_size[1], gpui_px(pitch));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.align_items, ALIGN_START);
+      });
+      for column in 0..COLUMNS {
+         line = match kept.get(row * COLUMNS + column) {
+            Some((title, plugin)) => {
+               built += 1;
+               b.push_div(line, card(b, title, plugin, &config))
+            },
+            // An empty half keeps a lone last card as wide as the others.
+            None => b.push_div(line, half(b)),
+         };
+      }
+      list = b.push_div(list, line);
+   }
+   list = b.push_div(list, spacer(b, span.after));
+   (list, built)
+}
+
+/// An empty box `height` pixels tall.
+fn spacer(b: &Builder, height: f32) -> RawDiv {
+   let mut spacer = b.raw_div();
+   b.style_div(&mut spacer, |s| {
+      s.length(s.at.size[1], gpui_px(height));
+      s.length(s.at.min_size[1], gpui_px(height));
+      s.float(s.at.flex_shrink, 0.0);
+   });
+   spacer
+}
+
+/// An empty half of a row.
+fn half(b: &Builder) -> RawDiv {
+   let mut spacer = b.raw_div();
+   b.style_div(&mut spacer, |s| {
+      s.length(s.at.size[0], fraction(0.5));
+      s.length(s.at.min_size[0], gpui_px(0.0));
+      s.float(s.at.flex_shrink, 1.0);
+   });
+   spacer
 }
 
 /// The source and developer filter dropdowns, each only when some plugin
@@ -323,39 +403,36 @@ fn toolbar_actions(b: &Builder) -> RawDiv {
 /// HSLA red for a plugin whose patch this Discord build lacks.
 const BROKEN: [f32; 4] = [0.0, 0.85, 0.68, 1.0];
 
-/// A plugin's card: its name, description and desktop support on the left,
-/// the gear or info icon and its switch on the right.
-fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
+/// A plugin's card, as tall as every other: its name, the gear or info icon
+/// and its switch on top, two lines of description, then where it came from
+/// and its desktop support.
+fn card(
+   b: &Builder,
+   title: &str,
+   plugin: &PluginInfo,
+   config: &super::virtual_list::Config,
+) -> RawDiv {
    let mut desc = plugin.header.description.clone().unwrap_or_default();
+   // The modal shows the whole error; a stack trace would stretch the card.
+   if let Some(err) = plugin.state.error().and_then(|err| err.lines().next()) {
+      desc = format!("Error: {err}");
+   }
    let meta = match (source_of(plugin), developer_of(plugin)) {
       (Some(source), Some(developer)) => format!("{source} · by {developer}"),
       (Some(source), None) => source.to_owned(),
       (None, Some(developer)) => format!("by {developer}"),
       (None, None) => String::new(),
    };
-   if !meta.is_empty() {
-      if !desc.is_empty() {
-         desc.push_str(" · ");
-      }
-      desc.push_str(&meta);
-   }
-   // The modal shows the whole error; a stack trace would stretch the card.
-   if let Some(err) = plugin.state.error().and_then(|err| err.lines().next()) {
-      if !desc.is_empty() {
-         desc.push_str(" · ");
-      }
-      desc.push_str("Error: ");
-      desc.push_str(err);
-   }
    let broken = plugin.state.is_on() && !crate::holds::missing(&plugin.name).is_empty();
    let badge = if broken {
       b.chip("Broken on this Discord build", BROKEN, 0.14)
    } else {
       b.compat_badge(DesktopCompat::of(&plugin.name, &plugin.header.platform))
    };
-   let text = card_text(b, &display_title(plugin), &desc, badge);
 
    let mut controls = b.h_row(8.0, false);
+   // The gear shows whenever the plugin has settings, on or off: they open
+   // and save either way.
    let (svg, fallback) = if plugin.settings.is_empty() {
       (INFO_SVG, "i")
    } else {
@@ -377,7 +454,84 @@ fn card(b: &Builder, plugin: &PluginInfo) -> RawDiv {
          ),
       );
    }
-   frame(b, text, controls)
+   // The switch comes in a row made for a label and its description, taller
+   // than it draws, which would push the last line onto the card's edge.
+   b.style_div(&mut controls, |s| {
+      s.float(s.at.flex_shrink, 0.0);
+      s.length(s.at.size[1], gpui_px(28.0));
+   });
+
+   let mut head = b.h_row(10.0, true);
+   if let Some(mut name) = b.text_line_weighted(title, b.theme.text, 15.0, Some(600.0)) {
+      clip_line(b, &mut name);
+      head = b.push_div(head, name);
+   }
+   head = b.push_div(head, controls);
+   b.style_div(&mut head, |s| s.float(s.at.flex_shrink, 0.0));
+
+   let mut card = b.v_stack(8.0);
+   card = b.push_div(card, head);
+   // Two lines of description, cut off below, as Vencord clamps its notes.
+   if let Some(mut line) = b.text_line(&desc, b.theme.muted, 13.0) {
+      b.style_div(&mut line, |s| {
+         s.length(s.at.size[1], gpui_px(34.0));
+         s.length(s.at.min_size[1], gpui_px(34.0));
+         s.length(s.at.min_size[0], gpui_px(0.0));
+         s.float(s.at.flex_shrink, 0.0);
+         s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+         s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      });
+      card = b.push_div(card, line);
+   }
+   let mut foot = b.h_row(8.0, false);
+   if !meta.is_empty()
+      && let Some(mut line) = b.text_line(&meta, b.theme.muted, 12.0)
+   {
+      clip_line(b, &mut line);
+      foot = b.push_div(foot, line);
+   }
+   if let Some(mut badge) = badge {
+      b.style_div(&mut badge, |s| s.float(s.at.flex_shrink, 0.0));
+      foot = b.push_div(foot, badge);
+   }
+   card = b.push_div(card, foot);
+
+   let height = config.card_height;
+   let dim = config.dim_off && plugin.state.supported() && !plugin.state.is_on();
+   b.style_div(&mut card, |s| {
+      s.lengths(&s.at.border_widths, gpui_px(1.0));
+      s.lengths(&s.at.corner_radii, gpui_px(8.0));
+      s.lengths(&s.at.padding, gpui_px(14.0));
+      s.hsla(s.at.border_color, Theme::alpha(b.theme.border, 0.24));
+      // A faint tint of the text color lifts the card off whatever the theme
+      // paints behind it.
+      s.solid_background(Theme::alpha(b.theme.text, 0.03));
+      s.length(s.at.size[0], fraction(0.5));
+      s.length(s.at.min_size[0], gpui_px(0.0));
+      s.float(s.at.flex_shrink, 1.0);
+      s.length(s.at.size[1], gpui_px(height));
+      s.length(s.at.min_size[1], gpui_px(height));
+      s.length(s.at.max_size[1], gpui_px(height));
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+      s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
+      // Vencord fades the cards of plugins that are off.
+      if dim {
+         s.float(s.at.opacity, 0.68);
+      }
+   });
+   card
+}
+
+/// Keeps `line` to one line that gives way and clips before the pieces
+/// beside it.
+fn clip_line(b: &Builder, line: &mut RawDiv) {
+   const WHITE_SPACE_NOWRAP: u8 = 1;
+   b.style_div(line, |s| {
+      s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
+      s.length(s.at.min_size[0], gpui_px(0.0));
+      s.float(s.at.flex_shrink, 1.0);
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+   });
 }
 
 /// A card's name over its description, with `badge` under them.

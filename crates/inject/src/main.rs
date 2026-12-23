@@ -23,7 +23,7 @@
 //! channel in `launcher.conf` before the download, so an install whose
 //! prerelease won't start can go back to stable without Sunbird's settings.
 //!
-//! `--discord <dir>`, or `SUNBIRD_DISCORD`, starts the Discord Phoenix in
+//! `--discord <dir>`, or `SUNBIRD_DISCORD`, starts the Discord in
 //! `dir` (an install folder holding `app`, or the folder holding the
 //! executable). Installing saves it in `discord.txt`, which later starts
 //! follow. Without one saved, the launcher looks for Phoenix installs under
@@ -223,7 +223,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("HaloCord Phoenix").as_ptr(),
+            wide("HaloCord").as_ptr(),
             0x10,
          )
       };
@@ -252,7 +252,7 @@ mod windows {
          MessageBoxW(
             ptr::null_mut(),
             wide(text).as_ptr(),
-            wide("HaloCord Phoenix").as_ptr(),
+            wide("HaloCord").as_ptr(),
             0x24,
          ) == 6
       }
@@ -514,7 +514,7 @@ mod windows {
       let dir = args
          .next()
          .filter(|dir| !dir.is_empty())
-         .context("--discord needs the folder Discord Phoenix is installed in")?;
+         .context("--discord needs the folder Discord is installed in")?;
       Ok(Some(PathBuf::from(dir)))
    }
 
@@ -778,7 +778,7 @@ mod windows {
 
    fn named_channel(name: &str) -> misstep::Result<Channel> {
       Channel::parse(name).with_context(|| {
-         format!("There is no HaloCord Phoenix channel named {name:?}. Use stable or prerelease.")
+         format!("There is no HaloCord channel named {name:?}. Use stable or prerelease.")
       })
    }
 
@@ -797,7 +797,7 @@ mod windows {
          Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
          // Saving would drop the file's other settings unseen.
          Err(err) if asked.is_some() => {
-            misstep::bail!("HaloCord Phoenix couldn't read {}: {err}", path.display());
+            misstep::bail!("HaloCord couldn't read {}: {err}", path.display());
          },
          Err(_) => return Ok(Channel::default()),
       };
@@ -810,7 +810,7 @@ mod windows {
          fs::create_dir_all(path.parent().unwrap_or(local))
             .and_then(|()| fs::write(&fresh, with_channel(&conf, asked)))
             .and_then(|()| fs::rename(&fresh, &path))
-            .with_context(|| format!("HaloCord Phoenix couldn't save its channel in {}.", path.display()))?;
+            .with_context(|| format!("HaloCord couldn't save its channel in {}.", path.display()))?;
       }
       Ok(asked)
    }
@@ -941,13 +941,13 @@ mod windows {
          let with_sunbird = open.iter().any(|&(_, pid)| has_module(pid, dll_name));
          let restart = if no_runtime {
             ask(
-               "Discord is already running.\n\nRestart it without the HaloCord Phoenix plugin runtime? A \
+               "Discord is already running.\n\nRestart it without the HaloCord plugin runtime? A \
                 call you are in will end.",
             )
          } else {
             !with_sunbird
                && ask(
-                  "Discord is already running without HaloCord Phoenix.\n\nRestart it with HaloCord Phoenix? A call \
+                  "Discord is already running without HaloCord.\n\nRestart it with HaloCord? A call \
                    you are in will end.",
                )
          };
@@ -983,7 +983,7 @@ mod windows {
       let exe = phoenix_exe(&app)?;
       set_restart_env(&launcher, explicit.as_ref().map(|_| dll.as_path()), no_runtime);
       launch(&exe, &app, &dll, &args).context(
-         "HaloCord Phoenix couldn't start Discord. If an antivirus blocked it, allow HaloCord Phoenix and open it \
+         "HaloCord couldn't start Discord. If an antivirus blocked it, allow HaloCord and open it \
           again.",
       )
    }
@@ -1159,7 +1159,7 @@ mod windows {
       let copied = !same_file(&me, &launcher);
       if copied {
          fs::copy(&me, &launcher).with_context(|| {
-            format!("HaloCord Phoenix couldn't install itself into {}.", home.display())
+            format!("HaloCord couldn't install itself into {}.", home.display())
          })?;
          // Missing shortcuts never stop Discord from starting, and a shortcut
          // the user deleted stays deleted until they run the installer again.
@@ -1232,8 +1232,8 @@ mod windows {
          Ok(false) => Ok(None),
          Err(err) if !dll.is_file() => {
             Err(err.context(
-               "HaloCord Phoenix couldn't download its files, so Discord wasn't started.\n\nCheck your \
-                internet connection, then open HaloCord Phoenix again. A Wi-Fi sign-in page or an \
+               "HaloCord couldn't download its files, so Discord wasn't started.\n\nCheck your \
+                internet connection, then open HaloCord again. A Wi-Fi sign-in page or an \
                 antivirus can also block the download.",
             ))
          },
@@ -1636,10 +1636,10 @@ mod windows {
             Err(std::io::Error::other("HTTP 404")).context("fetching version.json")?;
             Ok(())
          }
-         let err = download().context("HaloCord Phoenix couldn't download its files.").unwrap_err();
+         let err = download().context("HaloCord couldn't download its files.").unwrap_err();
          assert_eq!(
             super::describe(&err),
-            "HaloCord Phoenix couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
+            "HaloCord couldn't download its files.\n\nDetails: fetching version.json: HTTP 404"
          );
          let bare: misstep::Report = std::io::Error::other("no context").into();
          assert_eq!(super::describe(&bare), "no context");
