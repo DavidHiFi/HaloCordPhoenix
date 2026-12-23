@@ -461,9 +461,8 @@ fn label(text: &str, color: [f32; 4], wrap: Option<f32>, min_height: f32) -> Opt
 
 /// A count in the bottom-right corner of a button, like a folder's unread
 /// badge.
-fn badge(text: &str) -> Option<RawDiv> {
-   let palette = sunbird_palette();
-   let mut badge = label(text, color_to_hsla(palette.bg_code, Some(1.0)), None, BADGE_PX)?;
+fn badge(text: &str, fill: [f32; 4], color: [f32; 4]) -> Option<RawDiv> {
+   let mut badge = label(text, color, None, BADGE_PX)?;
    style_div(&mut badge, |s| {
       s.set(s.at.position, gpui::POSITION_ABSOLUTE);
       let [_, right, bottom, _] = s.at.inset;
@@ -472,7 +471,7 @@ fn badge(text: &str) -> Option<RawDiv> {
       s.length(s.at.size[1], gpui_px(BADGE_PX));
       s.lengths(&[s.at.padding[1], s.at.padding[3]], gpui_px(4.0));
       s.lengths(&s.at.corner_radii, gpui_px(BADGE_PX / 2.0));
-      s.solid_background(color_to_hsla(palette.accent, Some(1.0)));
+      s.solid_background(fill);
    });
    Some(badge)
 }
@@ -540,7 +539,13 @@ fn pill(button: &Button, tune: &Tune) -> Option<RawDiv> {
    }
    if let Some(text) = parts.text {
       pill = if badged {
-         push_div(pill, badge(text)?)
+         let palette = sunbird_palette();
+         let badge = badge(
+            text,
+            color_to_hsla(palette.accent, Some(1.0)),
+            color_to_hsla(palette.bg_code, Some(1.0)),
+         )?;
+         push_div(pill, badge)
       } else {
          // A label of more lines makes the button taller.
          let height = if layout.stacked { LINE_PX } else { LABEL_MIN_PX };
