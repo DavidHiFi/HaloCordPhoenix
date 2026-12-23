@@ -670,8 +670,9 @@ static BODY_REDRAW: AtomicBool = AtomicBool::new(false);
 /// once each time it opens.
 static BODY_ASKED: AtomicU64 = AtomicU64::new(0);
 /// The workspace's body: the server rail, channels, chat and members, under
-/// the title bar and the overlays.
-const BODY_ID: &[u8] = b"app-body-row";
+/// the title bar and the overlays. Newer builds wrap the row in a box
+/// named by the first and no longer name the row through `Div::id`.
+const BODY_IDS: [&[u8]; 2] = [b"app-body", b"app-body-row"];
 
 /// Records the workspace's "an overlay covers me" gate, which
 /// `Workspace::render` asks each time it renders.
@@ -688,7 +689,7 @@ pub fn note_covered(covered: bool) {
 /// on the window's own blur with no chat text behind it. Only Settings: other
 /// overlays keep the workspace showing under their scrim.
 pub fn note_body(id: &[u8], div: *mut RawDiv) {
-   if id != BODY_ID || div.is_null() {
+   if !BODY_IDS.contains(&id) || div.is_null() {
       return;
    }
    let hide = COVERED.load(Ordering::Acquire)
@@ -705,6 +706,14 @@ pub fn note_body(id: &[u8], div: *mut RawDiv) {
    }
 }
 
+/// The alpha laid over the window's glass for a Settings tint of `percent`.
+/// That glass is tinted already, so the default adds little and Settings
+/// matches the chat's glass, while 100 is still solid.
+fn window_tint(percent: u8) -> u32 {
+   let share = f32::from(percent.min(100)) / 100.0;
+   (share.powi(4) * 255.0).round() as u32
+}
+
 /// What Settings is laid on now: glass while the body under it is hidden,
 /// else the theme's main colour made solid.
 fn settings_floor() -> Floor {
@@ -718,7 +727,7 @@ fn settings_floor() -> Floor {
    let alpha = u32::from(config.settings_opacity) * 255 / 100;
    let sheer = (solid & 0x00FF_FFFF) | (alpha << 24);
    if BODY_HIDDEN.load(Ordering::Acquire) && crate::mana_theme::settings_glass().is_some() {
-      Floor::Window(sheer)
+      Floor::Window((solid & 0x00FF_FFFF) | (window_tint(config.settings_opacity) << 24))
    } else if gpui::can_blur() {
       Floor::Blurred(sheer, config.settings_blur)
    } else {
@@ -4816,6 +4825,13 @@ fn build_overlay(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
 
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn settings_tint_is_light_on_the_windows_glass_and_solid_at_full() {
+      assert!(super::window_tint(55) < 32);
+      assert_eq!(super::window_tint(100), 255);
+      assert!((20..100).all(|p| super::window_tint(p) <= super::window_tint(p + 1)));
+   }
+
    #[test]
    fn coalesce_folds_whitespace_and_same_colors() {
       let tokens = [

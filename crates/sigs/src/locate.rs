@@ -2080,6 +2080,23 @@ pub const LOCATORS: &[Locator] = &[
    },
    #[cfg(desktop_locators)]
    Locator {
+      name:     "covered layers",
+      families: DESKTOP,
+      run:      |ix| {
+         let found = channel::channel_sidebar(ix)?;
+         match found.gate {
+            channel::HandleGate::Call { .. } => Ok("the gate is a call".to_owned()),
+            channel::HandleGate::Field(_) if ix.isa != (crate::index::Isa::X86_64 { win64: true }) => {
+               Ok("Windows x86-64 only".to_owned())
+            },
+            channel::HandleGate::Field(_) => {
+               Ok(format!("{:x?}", channel::covered_marks(ix, found.publish)?))
+            },
+         }
+      },
+   },
+   #[cfg(desktop_locators)]
+   Locator {
       name:     "server rail height",
       families: DESKTOP,
       run:      |ix| {

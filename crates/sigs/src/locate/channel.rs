@@ -812,6 +812,35 @@ fn covered(ix: &Index<'_>, publish: usize) -> Found<HandleGate> {
    Ok(HandleGate::Call { covered, site })
 }
 
+/// The id Discord gives a layer that another one covers.
+const COVERED_ID: &[u8] = b"mana-covered";
+
+/// The calls in `Workspace::render` that mark its layers covered while an
+/// overlay such as Settings is over them, for builds that inline the gate
+/// ([`HandleGate::Field`]): `mark(out, layer, covered) -> out`.
+///
+/// The function is copied into several crates and others call this copy for
+/// their own layers, so the calls are hooked and not the function.
+///
+/// `publish` is [`ChannelSidebar::publish`].
+pub fn covered_marks(ix: &Index<'_>, publish: usize) -> Found<Vec<usize>> {
+   let (render, ..) = handle_render(ix, publish)?;
+   let calls = render.calls_at();
+   let marks = ix
+      .literal(COVERED_ID)
+      .iter()
+      .map(|func| func.start)
+      .filter(|&start| start != render.start && calls.iter().any(|&(_, callee)| callee == start))
+      .collect::<std::collections::BTreeSet<_>>()
+      .into_iter()
+      .collect::<Vec<_>>();
+   let mark = one("covered layer mark", &marks)?;
+   Ok(calls
+      .into_iter()
+      .filter_map(|(site, callee)| (callee == mark).then_some(site))
+      .collect())
+}
+
 /// `Workspace::render`, where it loads the resize handle's id (or calls the
 /// helper that does), and that id.
 fn handle_render<'ix>(ix: &'ix Index<'_>, publish: usize) -> Found<(Func<'ix>, usize, usize)> {
