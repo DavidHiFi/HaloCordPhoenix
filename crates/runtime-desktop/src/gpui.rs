@@ -1716,6 +1716,22 @@ pub fn style_div(div: &mut RawDiv, f: impl FnOnce(&Style)) {
    }
 }
 
+/// Writes through a `StyleRefinement` that sits at `ptr`.
+///
+/// # Safety
+///
+/// `ptr` is a live refinement of this Discord's layout that nothing else
+/// reads or writes during the call.
+#[cfg(all(windows, x86_desktop))]
+pub unsafe fn style_at(ptr: *mut u8, f: impl FnOnce(&Style)) {
+   if let Some(layout) = layout() {
+      f(&Style {
+         ptr,
+         at: &layout.style,
+      });
+   }
+}
+
 /// Sets a fresh `Div`'s native hover background and gives GPUI a stable ID
 /// to store hover state against. Without the ID, pointer motion won't redraw it.
 #[cfg(all(windows, x86_desktop))]

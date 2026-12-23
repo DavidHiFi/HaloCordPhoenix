@@ -21,6 +21,8 @@ mod channel_gate;
 mod channels;
 #[cfg(x86_desktop)]
 mod chat_toasts;
+#[cfg(all(windows, x86_desktop))]
+mod toast_card;
 #[cfg(windows)]
 mod channel_hold;
 mod channel_sidebar_rows;
@@ -616,6 +618,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    feature("blur_draw", || blur_draw::install(&image, &ix));
    #[cfg(x86_desktop)]
    feature("chat_toasts", || chat_toasts::install(&image, &ix));
+   #[cfg(all(windows, x86_desktop))]
+   feature("toast_card", || toast_card::install(&image, &ix));
    #[cfg(all(windows, x86_desktop))]
    feature("spinner", || spinner::install(&image, &ix));
    feature("composer", || composer::install(&ix));

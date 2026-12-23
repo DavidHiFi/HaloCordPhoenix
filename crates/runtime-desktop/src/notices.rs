@@ -569,6 +569,28 @@ fn surface(opacity: u8) -> [f32; 4] {
    crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().bg_code, Some(alpha))
 }
 
+/// How Discord's own pop-up cards are drawn to match the banners.
+#[cfg(all(windows, x86_desktop))]
+pub struct SheetLook {
+   pub fill:   [f32; 4],
+   pub border: [f32; 4],
+   pub edge:   f32,
+   pub radius: f32,
+   /// `None` where notices are solid.
+   pub blur:   Option<f32>,
+}
+
+#[cfg(all(windows, x86_desktop))]
+pub fn sheet_look() -> SheetLook {
+   SheetLook {
+      fill:   surface(100),
+      border: crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().border, None),
+      edge:   EDGE,
+      radius: f32::from(crate::window::load().notice_radius),
+      blur:   blur(),
+   }
+}
+
 /// Puts `div`, whose corners are `radius`, in `parent` over a blur of what is
 /// behind it, `open` of the way in.
 fn on_glass(mut parent: RawDiv, div: RawDiv, radius: f32, open: f32) -> Option<RawDiv> {

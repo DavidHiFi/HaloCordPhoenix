@@ -448,6 +448,9 @@ pub static BLUR_DRAW: Locator<usize> =
 #[cfg(x86_desktop)]
 pub static CHAT_TOAST_OUTLINE: Locator<usize> =
    Locator::new("chat_toast::pill_outline", |ix| locate::chat_toast::pill_outline(ix));
+#[cfg(all(windows, x86_desktop))]
+pub static TOAST_CARD: Locator<locate::toast_card::ToastCard> =
+   Locator::new("toast_card::toast_card", |ix| locate::toast_card::toast_card(ix));
 #[cfg(x86_desktop)]
 pub static APP_SPINNER: Locator<usize> =
    Locator::new("connecting::app_spinner", |ix| locate::connecting::app_spinner(ix));
@@ -492,6 +495,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &BLUR_DRAW,
       #[cfg(x86_desktop)]
       &CHAT_TOAST_OUTLINE,
+      #[cfg(all(windows, x86_desktop))]
+      &TOAST_CARD,
       #[cfg(x86_desktop)]
       &APP_SPINNER,
       #[cfg(target_os = "linux")]

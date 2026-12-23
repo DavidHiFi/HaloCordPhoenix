@@ -1,6 +1,9 @@
 """Draws the startup spinner's pictures from the MochaCord app icon.
 
-python render.py <halocord-mocha-1024.png> <output folder>
+python render.py <app icon, .png or .ico> <output folder>
+
+The loading screen can be gone in half a second, so the moving pictures are kept
+small enough to decode in a fraction of that, and stills cover the wait.
 """
 import math
 import sys
@@ -8,10 +11,10 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-SIDE = 320
+SIDE = 240
 SCALE = 3
-FRAMES = 60
-FRAME_MS = 24
+FRAMES = 40
+FRAME_MS = 36
 BLUE, MAUVE = (0x89, 0xB4, 0xFA), (0xCB, 0xA6, 0xF7)
 
 
@@ -57,14 +60,14 @@ def spinning(icon):
     arc, base = ring(), Image.alpha_composite(track(), centred(icon, round(SIDE * 0.6)))
     for frame in range(FRAMES):
         turned = arc.rotate(-360 * frame / FRAMES, Image.BICUBIC).resize((SIDE, SIDE), Image.LANCZOS)
-        yield Image.alpha_composite(Image.alpha_composite(glow(turned, 7, 0.75), base), turned)
+        yield Image.alpha_composite(Image.alpha_composite(glow(turned, SIDE * 0.022, 0.75), base), turned)
 
 
 def pulsing(icon):
     disc = Image.new("L", (SIDE, SIDE), 0)
     inset = SIDE * 0.2
-    ImageDraw.Draw(disc).rounded_rectangle((inset, inset, SIDE - inset, SIDE - inset), 44, fill=255)
-    halo = disc.filter(ImageFilter.GaussianBlur(20))
+    ImageDraw.Draw(disc).rounded_rectangle((inset, inset, SIDE - inset, SIDE - inset), SIDE * 0.1375, fill=255)
+    halo = disc.filter(ImageFilter.GaussianBlur(SIDE / 16))
     ramp = Image.linear_gradient("L").resize((SIDE, SIDE)).rotate(45)
     colour = Image.composite(Image.new("RGB", (SIDE, SIDE), MAUVE), Image.new("RGB", (SIDE, SIDE), BLUE), ramp)
     for frame in range(FRAMES):
@@ -82,5 +85,9 @@ def save(frames, path):
 
 icon = Image.open(sys.argv[1]).convert("RGBA")
 out = Path(sys.argv[2])
-save(spinning(icon), out / "ring.webp")
-save(pulsing(icon), out / "pulse.webp")
+# The ring's still has no arc, or it would show as a second one that never moves.
+resting = Image.alpha_composite(track(), centred(icon, round(SIDE * 0.6)))
+for name, draw, still in ("ring", spinning, resting), ("pulse", pulsing, None):
+    frames = list(draw(icon))
+    save(frames, out / f"{name}.webp")
+    (still or frames[0]).save(out / f"{name}-still.webp", quality=90, method=6)

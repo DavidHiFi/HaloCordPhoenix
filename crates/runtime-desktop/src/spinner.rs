@@ -29,6 +29,11 @@ static ORIG: OnceLock<SpinnerFn> = OnceLock::new();
 const SIDE: f32 = 200.0;
 const RING: &[u8] = include_bytes!("spinner/ring.webp");
 const PULSE: &[u8] = include_bytes!("spinner/pulse.webp");
+/// Each picture at rest, which decodes at once.
+const RING_STILL: &[u8] = include_bytes!("spinner/ring-still.webp");
+const PULSE_STILL: &[u8] = include_bytes!("spinner/pulse-still.webp");
+/// `Position::Relative`.
+const POSITION_RELATIVE: u8 = 0;
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let target = match crate::located::APP_SPINNER.get(ix) {
@@ -74,15 +79,35 @@ unsafe extern "C" fn spinner_detour(
 
 fn build() -> Option<RawAnyElement> {
    let config = window::load();
-   let picture = match config.spinner {
-      Spinner::Ring => RING,
-      Spinner::Pulse => PULSE,
+   let (picture, still) = match config.spinner {
+      Spinner::Ring => (RING, RING_STILL),
+      Spinner::Pulse => (PULSE, PULSE_STILL),
       Spinner::Discord => return None,
    };
    let speed = config.spinner_speed;
    let name = format!("spinner-{}-{speed}.webp", config.spinner.name());
    let path = crate::icons::register_picture(&name, || paced(picture, speed))?;
-   gpui::div_any(gpui::moving_image(path, "sunbird-startup-spinner", SIDE, SIDE)?)
+   let moving = gpui::moving_image(path, "sunbird-startup-spinner", SIDE, SIDE)?;
+   // The loading screen can be over before every frame is decoded, so the
+   // still shows until then, under the moving picture.
+   let name = format!("spinner-{}-still.webp", config.spinner.name());
+   let still = crate::icons::register_picture(&name, || still.to_vec())?;
+   let mut still = gpui::image_any(still, SIDE, SIDE, 0.0)?;
+   let mut under = gpui::raw_div()?;
+   gpui::style_div(&mut under, |s| {
+      s.set(s.at.position, gpui::POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui::gpui_px(0.0));
+   });
+   let mut stack = gpui::raw_div()?;
+   gpui::style_div(&mut stack, |s| {
+      s.set(s.at.position, POSITION_RELATIVE);
+      s.lengths(&s.at.size, gpui::gpui_px(SIDE));
+      s.float(s.at.flex_shrink, 0.0);
+   });
+   if !gpui::push_any(&mut under, &mut still) {
+      return None;
+   }
+   gpui::div_any(gpui::push_div(gpui::push_div(stack, under), moving))
 }
 
 /// The animated WebP `picture` with each frame's time set for `speed` percent.

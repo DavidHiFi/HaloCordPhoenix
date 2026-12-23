@@ -60,6 +60,8 @@ const IPROPERTY_STORE: Guid = Guid::new(0x886D_8EEB_8CF2_4446_8D02_CDBA_1DBD_CF9
 
 const APARTMENT_THREADED: u32 = 2;
 const INPROC_SERVER: u32 = 1;
+const STGM_READ: u32 = 0;
+const STGM_READWRITE: u32 = 2;
 const MAX_PATH: usize = 260;
 const SHCNE_UPDATEITEM: i32 = 0x2000;
 const SHCNE_ASSOCCHANGED: i32 = 0x0800_0000;
@@ -194,10 +196,17 @@ impl Shortcut {
       )?;
       let file = Com(raw);
       let path = wide(path);
-      // SAFETY: a live `IPersistFile` and a NUL-terminated path; 0 is
-      // STGM_READ.
+      let open = file.vtable::<PersistFile>().load;
+      // The app ID can only be set on a shortcut opened for writing. One that
+      // can't be written still tells its target.
+      // SAFETY: a live `IPersistFile` and a NUL-terminated path.
       check(
-         unsafe { (file.vtable::<PersistFile>().load)(file.0, path.as_ptr(), 0) },
+         unsafe {
+            match open(file.0, path.as_ptr(), STGM_READWRITE) {
+               failed if failed < 0 => open(file.0, path.as_ptr(), STGM_READ),
+               opened => opened,
+            }
+         },
          "Load",
       )?;
       let shell = link.vtable::<ShellLink>();
@@ -429,7 +438,12 @@ fn sync_one(
    if !is_ours(&shortcut, exe) {
       return Ok(false);
    }
-   let claimed = is_app_link(path) && shortcut.claim_app()?;
+   // The icon is still worth setting without the app ID.
+   let claimed = is_app_link(path)
+      && shortcut.claim_app().unwrap_or_else(|err| {
+         log::warn!("window: shortcut {}: app ID: {err}", path.display());
+         false
+      });
    let icon = match wanted {
       Some(icon) => Some(icon),
       // Only icons Sunbird set go back; one the owner chose stays.
@@ -477,6 +491,48 @@ mod tests {
       };
       assert_eq!(claims, [true, false]);
       Ok(())
+   }
+
+   #[test]
+   fn a_saved_shortcut_takes_the_app_id_and_icon() -> Result<(), String> {
+      let folder = std::env::temp_dir().join(format!("halocord-link-{}", std::process::id()));
+      fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
+      let path = folder.join("HaloCord.lnk");
+      let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+      // SAFETY: this test thread's own COM; the thread ends with the test.
+      unsafe { CoInitializeEx(ptr::null_mut(), APARTMENT_THREADED) };
+      let mut raw = ptr::null_mut();
+      // SAFETY: COM is initialized on this thread.
+      check(
+         unsafe {
+            CoCreateInstance(&SHELL_LINK, ptr::null_mut(), INPROC_SERVER, &ISHELL_LINK_W, &raw mut raw)
+         },
+         "CoCreateInstance",
+      )?;
+      let link = Com(raw);
+      let mut raw = ptr::null_mut();
+      let (name, icon) = (wide(&path), wide(&exe));
+      // SAFETY: live objects and NUL-terminated strings.
+      unsafe {
+         let shell = link.vtable::<ShellLink>();
+         check((shell.set_icon)(link.0, icon.as_ptr(), 3), "SetIconLocation")?;
+         check(
+            (shell.query_interface)(link.0, &IPERSIST_FILE, &raw mut raw),
+            "QueryInterface",
+         )?;
+         let file = Com(raw);
+         check((file.vtable::<PersistFile>().save)(file.0, name.as_ptr(), 1), "Save")?;
+      }
+      let first = Shortcut::load(&path)?;
+      assert!(first.claim_app()?);
+      first.set_icon(&exe, 0)?;
+      first.save()?;
+      drop(first);
+      let again = Shortcut::load(&path)?;
+      assert!(!again.claim_app()?);
+      assert_eq!(again.index, 0);
+      drop(again);
+      fs::remove_dir_all(&folder).map_err(|err| err.to_string())
    }
 
    #[test]

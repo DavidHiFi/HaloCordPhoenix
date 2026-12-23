@@ -30,6 +30,8 @@ pub mod composer;
 #[cfg(desktop_locators)]
 pub mod chat_toast;
 #[cfg(desktop_locators)]
+pub mod toast_card;
+#[cfg(desktop_locators)]
 pub mod connecting;
 #[cfg(desktop_locators)]
 pub mod counts;
@@ -2005,6 +2007,18 @@ pub const LOCATORS: &[Locator] = &[
       name:     "chat pop-up outline",
       families: DESKTOP,
       run:      |ix| hookable(ix, chat_toast::pill_outline(ix)?),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "pop-up card",
+      families: DESKTOP,
+      run:      |ix| {
+         if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
+            Ok(format!("{:x?}", toast_card::toast_card(ix)?))
+         } else {
+            Ok("Windows x86-64 only".to_owned())
+         }
+      },
    },
    #[cfg(desktop_locators)]
    Locator {
