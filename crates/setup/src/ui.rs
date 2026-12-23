@@ -287,7 +287,7 @@ const BODY_FORMAT: u32 = DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS;
 
 /// Client size in 96-DPI pixels.
 const WIDTH: i32 = 568;
-const HEIGHT: i32 = 476;
+const HEIGHT: i32 = 500;
 const PAD: i32 = 28;
 const BUTTON_HEIGHT: i32 = 42;
 const FOOTER_HEIGHT: i32 = 86;
@@ -1551,6 +1551,7 @@ mod tests {
    fn body_text_fits_the_panel() {
       const DT_CALCRECT: u32 = 0x400;
       let long = r"C:\Users\Alexandria-Montgomery\Documents\My Games and Apps\Chat\HaloCordPhoenix";
+      let mut over = Vec::new();
       for screen in [
          Screen::Install,
          Screen::Update,
@@ -1580,9 +1581,12 @@ mod tests {
                DeleteObject(font);
                DeleteDC(dc);
             }
-            assert!(need.bottom <= room.bottom, "{screen:?} at {dpi}: {}px over", need.bottom - room.bottom);
+            if need.bottom > room.bottom {
+               over.push(format!("{screen:?} at {dpi}: {}px", need.bottom - room.bottom));
+            }
          }
       }
+      assert!(over.is_empty(), "text cut off: {over:?}");
    }
 
    fn home(installed: Option<&str>, channel: Channel) -> State {
