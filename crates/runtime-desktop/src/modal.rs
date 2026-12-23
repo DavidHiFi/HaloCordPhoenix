@@ -3201,6 +3201,11 @@ const POSITION_ABSOLUTE: u8 = 1;
 const DISPLAY_FLEX: u8 = 1;
 const ALIGN_CENTER: u8 = 4;
 const ALIGN_START: u8 = 2;
+const WHITE: u32 = 0xFFFF_FFFF;
+/// Spaces before a page button's label, as wide as its 16 px icon and a gap.
+const ICON_ROOM: &str = "\u{2003}\u{2002}";
+/// A small button's own side padding, where an icon before a label starts.
+const BUTTON_ICON_INSET: f32 = 12.0;
 
 /// Lines the plugin code editor shows; it scrolls past them.
 const EDITOR_ROWS: u8 = 30;
@@ -3270,6 +3275,27 @@ fn push_modal_button(
       return parent;
    };
    gpui::push_raw_button(parent, btn)
+}
+
+/// `icon` laid over a small button: in its middle when `alone`, else before
+/// its label. Presses still land on the button.
+fn button_icon(icon: &IconSpec, argb: u32, alone: bool) -> Option<RawDiv> {
+   let mut cover = gpui::h_row(0.0, false)?;
+   gpui::style_div(&mut cover, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      s.set(s.at.align_items, ALIGN_CENTER);
+      if alone {
+         s.set(s.at.justify_content, ALIGN_CENTER);
+      } else {
+         s.length(s.at.padding[3], gpui_px(BUTTON_ICON_INSET));
+      }
+   });
+   if let IconSpec::Url(url) = icon {
+      return Some(gpui::push_div(cover, image_div(url, 16, 16)?));
+   }
+   let mut icon = gpui::svg_any(crate::icons::path(icon)?, gpui_px(16.0), argb_to_hsla(argb))?;
+   gpui::push_any(&mut cover, &mut icon).then_some(cover)
 }
 
 fn mono_span(text: &str, argb: u32) -> Option<RawDiv> {
@@ -3896,11 +3922,12 @@ impl Tree<'_> {
          PageKind::Text { text, style, color } => self.text(node, text, *style, *color),
          PageKind::Button {
             label,
+            icon,
             style,
             active,
             disabled,
             ..
-         } => self.button(node, label, *style, *active, *disabled),
+         } => self.button(node, label, icon.as_ref(), *style, *active, *disabled),
          PageKind::Input {
             text,
             placeholder,
@@ -4197,6 +4224,7 @@ impl Tree<'_> {
       &self,
       node: &PageNode,
       label: &str,
+      icon: Option<&IconSpec>,
       style: ButtonStyle,
       active: bool,
       disabled: bool,
@@ -4215,7 +4243,26 @@ impl Tree<'_> {
          }
       }));
       let wrap = gpui::raw_div()?;
-      Some(push_modal_button(wrap, &self.id(node), label, variant, BtnSize::Small, action))
+      let color = match style {
+         _ if disabled => col_muted(),
+         ButtonStyle::Danger | ButtonStyle::Primary => WHITE,
+         _ if active => WHITE,
+         _ => crate::mana_theme::color_to_argb(crate::mana_theme::sunbird_palette().text),
+      };
+      let Some(cover) = icon.and_then(|icon| button_icon(icon, color, label.is_empty())) else {
+         return Some(push_modal_button(
+            wrap,
+            &self.id(node),
+            label,
+            variant,
+            BtnSize::Small,
+            action,
+         ));
+      };
+      // Mana's button takes text only, so its label leaves room for the icon.
+      let label = format!("{ICON_ROOM}{label}");
+      let wrap = push_modal_button(wrap, &self.id(node), &label, variant, BtnSize::Small, action);
+      Some(gpui::push_div(wrap, cover))
    }
 
    fn input(
