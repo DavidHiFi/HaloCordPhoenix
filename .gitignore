@@ -54,6 +54,13 @@
 !crates/runtime/testdata/*.ogg
 !crates/runtime/phoenix.d.ts
 !crates/ui-desktop/src/dashboard.html
+!crates/ui-desktop/src/tools.sunbird.Sunbird.png
+!crates/themes/src/mobile/*.in
+!crates/themes/tests/
+!crates/themes/tests/*.rs
+!crates/themes/tests/fixtures/
+!crates/themes/tests/fixtures/mobile/
+!crates/themes/tests/fixtures/mobile/*
 !crates/ui-mobile/src/props.in
 !crates/ui-mobile/src/templates.json
 !crates/patcher/keys/
@@ -66,6 +73,7 @@
 !docs/phoenix-*.json
 !docs/phoenix-*.md
 !docs/windows.md
+!docs/element-rules.md
 
 !wit/
 !wit/*.wit
@@ -80,6 +88,10 @@
 !nix/
 !nix/*.nix
 !nix/*.nu
+!nix/live-windows/
+!nix/live-windows/*
+!nix/live-macos/
+!nix/live-macos/*
 
 !plugins/
 !plugins/*/
@@ -101,10 +113,15 @@
 !scripts/*.ps1
 !scripts/*.py
 !scripts/*.sh
+!scripts/mobile-colors.json
+!scripts/microcord/
+!scripts/microcord/*.sh
+!scripts/microcord/*.py
+!scripts/microcord/dcb.toml
+!scripts/microcord/README.md
 
 !web/
 !web/discord.json
-!web/external.json
 !web/tools/
 !web/tools/*.ts
 !web/plugins/

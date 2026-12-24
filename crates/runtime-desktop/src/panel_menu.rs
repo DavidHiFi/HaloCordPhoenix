@@ -54,7 +54,6 @@ use crate::{
    modal,
 };
 
-type PushFn = unsafe extern "C" fn(*mut c_void, *mut u8, *const RcFnVtbl);
 
 const ALIGN_CENTER: u8 = 4;
 /// `JustifyContent::FlexEnd`: a column's content sits at its bottom.

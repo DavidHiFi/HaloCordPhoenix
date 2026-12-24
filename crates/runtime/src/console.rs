@@ -1,7 +1,10 @@
 //! The last lines phoenix logged, kept for the Console page.
 
 use std::{
-   collections::VecDeque,
+   collections::{
+      BTreeMap,
+      VecDeque,
+   },
    fmt::{
       self,
       Write as _,
@@ -37,11 +40,32 @@ pub struct Line {
    pub time:  String,
    pub text:  String,
 }
-static SECRETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Sets the values every later line is scrubbed of, each also in its
-/// URL-encoded form, since plugins put tokens in query strings.
-pub fn redact(secrets: impl IntoIterator<Item = String>) {
+/// Whose secret settings a [`redact`] call replaces.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Owner {
+   /// Every JS plugin, whose settings share one registry.
+   Js,
+   /// One wasm plugin, by name.
+   Wasm(String),
+}
+
+struct Secrets {
+   by_owner:      BTreeMap<Owner, Vec<String>>,
+   /// Every owner's values, longest first, so a secret that contains another
+   /// is replaced whole rather than leaving its ends around a shorter one.
+   longest_first: Vec<String>,
+}
+
+static SECRETS: Mutex<Secrets> = Mutex::new(Secrets {
+   by_owner:      BTreeMap::new(),
+   longest_first: Vec::new(),
+});
+
+/// Sets the values `owner` keeps in secret settings, which every later line
+/// is scrubbed of, each also in its URL-encoded form, since plugins put
+/// tokens in query strings.
+pub fn redact(owner: Owner, secrets: impl IntoIterator<Item = String>) {
    let mut all = Vec::new();
    for secret in secrets.into_iter().filter(|secret| !secret.is_empty()) {
       let encoded = url_encoded(&secret);
@@ -50,7 +74,21 @@ pub fn redact(secrets: impl IntoIterator<Item = String>) {
       }
       all.push(secret);
    }
-   *SECRETS.lock().unwrap_or_else(PoisonError::into_inner) = all;
+   let mut secrets = SECRETS.lock().unwrap_or_else(PoisonError::into_inner);
+   if all.is_empty() {
+      secrets.by_owner.remove(&owner);
+   } else {
+      secrets.by_owner.insert(owner, all);
+   }
+   let mut longest_first = secrets
+      .by_owner
+      .values()
+      .flatten()
+      .cloned()
+      .collect::<Vec<_>>();
+   longest_first.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+   longest_first.dedup();
+   secrets.longest_first = longest_first;
 }
 
 /// `text` as `encodeURIComponent` writes it.
@@ -162,7 +200,10 @@ impl<L: Log> Log for Tee<L> {
          .and_then(|line| {
             scrub(
                line,
-               &SECRETS.lock().unwrap_or_else(PoisonError::into_inner),
+               &SECRETS
+                  .lock()
+                  .unwrap_or_else(PoisonError::into_inner)
+                  .longest_first,
             )
          })
          .unwrap_or_else(str::to_owned);
@@ -274,9 +315,12 @@ mod tests {
    use super::{
       MAX_LINE_BYTES,
       OVERSIZED,
+      Owner,
+      SECRETS,
       Tee,
       format_line,
       lines,
+      redact,
       scrub,
       url_encoded,
    };
@@ -368,5 +412,27 @@ mod tests {
       );
       assert_eq!(logger.0.text.into_inner().unwrap(), OVERSIZED);
       assert!(lines().iter().any(|line| line.text == OVERSIZED));
+   }
+
+   // One test with wasm owners only, since the secrets are process-wide and
+   // the JS settings tests clear `Owner::Js` in parallel.
+   #[test]
+   fn scrubs_every_owners_secrets() {
+      let scrub_all = |line: &str| {
+         scrub(line.to_owned(), &SECRETS.lock().unwrap().longest_first).unwrap()
+      };
+      redact(Owner::Wasm("first".to_owned()), ["js-key".to_owned()]);
+      redact(Owner::Wasm("translate".to_owned()), ["wasm key".to_owned()]);
+      assert_eq!(
+         scrub_all("js-key, wasm key, wasm%20key"),
+         "[redacted], [redacted], [redacted]",
+      );
+
+      redact(Owner::Wasm("first".to_owned()), ["abc".to_owned()]);
+      redact(Owner::Wasm("translate".to_owned()), ["xabcx".to_owned()]);
+      assert_eq!(scrub_all("xabcx"), "[redacted]");
+
+      redact(Owner::Wasm("translate".to_owned()), []);
+      assert_eq!(scrub_all("xabcx wasm key"), "x[redacted]x wasm key");
    }
 }

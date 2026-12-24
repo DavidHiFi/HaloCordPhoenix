@@ -10,9 +10,12 @@ name = "HaloCordPhoenix"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-crc32fast      = { workspace = true }
-halocord-paths = { workspace = true }
-misstep        = { workspace = true }
+brotli-decompressor = "5"
+crc32fast           = { workspace = true }
+halocord-paths      = { workspace = true }
+misstep             = { workspace = true }
+sha2                = { default-features = false, version = "0.11" }
+tar                 = { default-features = false, version = "0.4" }
 
 [lints]
 workspace = true

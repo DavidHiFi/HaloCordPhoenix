@@ -3,7 +3,8 @@
 //! image beside a title over a subtitle, a progress bar and a row of buttons.
 //!
 //! The detour on the user panel render only marks the thread while the render
-//! runs. The render names its panel stack `user-panels` through `Div::id`, and
+//! runs. The render names its panel stack `user-panels` through `Div::id` (from
+//! 2.0.101321 the div around it, `user-panels-host`), and
 //! the composer's `Div::id` detour hands that div to [`join`], which puts a
 //! spacer per panel first in it. The account area's background is a later
 //! child that paints over the whole stack, so the panels themselves go in at
@@ -41,6 +42,10 @@ use std::{
 };
 
 use phoenix_hook::image::Image;
+use phoenix_sigs::locate::user_panel::{
+   Anchor,
+   MOST_ARGS,
+};
 
 use crate::{
    gpui::{
@@ -69,8 +74,10 @@ use crate::{
    modal,
 };
 
-/// The id the user panel render gives its panel stack.
-pub const ANCHOR: &[u8] = b"user-panels";
+/// The id of the div the plugin panels join, set with the hook.
+static ANCHOR: OnceLock<Anchor> = OnceLock::new();
+/// Where among the render's arguments `&mut App` is, its last.
+static APP_ARG: OnceLock<usize> = OnceLock::new();
 /// Internal title sentinel used by Who's Watching to render viewer avatars and
 /// count inline inside Discord's Go Live row instead of the top panel strip.
 const STREAM_WATCHERS_MARKER: &str = "__hc_stream_watchers__";
@@ -144,7 +151,10 @@ static FACES: Mutex<Vec<(u64, Faces)>> = Mutex::new(Vec::new());
 /// The first draw with something of ours in it is logged once.
 static TOLD: std::sync::Once = std::sync::Once::new();
 
-type RenderFn = unsafe extern "C" fn(usize, usize, usize, usize, usize) -> usize;
+/// The render with as many arguments as it may take. Forwarding more than it
+/// reads only fills registers and stack slots it ignores.
+type RenderFn =
+   unsafe extern "C" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize;
 
 static ORIG: OnceLock<RenderFn> = OnceLock::new();
 
@@ -268,6 +278,10 @@ static QUEST_OUTSIDE: std::sync::Once = std::sync::Once::new();
 static FIT_TOLD: std::sync::Once = std::sync::Once::new();
 static ABOVE_TOLD: std::sync::Once = std::sync::Once::new();
 static FOOTER_TOLD: std::sync::Once = std::sync::Once::new();
+/// The gap under each card and its rounding, matching Discord's own cards
+/// in the floating user area.
+const CARD_GAP_PX: f32 = 8.0;
+const CARD_RADIUS_PX: f32 = 8.0;
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -338,6 +352,15 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
+   if found.args > MOST_ARGS {
+      log::warn!(
+         "user panel: the render takes {} arguments, plugin panels stay off",
+         found.args
+      );
+      return;
+   }
+   let _ = ANCHOR.set(found.anchor);
+   let _ = APP_ARG.set(found.args - 1);
    // SAFETY: runs from `prepare` before Discord's threads, and `wrap_detour`
    // takes the wrap call's three arguments and returns its return slot.
    #[cfg(not(arm64_desktop))]
@@ -359,7 +382,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    // `WrapFn`'s signature.
    let _ = WRAP.set(unsafe { std::mem::transmute::<usize, WrapFn>(wrap) });
    // SAFETY: runs from `prepare` before Discord's threads, and `detour` takes
-   // the render's five arguments and returns its return slot.
+   // at least the render's arguments and returns its return slot.
    let Some(orig) = (unsafe {
       crate::hook_sret::<RenderFn>(
          image,
@@ -446,8 +469,18 @@ unsafe extern "C" fn quest_detour(
    ret
 }
 
-unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize) -> usize {
+unsafe extern "C" fn detour(
+   a0: usize,
+   a1: usize,
+   a2: usize,
+   a3: usize,
+   a4: usize,
+   a5: usize,
+   a6: usize,
+   a7: usize,
+) -> usize {
    let orig = *ORIG.get().expect("the detour only runs once ORIG is set");
+   let app = [a0, a1, a2, a3, a4, a5, a6, a7][*APP_ARG.get().expect("set before the hook")];
    let outer = IN_PANEL.replace(true);
    let cards = CARDS.take();
    let inner_cards = INNER_CARDS.take();
@@ -461,8 +494,8 @@ unsafe extern "C" fn detour(a0: usize, a1: usize, a2: usize, a3: usize, a4: usiz
    // The render's last argument is `&mut App`, which `img` takes on newer
    // builds; keep it on this thread while the render and panel cards build.
    // SAFETY: forwards every argument to the render.
-   let out = crate::gpui::with_app(ptr::with_exposed_provenance_mut(a4), || unsafe {
-      orig(a0, a1, a2, a3, a4)
+   let out = crate::gpui::with_app(ptr::with_exposed_provenance_mut(app), || unsafe {
+      orig(a0, a1, a2, a3, a4, a5, a6, a7)
    });
    IN_PANEL.set(outer);
    WATCHERS_PLACED.set(watchers_placed);
@@ -947,6 +980,19 @@ pub fn redraw() {
    crate::accessories::invalidate_discord_windows();
 }
 
+/// Whether the panels join the host div, which from 2.0.101321 floats over
+/// the server rail and the channel list. Those scroll on under it, so a panel
+/// there is a card of its own, as Discord's voice and account cards are,
+/// rather than a see-through row.
+fn floating() -> bool {
+   ANCHOR.get() == Some(&Anchor::Host)
+}
+
+/// Whether `id` names the div the plugin panels join.
+pub fn is_anchor(id: &[u8]) -> bool {
+   ANCHOR.get().is_some_and(|anchor| anchor.id() == id)
+}
+
 /// Adds or replaces the panel with `panel.id` and redraws if it changed.
 /// Panels stay in id order (the order they were added), so one hidden and shown again keeps its
 /// place.
@@ -1022,6 +1068,7 @@ pub fn join(stack: *mut RawDiv) {
                (line_card(&line_panels, top, px, first), px)
             },
          };
+         let px = if floating() { px + CARD_GAP_PX } else { px };
          if let Some((card, spacer)) = built.zip(spacer(px)) {
             room.push(spacer);
             cards.push(card);
@@ -1238,6 +1285,32 @@ fn line_height() -> f32 {
    2.0f32.mul_add(LINE_PAD_PX, LINE_TEXT_PX) + 1.0
 }
 
+/// Leaves room under the end of the server rail (`rail`) and of the channel
+/// list (`channels`) for the plugin panels floating over them, since Discord
+/// keeps those clear of its own cards only. Discord pads `channels` itself
+/// after naming it, so that one takes a margin.
+pub fn clear_under(id: &[u8], div: *mut RawDiv) {
+   if id != b"rail" && id != b"channels" || !floating() {
+      return;
+   }
+   let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+      let panels = PANELS.lock().unwrap_or_else(PoisonError::into_inner);
+      let room: f32 = panels.iter().map(|panel| height(panel) + CARD_GAP_PX).sum();
+      drop(panels);
+      if room > 0.0 {
+         // SAFETY: `div` holds the div `Div::id` just returned.
+         style_div(unsafe { &mut *div }, |s| {
+            let field = if id == b"rail" {
+               s.at.padding[2]
+            } else {
+               s.at.margin[2]
+            };
+            s.length(field, gpui_px(room));
+         });
+      }
+   }));
+}
+
 /// The room one panel takes in the stack.
 fn spacer(px: f32) -> Option<RawDiv> {
    sized_spacer(zoomed(px))
@@ -1270,7 +1343,16 @@ fn card_box(card: &mut RawDiv, top: f32, px: f32, first: bool) {
       s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
       s.set(s.at.overflow_y, OVERFLOW_HIDDEN);
       s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
-      s.length(s.at.border_widths[2], gpui_px(1.0));
+      if floating() {
+         s.solid_background(mana_theme::color_to_hsla(
+            mana_theme::gradient_tinted(palette.bg_surface),
+            None,
+         ));
+         s.lengths(&s.at.corner_radii, gpui_px(CARD_RADIUS_PX));
+         s.lengths(&s.at.border_widths, gpui_px(1.0));
+      } else {
+         s.length(s.at.border_widths[2], gpui_px(1.0));
+      }
       s.hsla(s.at.border_color, line);
       if tune.panel_fill {
          s.solid_background(fill);

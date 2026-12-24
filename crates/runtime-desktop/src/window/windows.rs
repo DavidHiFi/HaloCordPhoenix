@@ -136,9 +136,6 @@ const PM_REMOVE_POSTED: u32 = 0x0001 | (0x0098 << 16);
 /// worth of the fastest auto-scroll at 60 frames a second.
 const WHEEL_LIMIT: i32 = 360;
 
-/// GPUI's `Display::None`.
-const DISPLAY_NONE: u8 = 3;
-
 const ICON_SMALL: usize = 0;
 const ICON_BIG: usize = 1;
 const GCLP_HICON: i32 = -14;

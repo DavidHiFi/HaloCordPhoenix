@@ -622,6 +622,8 @@ fn view_code(theme: StoreTheme) {
                   },
                   ModalSection::Footer(vec![ModalButton {
                      label:    "Close".to_owned(),
+                     icon:     None,
+                     size:     None,
                      danger:   false,
                      primary:  true,
                      on_press: Arc::new(move || {
@@ -631,6 +633,7 @@ fn view_code(theme: StoreTheme) {
                      }),
                   }]),
                ],
+               frames:   Vec::new(),
             });
             let _ = page_id.set(id);
          },
@@ -645,6 +648,8 @@ fn view_code(theme: StoreTheme) {
 fn copy_button(label: &str, value: String) -> ModalButton {
    ModalButton {
       label:    format!("{label}: {value}"),
+      icon:     None,
+      size:     None,
       danger:   false,
       primary:  false,
       on_press: Arc::new(move || {
@@ -725,6 +730,8 @@ fn open_details(theme: StoreTheme) {
    if installed {
       footer.push(ModalButton {
          label:    "Uninstall Theme".to_owned(),
+         icon:     None,
+         size:     None,
          danger:   true,
          primary:  false,
          on_press: closing(&page_id, Step::Uninstall(theme.id)),
@@ -732,6 +739,8 @@ fn open_details(theme: StoreTheme) {
    } else if theme.blocked.is_none() {
       footer.push(ModalButton {
          label:    "Install Theme".to_owned(),
+         icon:     None,
+         size:     None,
          danger:   false,
          primary:  true,
          on_press: closing(&page_id, Step::Install(theme.id)),
@@ -739,6 +748,8 @@ fn open_details(theme: StoreTheme) {
    }
    footer.push(ModalButton {
       label:    "View Code".to_owned(),
+      icon:     None,
+      size:     None,
       danger:   false,
       primary:  false,
       on_press: closing(&page_id, Step::Code(theme.id)),
@@ -746,6 +757,8 @@ fn open_details(theme: StoreTheme) {
    if theme.source.is_some() {
       footer.push(ModalButton {
          label:    "Open GitHub / Source".to_owned(),
+         icon:     None,
+         size:     None,
          danger:   false,
          primary:  false,
          on_press: Arc::new(move || run(Step::OpenSource(theme.id))),
@@ -754,6 +767,8 @@ fn open_details(theme: StoreTheme) {
    if theme.thumbnail.is_some() {
       footer.push(ModalButton {
          label:    "Open Preview".to_owned(),
+         icon:     None,
+         size:     None,
          danger:   false,
          primary:  false,
          on_press: Arc::new(move || run(Step::OpenPreview(theme.id))),
@@ -762,6 +777,8 @@ fn open_details(theme: StoreTheme) {
    let close_id = Arc::clone(&page_id);
    footer.push(ModalButton {
       label:    "Close".to_owned(),
+      icon:     None,
+      size:     None,
       danger:   false,
       primary:  false,
       on_press: Arc::new(move || {
@@ -774,6 +791,7 @@ fn open_details(theme: StoreTheme) {
    let id = crate::modal::open_page(PageModalSpec {
       title: theme.name,
       sections,
+      frames:   Vec::new(),
    });
    let _ = page_id.set(id);
 }
@@ -936,7 +954,7 @@ pub(super) fn render(
       .collect();
    root = b.push_div(
       root,
-      grid(b, "Marketplace Themes", cards, "No themes found.", total),
+      grid(b, "Marketplace Themes", cards, "No themes found.", total, None),
    );
    if shown < total {
       let mut row = b.h_row(6.0, false);
