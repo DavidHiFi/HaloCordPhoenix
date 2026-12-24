@@ -1,0 +1,18 @@
+[package]
+name              = "hc-implicit-relationships"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Implicit Relationships:** `/implicit` lists people you talk to a lot who aren't on your friends list.'''
+source    = "Vencord"
+developer = "Dolfies"

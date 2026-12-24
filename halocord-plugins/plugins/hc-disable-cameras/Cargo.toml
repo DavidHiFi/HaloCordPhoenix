@@ -1,0 +1,18 @@
+[package]
+name              = "hc-disable-cameras"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Disable Cameras:** Your camera starts off every time you join a voice channel. Off at first.'''
+source    = "Equicord"
+developer = "Joona"

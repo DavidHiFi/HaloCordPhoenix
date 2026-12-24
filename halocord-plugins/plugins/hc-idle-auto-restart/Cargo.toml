@@ -1,0 +1,18 @@
+[package]
+name              = "hc-idle-auto-restart"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Idle Auto Restart:** Restarts Discord after a stretch with no mouse or keyboard use, but never while you are in voice. Off at first.'''
+source    = "Equicord"
+developer = "SteelTech"

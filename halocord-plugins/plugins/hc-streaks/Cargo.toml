@@ -1,0 +1,21 @@
+[package]
+name              = "hc-streaks"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic   = { workspace = true }
+# Days are read in each person's named zone, and the host only reports its own offset.
+jiff        = { version = "0.2.46", default-features = false, features = [ "std", "tzdb-bundle-always" ] }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Streaks:** Shows a streak next to people you message every day. Off at first.'''
+source    = "Equicord"
+developer = "Moowi"

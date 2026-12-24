@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>HaloCord · Voice preview</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:"Segoe UI",system-ui,sans-serif;color:#fafafa;background:#0d0e13;color-scheme:dark}
+body{margin:0;min-height:100svh;display:grid;place-items:center;padding:22px}
+main{width:min(100%,428px);min-width:0}
+h1{font-size:29px;letter-spacing:-1.2px;margin:0 0 7px}p{font-size:15px;line-height:1.52;color:#bbbcc8;margin:0 0 22px}
+svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:2}
+.call{border:1px solid #41434f;background:#1b1c23;box-shadow:0 14px 40px #04061033;border-radius:20px;overflow:hidden}
+.room,.row,.bottom,button,.pair,.tools,.reset,.out{display:flex;align-items:center}
+.room{gap:10px;font-size:17px;font-weight:650;padding:22px 22px 15px}
+.room svg{color:#b2b5c6}
+.room small{margin-left:auto;color:#b4b7c7;font-size:12px;font-weight:500}
+.row{padding:8px 24px 8px 38px;gap:13px;font-weight:550;font-size:17px;min-height:54px}
+.avatar{height:36px;width:36px;border-radius:50%;display:grid;place-items:center;position:relative;flex:none}
+.avatar svg{height:100%;width:100%;stroke:none}
+.me{background:#aebfff;box-shadow:0 0 0 2px #1b1c23,0 0 0 4px #51d795}
+.friend{background:#ffc988}
+.badges{margin-left:auto;display:flex;gap:6px;color:#ff889b}
+[hidden]{display:none!important}
+.wave{margin-left:auto;display:flex;align-items:center;gap:3px;height:20px}
+.wave i{height:7px;width:3px;border-radius:3px;background:#58d9a1}
+.wave i:nth-child(2){height:13px}.wave i:nth-child(3){height:19px}.wave i:nth-child(4){height:10px}
+.bottom{padding:15px 18px;border-top:1px solid #353740;margin-top:20px;background:#14151b;justify-content:space-between;gap:8px}
+.connected{color:#68e4aa;font-weight:650;font-size:14px;display:flex;align-items:center;gap:6px}
+.connected svg{width:17px;height:17px}
+.tools{gap:6px}.pair{gap:6px}
+button,.normal{border:none;background:none;color:#c7c9d4;justify-content:center;cursor:pointer;font:inherit;padding:0;border-radius:11px}
+button:hover{background:#393d4a;color:white}button:focus-visible{outline:3px solid #a7baff;outline-offset:2px}
+.pair button,.normal{display:grid;place-items:center;width:40px;height:40px;position:relative}
+.pair button{background:#2b2e3a;color:#ced1de}.pair button:hover{background:#404454}
+.pair button[aria-pressed=true]{color:#ff8398;background:#4c2530}
+.normal{cursor:default}
+.out{margin:16px 0;gap:8px}
+#result{font-size:15px;font-weight:600;flex:1}
+.reset{font-size:14px;padding:7px 11px;color:#aebfff}
+.note{font-size:14px;margin:0}
+@media(max-width:405px){body{padding:14px}.bottom{padding:13px}.tools,.pair{gap:4px}.pair button,.normal{width:36px;height:36px}.connected{font-size:13px}.row{padding-left:30px}.connected svg{display:none}}
+@media(max-width:345px){.bottom{flex-wrap:wrap}.connected{width:100%}}
+</style>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></symbol>
+<symbol id="cans" viewBox="0 0 24 24"><path d="M3 16v-4a9 9 0 0 1 18 0v4"/><rect x="3" y="13" width="5" height="8" rx="2"/><rect x="16" y="13" width="5" height="8" rx="2"/></symbol>
+<symbol id="silent" viewBox="0 0 24 24"><path d="M9 10V5a3 3 0 0 1 6 0M15 11v1a3 3 0 0 1-3 3M5 11q0 1.8.8 3M9 17.3A7 7 0 0 0 19 11M12 18v4M9 22h6M2 22 22 2"/></symbol>
+<symbol id="deaf" viewBox="0 0 24 24"><path d="M3 16v-4a9 9 0 0 1 13-8M20 8q1 2 1 4v4M3 16v-1q0-2 2-2h2M2 22 22 2"/><rect x="16" y="13" width="5" height="8" rx="2"/></symbol>
+</defs>
+</svg>
+<main>
+<header><h1>HaloCord voice preview</h1>
+<p>Try Fake Mute and Fake Deafen in a local test call. Nothing connects to Discord or uses your microphone.</p></header>
+<section class="call" aria-label="Local voice preview">
+<div class="room"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14"/></svg>Studio <small>Test call</small></div>
+<div class="row"><span class="avatar friend"><svg viewBox="0 0 36 36"><path fill="#472515" d="M18 2l3 11 9-6-6 9 10 3-10 2 6 9-9-6-3 10-3-10-9 6 6-9-10-2 10-3-6-9 9 6Z"/></svg></span>Sam</div>
+<div class="row"><span class="avatar me"><svg viewBox="0 0 36 36"><ellipse cx="18" cy="18" rx="15" ry="7" transform="rotate(-35 18 18)" stroke="#13225a" stroke-width="4"/></svg></span>You
+<span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+<span class="badges" hidden><svg hidden id="muted"><use href="#silent"/></svg><svg hidden id="deafened"><use href="#deaf"/></svg></span></div>
+<div class="bottom">
+<span class="connected"><svg viewBox="0 0 20 20"><path d="M3 16v-3m5 3V9m5 7V6m5 10V2" stroke-width="3"/></svg>Connected</span>
+<div class="tools">
+<div class="pair">
+<button type="button" id="mute" aria-label="Fake Mute" title="Fake Mute" aria-pressed="false"><svg><use href="#silent"/></svg></button>
+<button type="button" id="deafen" aria-label="Fake Deafen" title="Fake Deafen" aria-pressed="false"><svg><use href="#deaf"/></svg></button>
+</div>
+<span class="normal" role="img" aria-label="Microphone unchanged"><svg><use href="#mic"/></svg></span>
+<span class="normal" role="img" aria-label="Headphones unchanged"><svg><use href="#cans"/></svg></span>
+</div></div></section>
+<div class="out"><span id="result" role="status"></span><button class="reset" type="button">Reset</button></div>
+<p class="note">The two switches change the badges next to You. With auto-mute on, Fake Deafen also switches Fake Mute on and off. The last two icons show the unchanged audio settings in this example.</p>
+</main>
+<script>
+const states = [{"mute":false,"deaf":false,"toggleMute":1,"toggleDeaf":3},{"mute":true,"deaf":false,"toggleMute":0,"toggleDeaf":3},{"mute":true,"deaf":true,"toggleMute":3,"toggleDeaf":0},{"mute":true,"deaf":true,"toggleMute":2,"toggleDeaf":0}];
+const $ = q => document.querySelector(q);
+let current=0;
+function show(i) {
+  current=i;
+  const {mute,deaf}=states[i];
+  $('#mute').setAttribute('aria-pressed',String(Boolean(i&1)));
+  $('#deafen').setAttribute('aria-pressed',String(Boolean(i&2)));
+  $('#muted').toggleAttribute('hidden',!mute);
+  $('#deafened').toggleAttribute('hidden',!deaf);
+  $('.badges').hidden=!(mute||deaf);
+  $('.wave').hidden=mute||deaf;
+  $('#result').textContent=deaf?'Showing muted and deafened':mute?'Showing muted':'No voice badges';
+}
+$('#mute').onclick=()=>show(states[current].toggleMute);
+$('#deafen').onclick=()=>show(states[current].toggleDeaf);
+$('.reset').onclick=()=>show(0);
+show(0);
+</script>
+</html>

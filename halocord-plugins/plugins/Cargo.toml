@@ -1,0 +1,71 @@
+# HaloCord plugins, each built for wasm and packed by plugin-pack.
+# Build them with `cargo hcs build` from the repo root.
+[workspace]
+# Every hc-* folder is a plugin, so a new plugin needs no line here and pull
+# requests never clash on this list. The script plugins below are single .js
+# files, not crates, so they stay out of this workspace and still ship.
+# hc-halo-engine is Linux-only (its library is a .so) and must not be offered
+# or loaded on Windows. Its folder stays in git. hc-stereo-mode's studio
+# button lives in hc-stereo-loader, so that plugin is not offered either.
+# The rest did the same job as a plugin that stays, or as one built into HaloCord.
+# Installed copies keep working. CHANGELOG.md names what replaces each one.
+members  = ["hc-*"]
+exclude  = [
+    "hc-auto-deco",
+    "hc-break-reminder",
+    "hc-camera-sounds",
+    "hc-decibel-limiter",
+    "hc-deck",
+    "hc-disable-cameras",
+    "hc-fake-connections",
+    "hc-fake-dms",
+    "hc-follow-me",
+    "hc-grammar",
+    "hc-halo-engine",
+    "hc-halo-music-link",
+    "hc-halo-staff-tag",
+    "hc-ignore-activities",
+    "hc-ignore-calls",
+    "hc-irc-colors",
+    "hc-leash",
+    "hc-message-notifier",
+    "hc-more-react",
+    "hc-mute-unmute-servers",
+    "hc-ping-notifications",
+    "hc-ping-under-name",
+    "hc-polish-wording",
+    "hc-preview-message",
+    "hc-purge-messages",
+    "hc-relationship-notifier",
+    "hc-reveal-all-spoilers",
+    "hc-send-timestamps",
+    "hc-show-badges-in-chat",
+    "hc-show-roles-in-chat",
+    "hc-show-timeout-duration",
+    "hc-silent-typing",
+    "hc-spotify-controls",
+    "hc-stereo-mode",
+    "hc-sticker-blocker",
+    "hc-super-reaction-tweaks",
+    "hc-time-alog",
+    "hc-time-delete",
+    "hc-write-upper-case",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "EUPL-1.2"
+publish = false
+
+[workspace.dependencies]
+hcs-logic   = { path = "../crates/hcs-logic" }
+# Pinned to a commit of this repository (tag `plugin-sdk`); `cargo hcs build` uses plugin-pack from the same one.
+sunbird-sdk = { git = "https://github.com/DavidHiFi/HaloCordPhoenix", rev = "801b5c0cab2ce4bfc9b5ef26d86707da17fe0e48" }
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "z"
+panic         = "abort"
+strip         = true

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-one-ping-per-dm"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Notifications"
+blurb   = '''**One Ping Per DM:** Several unread messages in a row in one DM make one sound. Reading the DM starts it over. Off at first.'''
+source    = "Vencord"
+developer = "ProffDea"

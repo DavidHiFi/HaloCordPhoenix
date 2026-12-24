@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HaloCord keys</title>
+<style>
+  :root {
+    --base: #1e1e2e; --mantle: #181825; --surface0: #313244; --surface1: #45475a;
+    --overlay0: #6c7086; --subtext0: #a6adc8; --text: #cdd6f4;
+    --blue: #89b4fa; --mauve: #cba6f7; --red: #f38ba8; --green: #a6e3a1; --yellow: #f9e2af;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--mantle); color: var(--text); font: 12px/1.45 'Segoe UI', sans-serif; }
+  body { padding: 10px 12px 16px; }
+  h2 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--subtext0); margin: 14px 0 6px; font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--base); border: 1px solid var(--surface0); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--yellow); flex: none; }
+  .dot.on { background: var(--green); }
+  .why { margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: var(--base); border: 1px dashed var(--surface1); color: var(--subtext0); }
+  .row { display: grid; grid-template-columns: 1fr; gap: 3px; padding: 7px 0; border-bottom: 1px solid var(--surface0); }
+  .row label { font-weight: 600; }
+  .row small { color: var(--overlay0); }
+  input[type=text], input[type=number] {
+    width: 100%; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--surface1);
+    background: var(--base); color: var(--text); font: inherit; transition: border-color .15s;
+  }
+  input:hover { border-color: var(--overlay0); }
+  input:focus { outline: none; border-color: var(--mauve); }
+  input[type=checkbox] { accent-color: var(--mauve); width: 15px; height: 15px; margin: 0 6px 0 0; vertical-align: -3px; }
+  .buttons { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button {
+    padding: 6px 12px; border-radius: 8px; border: 1px solid var(--surface1); background: var(--surface0);
+    color: var(--text); font: inherit; cursor: pointer; transition: background .15s, border-color .15s;
+  }
+  button:hover { background: var(--surface1); border-color: var(--overlay0); }
+  button:active { background: var(--base); }
+  button.primary { border-color: var(--mauve); }
+  .muted { color: var(--overlay0); }
+  .bad { color: var(--red); }
+</style>
+</head>
+<body>
+  <div class="status"><span class="dot" id="dot"></span><span id="line">Waiting for the plugin…</span></div>
+  <div class="why" id="why" hidden></div>
+
+  <div id="keyBlock" hidden>
+    <h2>This key</h2>
+    <div class="row">
+      <label><input type="checkbox" id="ownPictures">Use my own pictures</label>
+      <small>Keep the pictures set on this key and only switch between them. Off draws the plugin's pictures.</small>
+    </div>
+  </div>
+
+  <h2>All HaloCord keys</h2>
+  <div id="fields"></div>
+  <div class="buttons">
+    <button class="primary" id="save">Save</button>
+    <button id="reset" title="Put every setting above back to its default">Reset to defaults</button>
+    <button id="refresh" title="Ask HaloCord to read the call and screens again">Refresh from HaloCord</button>
+  </div>
+  <p class="muted" id="foot"></p>
+
+<script>
+(function () {
+  'use strict';
+  var socket = null, uuid = '', action = '', keySettings = {}, described = false, last = null;
+  var $ = function (id) { return document.getElementById(id); };
+
+  function send(event, payload) {
+    if (socket && socket.readyState === 1) socket.send(JSON.stringify({ event: event, action: action, context: uuid, payload: payload }));
+  }
+
+  function buildFields(status) {
+    var box = $('fields');
+    box.textContent = '';
+    status.describe.forEach(function (item) {
+      var name = item[0], value = status.config[name], row = document.createElement('div');
+      row.className = 'row';
+      var input = document.createElement('input');
+      input.id = 'f-' + name;
+      input.addEventListener('input', function () { input.dataset.edited = '1'; });
+      var label = document.createElement('label');
+      if (typeof status.defaults[name] === 'boolean') {
+        input.type = 'checkbox';
+        input.checked = !!value;
+        label.appendChild(input);
+        label.appendChild(document.createTextNode(item[1]));
+      } else {
+        input.type = typeof status.defaults[name] === 'number' ? 'number' : 'text';
+        input.value = value;
+        label.htmlFor = input.id;
+        label.textContent = item[1];
+      }
+      var small = document.createElement('small');
+      small.textContent = item[2] + ' Default: ' + status.defaults[name] + '.';
+      row.appendChild(label);
+      if (input.type !== 'checkbox') row.appendChild(input);
+      row.appendChild(small);
+      box.appendChild(row);
+    });
+    described = true;
+  }
+
+  function fillFields(status) {
+    status.describe.forEach(function (item) {
+      var input = $('f-' + item[0]);
+      if (!input || input === document.activeElement) return;
+      if (input.dataset.edited) {
+        var current = input.type === 'checkbox' ? input.checked : input.value;
+        if (String(current) !== String(status.config[item[0]])) return;
+        delete input.dataset.edited;
+      }
+      if (input.type === 'checkbox') input.checked = !!status.config[item[0]];
+      else input.value = status.config[item[0]];
+    });
+  }
+
+  function show(status) {
+    last = status;
+    if (!described) buildFields(status); else fillFields(status);
+    $('dot').className = 'dot' + (status.connected ? ' on' : '');
+    var line;
+    if (status.clientError) line = status.clientError;
+    else if (status.listenError) line = 'The bridge could not start: ' + status.listenError;
+    else if (status.connected) line = 'Client ' + status.config.profile + ' connected' + (status.sunbirdVersion ? ' (hc-deck ' + status.sunbirdVersion + ')' : '') + '.';
+    else line = 'Open client ' + status.config.profile + ' in HaloCord and enable Deck.';
+    $('line').textContent = line;
+    $('line').className = status.listenError || status.clientError ? 'bad' : '';
+    var why = status.key && status.key.why;
+    $('why').hidden = !why;
+    $('why').textContent = why ? 'This key cannot work right now: ' + why : '';
+    $('keyBlock').hidden = !(status.key && status.key.picture);
+    $('foot').textContent = 'Plugin ' + status.version + ' on 127.0.0.1:' + (status.listening || status.config.port) +
+      '. ' + status.stats.presses + ' presses, ' + status.stats.failed + ' failed, ' + status.stats.refused + ' requests refused.';
+  }
+
+  function collect() {
+    var out = {};
+    if (!last) return out;
+    last.describe.forEach(function (item) {
+      var input = $('f-' + item[0]);
+      if (!input) return;
+      out[item[0]] = input.type === 'checkbox' ? input.checked : input.value;
+    });
+    return out;
+  }
+
+  $('save').addEventListener('click', function () { send('sendToPlugin', { type: 'save', settings: collect() }); });
+  $('reset').addEventListener('click', function () {
+    if (last) last.describe.forEach(function (item) { delete $('f-' + item[0]).dataset.edited; });
+    send('sendToPlugin', { type: 'reset' });
+  });
+  $('refresh').addEventListener('click', function () { send('sendToPlugin', { type: 'refresh' }); });
+  $('ownPictures').addEventListener('change', function () {
+    keySettings.ownPictures = $('ownPictures').checked;
+    send('setSettings', keySettings);
+  });
+
+  window.connectElgatoStreamDeckSocket = function (port, inUuid, registerEvent, info, actionInfo) {
+    uuid = inUuid;
+    try {
+      var parsed = JSON.parse(actionInfo);
+      action = parsed.action;
+      keySettings = (parsed.payload && parsed.payload.settings) || {};
+    } catch (e) { keySettings = {}; }
+    $('ownPictures').checked = keySettings.ownPictures !== false;
+    socket = new WebSocket('ws://127.0.0.1:' + port);
+    socket.onopen = function () {
+      socket.send(JSON.stringify({ event: registerEvent, uuid: uuid }));
+      send('sendToPlugin', { type: 'status' });
+    };
+    socket.onmessage = function (event) {
+      var message;
+      try { message = JSON.parse(event.data); } catch (e) { return; }
+      if (message.event === 'sendToPropertyInspector' && message.payload && message.payload.type === 'status') show(message.payload);
+      if (message.event === 'didReceiveSettings') {
+        keySettings = (message.payload && message.payload.settings) || {};
+        $('ownPictures').checked = keySettings.ownPictures !== false;
+      }
+    };
+    setInterval(function () { send('sendToPlugin', { type: 'status' }); }, 2000);
+  };
+})();
+</script>
+</body>
+</html>

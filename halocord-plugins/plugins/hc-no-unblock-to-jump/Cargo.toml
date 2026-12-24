@@ -1,0 +1,18 @@
+[package]
+name              = "hc-no-unblock-to-jump"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**No Unblock to Jump:** Jump to a message by its link, or to the message a reply answers, without unblocking anyone.'''
+source    = "Vencord"
+developer = "rini"

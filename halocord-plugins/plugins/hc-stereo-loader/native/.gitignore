@@ -1,0 +1,2 @@
+# The hook DLL build-native.ps1 copies here before compiling this crate.
+vendor/

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-send-timestamps"
+version           = "0.1.3"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Send Timestamps:** Turns a time in backticks into a Discord timestamp as you send it, and adds a date picker button to the message box.'''
+source    = "Vencord"
+developer = "Ven"

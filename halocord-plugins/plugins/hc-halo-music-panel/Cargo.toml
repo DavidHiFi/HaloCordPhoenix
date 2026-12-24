@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-music-panel"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section   = "Account tools"
+blurb     = '''**Music Controls:** Your desktop music player above your account, and a ping and memory line. Needs HaloBridge's helper.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

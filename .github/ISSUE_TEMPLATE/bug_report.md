@@ -3,7 +3,7 @@ name: Windows bug report
 about: Report trouble installing, updating, opening or running HaloCord on Windows.
 ---
 
-Search [existing issues](https://github.com/DavidHiFi/HaloCordPhoenix/issues?q=is%3Aissue) first. If one matches, add any new details there. Use the [plugin issue tracker](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/issues) for problems limited to one plugin.
+Search [existing issues](https://github.com/DavidHiFi/HaloCordPhoenix/issues?q=is%3Aissue) first. If one matches, add any new details there. For a problem with one plugin, use the **Plugin bug** form.
 
 GitHub issues are public. Share only relevant excerpts. Remove usernames, personal paths, tokens, private messages and account details. Keep full logs, profile folders and crash dumps private.
 

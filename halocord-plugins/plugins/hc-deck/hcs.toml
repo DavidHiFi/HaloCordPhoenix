@@ -1,0 +1,6 @@
+# Read by `cargo hcs readme`. hc-deck is a script plugin, so it has no Cargo.toml.
+[hcs]
+section = "Stream Deck"
+blurb   = '''**Stream Deck Keys:** Mute, deafen, camera, screen share and push to talk keys for Stream Deck. [Setup guide](streamdeck/README.md).'''
+source    = "HaloCord"
+developer = "DavidHiFi"

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-plain-folder-icon"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Look"
+blurb   = '''**Plain Folder Icon:** Shows a plain folder picture on server folders instead of four tiny icons.'''
+source    = "Vencord"
+developer = "botato"

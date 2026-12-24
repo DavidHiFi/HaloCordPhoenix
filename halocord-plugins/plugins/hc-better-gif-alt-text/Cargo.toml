@@ -1,0 +1,18 @@
+[package]
+name              = "hc-better-gif-alt-text"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Better GIF Alt Text:** A GIF's alt text says what is in it, taken from its file name, in place of plain "GIF". On at first.'''
+source    = "Vencord"
+developer = "Ven"

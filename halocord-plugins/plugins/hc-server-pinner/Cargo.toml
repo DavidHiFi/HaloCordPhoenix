@@ -1,0 +1,18 @@
+[package]
+name              = "hc-server-pinner"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Server Pinner:** Pin or unpin a server from its right-click menu. The list is kept for the server category the original planned.'''
+source    = "TestCord"
+developer = "Bash, x2b"

@@ -46,7 +46,13 @@ use crate::{
 pub(crate) const INDEX_LIMIT: usize = 1 << 20;
 /// HaloCord's own catalogue, which every install follows.
 pub const HALOCORD: &str =
-   "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json";
+   "https://raw.githubusercontent.com/DavidHiFi/HaloCordPhoenix/catalog/index.json";
+/// Where the catalogue was before it moved into HaloCord's own repository.
+/// Older installs have these in their files; they all mean [`HALOCORD`].
+const MOVED: [&str; 2] = [
+   "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Discord-Phoenix/catalog/index.json",
+   "https://raw.githubusercontent.com/DavidHiFi/HaloCord-Sunbird/catalog/index.json",
+];
 const LIST_FILE: &str = "repos.json";
 pub(crate) const SOURCES_FILE: &str = "plugin-sources.json";
 
@@ -258,7 +264,9 @@ pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(
 /// Older versions had the user add HaloCord's own, so it may be there too.
 fn read_list(path: &Path) -> Vec<String> {
    let mut urls = read_json::<Vec<String>>(path);
-   urls.retain(|url| url.starts_with("https://") && url != HALOCORD);
+   urls.retain(|url| {
+      url.starts_with("https://") && url != HALOCORD && !MOVED.contains(&url.as_str())
+   });
    urls.dedup();
    urls
 }
@@ -384,6 +392,18 @@ pub fn find(repo: &str, name: &str) -> Option<Listed> {
 /// Each plugin installed from a repository, with that repository's index.
 pub type Sources = BTreeMap<String, String>;
 
+/// The sources `path` records, with the catalogue's old addresses brought up
+/// to date so those plugins keep updating.
+pub(crate) fn read_sources(path: &Path) -> Sources {
+   let mut sources = read_json::<Sources>(path);
+   for url in sources.values_mut() {
+      if MOVED.contains(&url.as_str()) {
+         HALOCORD.clone_into(url);
+      }
+   }
+   sources
+}
+
 /// Read from `plugin-sources.json` once the runtime started.
 static SOURCES: Mutex<Option<Sources>> = Mutex::new(None);
 
@@ -391,7 +411,7 @@ fn sources_lock() -> Option<(MutexGuard<'static, Option<Sources>>, PathBuf)> {
    let path = home_file(SOURCES_FILE)?;
    let mut guard = SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
    if guard.is_none() {
-      *guard = Some(read_json(&path));
+      *guard = Some(read_sources(&path));
    }
    Some((guard, path))
 }
@@ -709,7 +729,14 @@ mod tests {
       std::fs::create_dir_all(&dir).unwrap();
       let list = dir.join(LIST_FILE);
       assert_eq!(read_list(&list), Vec::<String>::new());
-      write_json(&list, &[HALOCORD, INDEX, "http://example.com/old.json"]).unwrap();
+      write_json(&list, &[
+         HALOCORD,
+         MOVED[0],
+         INDEX,
+         MOVED[1],
+         "http://example.com/old.json",
+      ])
+      .unwrap();
       assert_eq!(read_list(&list), [INDEX]);
       std::fs::write(&list, b"not json").unwrap();
       assert_eq!(read_list(&list), Vec::<String>::new());
@@ -718,7 +745,15 @@ mod tests {
       let mut map = BTreeMap::new();
       map.insert("pin-dms".to_owned(), INDEX.to_owned());
       write_json(&sources, &map).unwrap();
-      assert_eq!(read_json::<Sources>(&sources), map);
+      assert_eq!(read_sources(&sources), map);
+      for (name, url) in ["hc-a", "hc-b"].into_iter().zip(MOVED) {
+         map.insert(name.to_owned(), url.to_owned());
+      }
+      write_json(&sources, &map).unwrap();
+      let read = read_sources(&sources);
+      assert_eq!(read["pin-dms"], INDEX);
+      assert_eq!(read["hc-a"], HALOCORD);
+      assert_eq!(read["hc-b"], HALOCORD);
       std::fs::remove_dir_all(dir).unwrap();
    }
 

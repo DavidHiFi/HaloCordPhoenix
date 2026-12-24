@@ -1,0 +1,19 @@
+[package]
+name              = "hc-realtime-timestamps"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Realtime Timestamps:** Shows the exact second each message was sent. Off at first.'''
+source    = "TestCord"
+developer = "Nightcord"

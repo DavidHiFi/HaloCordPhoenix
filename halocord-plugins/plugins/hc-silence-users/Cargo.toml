@@ -1,0 +1,18 @@
+[package]
+name              = "hc-silence-users"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Notifications"
+blurb   = '''**Silence Users:** Stops chosen people's mentions from pinging you. Off at first.'''
+source    = "Equicord"
+developer = "dka"

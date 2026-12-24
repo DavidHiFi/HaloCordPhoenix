@@ -1,0 +1,22 @@
+[package]
+name        = "hc-force-mono-native"
+description = "Native library behind Force Mono and Stereo Guard: reads and centres incoming voice as Discord decodes it"
+version     = "0.1.0"
+edition     = "2024"
+license     = "EUPL-1.2"
+publish     = false
+
+# Built for the host (x86-64 Windows), not wasm, so it stays out of the plugin workspace. Build it
+# from the repo root with `plugins/hc-force-mono/build-native.ps1`.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib", "rlib" ]
+path       = "src/lib.rs"
+
+# Panics unwind: Discord's own may pass through the detours on their way to its handler.
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = 3
+strip         = true

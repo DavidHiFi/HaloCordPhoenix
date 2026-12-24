@@ -1,0 +1,18 @@
+[package]
+name              = "hc-better-invites"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Better Invites:** Shows who sent an invite and when it runs out, and lets you peek at the server first. Off at first.'''
+source    = "Equicord"
+developer = "i am me"

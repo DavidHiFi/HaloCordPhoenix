@@ -1,0 +1,18 @@
+[package]
+name              = "hc-bulk-friend-remove"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Bulk Friend Remove:** Tick friends from a list and remove them all at once. Off at first.'''
+source    = "TestCord"
+developer = "Nightcord"

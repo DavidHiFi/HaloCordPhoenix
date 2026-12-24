@@ -1,0 +1,767 @@
+# Changelog
+
+## Unreleased
+
+- **Jellyfin RPC:** security fix. The cover link in your status carried your Jellyfin API key, so anyone who could see your status could read it. The link no longer has it. If you used this plugin, delete that key in Jellyfin and make a new one.
+- **AudioBookShelf RPC:** security fix. The cover link in your status carried your AudioBookShelf token, so anyone who could see your status could read it. The link no longer has it. If you used this plugin, replace that token on your server.
+- **Self Destruct:** now does the jobs of Time Alog and Time Delete too, with their marker settings and the clock button in the header.
+- **Song Link:** now includes `/musiclink` from Music Link.
+- **Mute All Servers:** now also unmutes every server and mutes or unmutes private chats, from the server menu or with `/muteall`, `/unmuteall`, `/muteprivate` and `/unmuteprivate`.
+- **Webcam Start Notifier:** now has a banner switch and the chime from Camera Sounds, with its own volume.
+- **Message Tags:** its command is now `/messagetags`, because Custom Commands already uses `/tags`. A name you chose yourself stays.
+- **Fewer duplicates:** 27 plugins that did the same job as another one are no longer offered. Copies you already installed keep working.
+   - Time Alog and Time Delete: use Self Destruct.
+   - Music Link: use Song Link.
+   - Mute Unmute Servers: use Mute All Servers.
+   - Camera Sounds: use Webcam Start Notifier.
+   - Staff Tag: use More User Tags.
+   - Leash and Follow Me: use Hook.
+   - AutoDeco: use Leave When They Join.
+   - Purge Messages: use Message Cleaner.
+   - Grammar, Polish Wording and Write Upper Case: use OpSec.
+   - Ping Notifications: use Toast Notifications.
+   - Message Notifier: use Notify User Changes.
+   - Disable Cameras: use Voice Guards.
+   - Spotify Controls: use Music Controls.
+   - Fake DMs, the older of the two with that name: use the one with the button beside the message box.
+   - Fake Connections: use Disguise.
+   - Decibel Limiter: use MicSpamGuard.
+   - Break Reminder: use Wellbeing.
+   - More React, Super Reactions, Send Timestamps, Show Timeout Duration, Relationship Notifier and Silent Typing: HaloCord has these built in.
+- Plugin settings and messages now say HaloCord everywhere.
+- Enable both Fake DMs plugins together. The second one to load uses `/halodm` for the version with sender and time options or `/localdm` for the simpler version.
+- When both message cleaners are on, the first keeps `/purge`. The other uses `/purgemessages` for Purge Messages or `/cleanmessages` for Message Cleaner. `/stoppurge` stops Message Cleaner only.
+- **Halo Engine:** no longer offered or loaded on Windows. The source stays in the tree. Its library is Linux-only.
+- **Stereo Mode:** no longer a separate plugin. The studio profile button is Stereo Loader's Show Stereo Mode button.
+- Character Counter counts emoji like Discord and shows an existing draft when enabled.
+- Better Formatting handles reversed selections, mixed quotes, lists and code blocks, and leaves a changed draft alone.
+- Copy Media Link can copy one file from several and copy a standalone web link.
+- Normalize Links adds a stable message link action for servers and DMs and respects the old domain setting.
+- Send Timestamps matches TestCord shortcuts at midnight and daylight saving changes and keeps the picker open if insertion fails.
+- **Pin DMs:** Open `/pinned` to browse your conversations or use `/pinned action:list` for links. Create a category with `/pinned action:create category:Friends`, then right-click a person and choose **Pin DM to category**. Existing pins carry over. Each account has its own groups.
+- **User Notes:** Browse and edit your saved notes in Notes Data from the channel toolbar or account panel. Use `/notes` to open the same search without putting note text in notifications.
+- Mini Games now saves background changes at most once a minute during normal chat. Starting a game and choosing a sealed move still save immediately.
+- Ping Notifications reads channel names and mute settings together, respects expired mutes and clears saved lookups on account changes. If mute settings are unavailable, **Skip muted and blocked** keeps previews private. The two notification plugins now wait half a second before retrying a missing channel lookup.
+- Reorder pinned conversations and manage group DMs with the pinned command.
+- Choose from 58 code block languages and customise the formatting controls. Invalid dates no longer insert the current time.
+- Copy the destination of a labelled link, choose a sticker from a forwarded message and mention someone in the right conversation.
+- Keep each account’s character limit separate and skip repeated picker updates.
+- No Masked URL Paste recognises mixed-case links and respects the trim setting.
+- No Bullet Points handles tabs and repeated spaces. Fix Codeblock Gap handles Windows line breaks and protects Markdown structure.
+- Copy Status URLs keeps button positions and applies filters to cached activities immediately.
+- Copy Sticker Link adds Open Sticker Link, handles forwarded stickers and preserves animation on sized images.
+- See the filename before copying a media link, including attachments in forwarded messages. Quick Mention keeps its menu entry when a rename fails.
+- Search accented channel names and jump to the right conversation from filtered drafts.
+- Preserve Unicode text when splitting messages. Formatting respects code and escapes, and the character counter reuses its count when the cursor moves.
+- Set timestamps at insertion time, keep surrounding text intact when normalising links and avoid duplicate reminders.
+- Respect muted chats and limit bursts of notifications across banners and small notes.
+- **Fake Voice:** you now see yourself as others do. HaloCord shows Discord's own muted and deafened icons on your row and call tile, and your tile no longer lights up while you look muted. The extra badges the plugin drew over your tile are gone. Needs the newest HaloCord loader.
+- **Halo Calls:** animated banners play while you point at a call tile. A new Play animated banners setting can keep them moving or still. Needs the newest HaloCord loader.
+Removed 41 plugins from the catalogue and revised the remaining shared ports. Existing local installs are unchanged.
+- **HaloCord Deck and Fake Voice:** fake mute and fake deafen now have one switch. A Stream Deck press turns on the Fake Voice button too, and a Fake Voice button press shows on the keys. Without Fake Voice the keys fake on their own as before.
+- **Voice Buttons 0.3.3:** your own row now shows how the server lists you, so fake mute and fake deafen stay red after a stream starts or stops. It used to repaint from this device's real mic and lose them. It no longer asks Discord for your own voice state, which Discord only answers for bots.
+- **Auto Theme Switcher:** asks for a HaloCord loader new enough to read Windows light or dark mode, so a slightly older one no longer fails to load it.
+- **Moyai:** asks for a HaloCord loader new enough to have the background check, so a slightly older one no longer fails to load it.
+- **Ping Under Name:** the ping now sits under your name as plain text drawn by the client itself, so the readout no longer lands at the top-left of the sidebar. The signal icon beside Voice Connected now stays put: hiding it is a switch, off by default, since the hide did not hold on every redraw and made the icon come and go.
+- **Auto Theme Switcher:** a new Follow Windows light or dark mode setting switches with Windows instead of by the clock, checked every 30 seconds. Needs the newest HaloCord loader.
+- **Click To Unmute:** the toast now names the person you muted or unmuted, as the original did.
+- **Add Attachments:** an Add Attachments row on your own messages' right-click menu opens a file picker and adds the files, as the original's message button did. The picker needs the newest HaloCord loader; on older ones the row points you to /addfiles.
+- **More User Tags:** tags now show in voice channels too, with an In voice channels setting to turn them off there.
+- **Stream Proof:** a new Black out your stream setting (on by default) keeps HaloCord out of screenshots and screen shares while the shield is up.
+- **Moyai:** two settings from the original are back. Quality picks the Normal MP3 boom (the default) or the HD WAV. Boom while Discord is in the background (on by default) can keep it quiet when another window is in front. Needs the newest HaloCord loader.
+- **Quest Completer:** video quests now move on every quarter second, as the original did, so the progress bar runs smoothly.
+- **Fake Voice:** the fake mute and deafen buttons use Discord's own slashed mic and headset, and turn red like a real mute while on. With the account buttons above your name, they still sit beside the real mic and headset (needs the next Sunbird).
+- **Fake Voice:** the extra badges on your own row and tile and the Fakes button are off by default. Turn them on in settings.
+- **Jump To:** On a server message, the rows now jump to that person's first or last message in the channel, like the original. Rows read Jump To, First Message and Last Message.
+- **Last Active:** Rows read Your Last Message and User's Last Message, and the no-result message matches the original.
+- **Quest Completer:** now matches the original Questify: a new-quest banner and sound, an excluded-quest banner and sound, the right-click style menu on the quest button (Show Quests, Mark All Ignored, Reset Ignored List, Queue All Quests, Clear Quest Queue, pause auto-enrollment or processing, Fetch Quests, Choose Counted Types), the quest button indicator setting, counted quest types, a quest list with live progress bars, resume after restart, and the original fetch rate limits.
+- **Halo Hidden Things:** the allowed users and roles setting now uses the original's name and wording.
+- **Silent Typing:** now matches HaloCord's original: all its settings, the keyboard button by the chat box, the /silent-typing command, and typing still shows where you are in voice or just sent a message if you pick that.
+- **Song Link:** your country setting now uses the original's name, so a saved country carries over.
+- **Spotify Activity Toggle:** the Next to Mute/Deafen spot now saves as the original's value, so a saved spot carries over.
+- **Temp Mail:** checks for new mail every 15 seconds by default, as the original does.
+- **Toast Notifications:** the DM, group, friend, ignore and always-notify settings now use the original's names, so saved choices carry over.
+- **Toggle Video Bind:** the default key is now Ctrl+Shift+X under the original's key name, so a saved bind carries over.
+- **Voice Fake Detector:** adds the original's Show in voice channels switch.
+- **Volume Booster:** adds the original's Reset volume row to a person's menu, which puts their volume back to 100%.
+- **Zero Width Sanitizer:** adds the original's Verbose logs switch.
+- **Ignore Calls:** Temporarily Ignore Calls (until Discord restarts) and Permanently Ignore Calls rows like the original, and the typed id list now uses the original's permanentlyIgnoredUsers name.
+- **IRC Colors:** Settings use the original's names (applyColorOnlyInDms, memberListColors) and wording.
+- **Ignore Activities:** The log setting says HaloCord console.
+- **Leave All Groups:** Original settings (confirmBeforeLeave, delayBetweenLeaves up to 2000 ms, showNotifications on at first, debugMode), a row on user menus too, and the original's messages.
+- **Keyboard Sounds:** The delete click now loads (it asked for a file name that does not exist).
+- **HaloCord wording:** Halo Fake DMs, Halo Fake Friends, Better GIF Load, Fix Images Quality, GPU Binder, Image Zoom, Halo Calls, Halo Keybinds and GitHub Repos now say HaloCord instead of Sunbird or Phoenix in their settings, toasts and errors.
+- **Search Utility:** the engine, custom link and Urban Dictionary count settings now use the original's names and wording, so saved choices carry over.
+- **Self Destruct:** adds the original's Button location choice (chat bar, header bar or off) and remembers whether it is on.
+- **Share VC Ban:** adds the original's on/off switch, names the menu row Share Ban Permission, hides it on your own name and only shows notes when Say what happens is on.
+- **GIF Maker:** Max width and Max height are now free numbers (1024 by 576 at first), like the original's settings.
+- **GIF Transfer:** Export, Import and Verify buttons in the GIF picker, a /gifverify check, a wait between imports and automatic slow-down on rate limits, like the original.
+- **Fake Voice:** Setting names now match the original (fakeCam, muteKeybind, deafenKeybind, slashCommands).
+- **Force Mono:** Show button setting, like the original, so the button next to mute and deafen can be hidden.
+- **Voice VU Meters:** reports its real version again, 0.4.2, where the plugin list showed 0.4.0.
+- **Calendar:** weeks start on Sunday, times use the 12-hour clock and notes have no reminder unless you set one, as in the original.
+- **Channel Gallery:** loads two pages at first, as in the original.
+- **ChatGPT:** uses the original instructions and tells you when the answer is ready.
+- **Chinese Whispers:** goes through as many languages as it can by default, like the original.
+- **Stereo Guard:** asks the voice engine who owns each stream far less often in calls with a screen share, backing off to once a minute for the same people, and reads its settings once instead of several times a second. Lower CPU use in voice.
+- **Custom RPC:** a closed activity socket no longer logs every 2 seconds or gives up after a minute. Tries back off to once a minute, each reason is logged once, the activity comes back by itself, and the toast names the real cause.
+- **DM Read Receipt, Message Fetch Timer, New User Indicator, Plain Folder Icon, Pin Icon, Unread Count Badge, Custom User Colors:** default colours are Catppuccin Mocha instead of Discord's stock colours, and their settings say colour.
+- **Nyaaa:** the Edits setting from the original is back, so edited messages turn into nya speak too (on by default, like TestCord).
+- **OpSec:** the original's Autocorrect master switch is back (on by default).
+- **More Commands:** uwuify every message now also covers edits, as in Equicord.
+- **Anti Move:** works like the original AntiMoveDeco again: a button on your account panel turns the protection on while you are in a voice channel, and it starts off.
+- **Antilog Premium:** the delete methods use the original's names.
+- **Better GIF Load:** GIF quality is High, Low or Horrible like the original, and starts on High.
+- **Boost Counts:** the list is called Boosters, as in the original.
+- **Copy Profile Colors:** adds the original's Copy Server Profile Colors row in servers, and uses the original's messages.
+- **Download All Attachments:** now saves each file, asking where, like the original. Open and Copy are still there.
+- **Add Attachments:** uses the original's messages when a message is full and after adding files.
+- **Message Click Actions:** single, double and triple clicks, each with its own action and key, plus reactions, quotes, pins, threads and the timing settings from the original. Needs the new Sunbird loader.
+- **Message Notifier:** new plugin. Picks people by id; a banner with a Jump button shows when one of them sends a message in a channel you are not reading. Needs the new Sunbird loader for the Jump button.
+- **Message Reminders:** new plugin. A Remind me submenu on every message (30 minutes, 1 hour, 3 hours, this evening, tomorrow morning), a banner with a Jump button when it is due, and /reminders to list, jump to or cancel them. The original opened its list from the Toolbox; here it is /reminders. Needs the new Sunbird loader for the Jump button.
+- **Panel Layout:** new plugin that moves, sizes, orders, hides and colours the account area's buttons, from TestCord's PanelLayout. Defaults are the owner's old settings.
+- **Voice VU Meters:** The frame rate setting is now called Readings per second. It sets how often levels are read; with the new Sunbird build the bars move at your screen's refresh rate whatever it is set to.
+- **Custom User Colors:** a new Colour the name shape, now the default, colours the person's name above their messages in place of drawing a dot after it. The lists still draw a dot there. With Inside servers off, the colour now follows you as you move between DMs and servers.
+- **Event Logs:** new plugin from TestCord's EventLogs. Logs pings, edits (with the new text), deletions (who, where and when, never the deleted text), voice joins, leaves, moves, mutes, cameras and streams, friend adds, removes, requests and blocks, and member joins, leaves, bans and timeouts where Discord sends them. The viewer filters by kind and server, searches, pages 40 at a time, goes to the message, copies ids and saves the view as a text file. The title bar button counts unread pings and friend changes; opening a channel marks its entries read. Open Profile has no hook in this client yet.
+- **Force Role Color:** new plugin from TestCord's ForceRoleColor. Your name above your messages takes the colour you set, in place of your role colour, with a switch to keep it to DMs and group chats. It needs Sunbird's author name tint. The member list, member search and gradient colours have no hook in this client yet.
+- **GIF Maker:** new Height setting (default 576) so tall pictures are scaled down too, like the original's auto-fit height. The width cap still applies.
+- **GIF Maker:** Width now also offers 1024, the original's largest default.
+- **Better GIF Alt Text:** new plugin from Vencord's BetterGifAltText. GIF attachments and GIF embeds with no description get one from the file name, as "GIF - happy cat dance", in new messages and in loaded history, search and pins. Only this device sees it.
+- **Better Gif Picker:** new plugin that opens the GIF picker on your favourites.
+- **Block Krisp:** new plugin that stops Discord loading Krisp (applies at the next start).
+- **Camera Sounds:** new plugin, back from HaloCord for Yapfast. Plays its own rising chime for a camera turning on and a falling one for off, with a volume, DM and server switches, and a switch to skip your own camera. Discord's own stream sounds cannot be played from a plugin.
+- **Copy Emoji Markdown:** new plugin that copies a message's custom emojis as markdown.
+- **Custom Idle:** new plugin that sets the idle timeout and can hold you idle until you come back.
+- **Custom Send Warnings:** new plugin from TestCord's CustomSendWarnings. Each rule is a line of words or a /pattern/ and an optional warning. A matching message is held and a box asks before it goes. Send anyway posts it as plain text; Cancel copies it so nothing is lost. This client has no @everyone or token warning of its own, so the switches that turned those off are not needed.
+- **Custom Status Timeouts:** new plugin with more status timeout choices, from a clock button by mute and deafen.
+- **Declutter:** new plugin from Equicord's Declutter. Profile flair is taken out of user data on this device as it arrives and as messages, search, pins and profiles load, each with its own switch, plus a Keep mine switch. The boost bar above the channel list is switched off. Shop, Quests, Gift, Orbs and tooltips use the client's hide switch. Library, Family Center, billing settings, emoji picker categories, the Mute menus, popout badges, the invisible warning and always showing usernames have no hook in this client yet.
+- **Draft Navigator:** new plugin that lists and searches your unsent drafts.
+- **Edit Users:** new plugin from Vencord's EditUsers. Names show at once through the local rename. Pronouns, banner colour, the App, Official, Server or no tag, and the nickname, avatar and banner switches are rewritten on this device as user data arrives and as messages, search, pins and profiles load. The edits are kept as one line per person, which doubles as a backup. Avatar and banner pictures from a link, decorations and the Original Poster tag have no hook in this client yet; username colour is Custom User Colors.
+- **Exit Sounds:** new plugin from Equicord's ExitSounds. `/leavevoice` sends the sound while you are still in the channel, then leaves; no sound while deafened, and every path still leaves. The disconnect button leaves without a sound: holding it safely needs a send-later hook Sunbird lacks.
+- **Fast Ping:** new plugin that turns a selected user ID in the chat box into a mention.
+- **Friends In Voice:** new plugin listing friends in voice with one-press Join.
+- **Gateway Logger:** new plugin that logs gateway events to the Sunbird log.
+- **Questify:** new plugin. Sort, colour, hide and ignore quests on the Quests page, and turn off quest promos. Off at first.
+- **Hide Messages:** new plugin. A Hide row on a message's menu removes it from your screen until Discord restarts. Nothing is sent to Discord. The hover bar button and Hide DM are not ported: Phoenix has no hover bar slot or DM list filter for plugins.
+- **Purge Messages:** new plugin. `/purge amount [channel] [delay]` deletes your own last messages in a channel, newest first, with a 1500 ms pause between deletes like the original. It reads history from Discord, so it also finds messages that were not loaded.
+- **USRBG:** 0.2.1 stops failing at start: the banner list stays one value looked up per person instead of tens of thousands of copies, which ran out of host handles.
+- **Quiet Hours:** new plugin. Silences Discord's sounds during a time window you set (23:00 to 08:00 by default). Pop-up notifications still show.
+- **Server Pinner:** new plugin. Pin or unpin a server from its right-click menu. The list is kept for the server category the original planned.
+- **Silent Call:** new plugin. Starts DM and group DM calls without ringing anyone. A phone button in the chat bar, a person menu row and /silentcall switch it.
+- **Time Delete:** new plugin. Deletes the messages you send after a delay you set (5 seconds by default). A clock button in the header turns it on or off.
+- **VCOwnerDetector:** new plugin. Finds who owns the voice channel from the permissions a voice bot gives its owner. Right-click a voice channel and pick Check VC Owner, or join one. Alt+V opens the list of servers and the permissions to look for.
+- **Hide Sidebar Tabs:** new plugin. Hides the Friends, Nitro, Shop and Quests rows above your DMs. A title bar button shows them again. Friends comes back while you have friend requests.
+- **Idle Auto Restart:** new plugin. Restarts Discord after a stretch with no mouse or keyboard use, but never while you are in voice.
+- **Idle Page:** new plugin. Shows a blank page with your own text when you go idle, or when you type /idlepage.
+- **JS Text Replace:** new plugin. Rewrites what you send with your own find and replace rules, plain or regex.
+- **Jumpscare:** new plugin. Gives a small chance of a jumpscare picture and sound whenever you open a channel, one in a thousand at first.
+- **Leave All Servers:** new plugin. Lists your servers, all ticked, and leaves the ones you keep ticked after asking you first.
+- **Leave When They Join:** new plugin. Leaves the voice call when one of the people you list joins it. Someone already there when you arrive does not count.
+- **Mute Alert:** new plugin. Beeps when you talk while muted in a voice call, at most once every two minutes. A button beside your mic pauses it.
+- **Mute When Server Muted:** new plugin. When a moderator server mutes you, mutes your own mic too, so you are not suddenly live when they lift it.
+- **No Mosaic:** new plugin. Shows each picture in a message at its own size, one under the other, in place of the packed grid.
+- **One Ping Per DM:** new plugin. Several unread messages in a row in one DM make one sound. Reading the DM starts it over.
+- **Open In Mpv:** new plugin. Right-click a message with a video and play it in mpv.
+- **Toast Notifications:** works as the original: pick the corner, time, opacity and how many show, follow each server's notification settings and mutes, skip the open channel, and click a banner to open its message. Has an example button. Friends in servers is now on at first.
+- **Voice Buttons:** chat, mute and deafen icons on every person's row under a voice channel, red while on, like the original. The server setting flips the server mute straight away and works on this device where you lack the permission, and the setting for yourself only changes your own row.
+- **Voice Fake Detector:** the mark also sits on the person's row under the voice channel, like the original.
+- **Halo Calls:** new plugin that fills voice call tiles with the person's full-size picture over their profile banner, rounded, with the speaking glow on the tile or the picture. Needs a Sunbird with call tile looks.
+- **Force Mono:** new plugin that plays everyone in a call in centred mono, so nobody can pan around your ears. Its button by your name turns it on and off. Ported from TestCord. Windows only and off at first.
+- **Stereo Guard:** new plugin that silences anyone in your call whose audio is not centred mono, and brings their volume back once it is. Its button opens live scores with Ignore and Unmute for each person. Screen share sound is never touched. Ported from TestCord. Windows only and off at first.
+- **Fake Voice:** draws the muted, deafened, camera and sharing signs others see on your own row and tile in a call (needs the next Sunbird).
+- **Fake Voice:** fake screen sharing now really shows you as live, with nothing captured (needs the next Sunbird).
+- **Fake Voice:** fake activity now launches Watch Together in your call, and leaves it when you switch it off.
+- **Fake Voice:** a Fakes button by your name lists every fake, so each can be switched during a call.
+- **Relationship Notifier:** new plugin, replacing the one Sunbird ships, with the notice that stays until you close it. Turn off the old one or each notice comes twice.
+- **Reveal All Spoilers:** a second message menu row uncovers the whole chat, and the automatic switch now covers older messages too.
+- **Show Badges In Chat:** Vencord and Equicord donor and contributor badges with their real pictures, and a switch and position for each kind as in the original.
+- **Show Timeout Duration:** new plugin, replacing the one Sunbird ships. The time left reads "1h 5m timeout remaining" next to the icon and counts down, with far less work per message.
+- **Sort Friends:** dates are off at first and the switch reads as it did in the original.
+- **USRBG:** profiles show the person's USRBG banner in Discord's own banner place, with the choice of which one wins when they also have a Nitro banner.
+- **Always Trust:** the untrusted domain popup and the dangerous download popup each have their own switch, as in the original.
+- **Better Forwards:** new plugin. A forward Discord refuses is sent again as text, and you can stay in the channel after forwarding, forward into the channel you are in, or pick which files and embeds go along.
+- **EquiTweaks:** new plugin with three of the original switches: no bullet points, skip server onboarding, and an account standing button in the header. All off at first.
+- **Fix Codeblock Gap:** new plugin that removes the gap between a code block and the text below it.
+- **Fix Images Quality:** has its original setting, "Load original images in chat". Off, it loads a sharp copy that is easier on memory; on, it loads the uploaded file.
+- **GPU Binder:** new plugin that tells Windows which graphics card Discord should use and sets it again after updates. Needs the newer Sunbird build.
+- **Voice VU Meters:** The meters sit where the original had them: at the end of each person's row in a voice channel, and on call tiles and screen shares. The original's settings are back, including nine tile positions, peak numbers you click to reset, and a button by your name. Needs the Sunbird build with the voice row and call tile places.
+- **Animated Status:** has its window back behind a clock button at the top of Discord, with a live preview, emojis, Online to Invisible per status, presets you can run, and a switch to start by itself. It no longer starts on its own unless you ask, and your other status settings stay as they are.
+- **AntiLog Premium:** a message you delete with it now also leaves your own chat, so your message logger does not keep it in red. Turn off Hide it from your own logger to keep the old way.
+- **Auto Jump to Message:** opens the chat again when a notification comes in. It listened for an event today's Discord never sends, and its mute check asked an address that does not exist.
+- **Custom RPC:** new Show Custom RPC switch that hides the activity without losing what you wrote.
+- **Dead Members:** crosses out the name of someone who left, as the original does, with the red cross as a second style.
+- **DM Read Receipt:** waits for sign-in before it reads your DM list, so Seen works straight after a restart.
+- - **Expression Manager:** edit and delete emojis and stickers of servers you manage, upload a picture as an emoji, copy and open sticker links, and find emojis in reactions, links and forwards. Update from 0.1.0.
+- **Find Reply:** the row is now called Jump to Reply, shows only on messages that have a reply (turn off Hide with no replies to always show it), and opens a panel to step between several replies.
+- **Follow User:** has its window back behind a button by your name, with who you follow, people you pinned and friends in voice, plus Join, Follow and Unpin. A header button triggers it by hand, and it can take freed seats, wait for a full channel, and move you back.
+- **GIF Transfer:** an import now checks that every GIF stuck, adds back any Discord dropped, and looks again for late removals. Each step has its own setting.
+- **More User Tags:** each tag has its own text and its own choice of messages, lists or both; webhook messages get a Webhook tag; a channel's own permissions count; an owner whose tag is off no longer turns into Admin; it follows the open channel as it changes instead of checking every second.
+- **Image Zoom:** settings for the zoom speed and the wheel direction. They need the Sunbird build with the zoom speed switch; without it the wheel zooms at Discord's own speed.
+- **Leave All Groups:** the wait between groups starts at 200 ms, as in the original.
+- **Message Fetch Timer:** pick where the time shows: chat bar, header, beside the channel's name, or nowhere. Press it to see how long ago the messages loaded.
+- **MicSpamGuard:** new plugin that mutes people who stay extremely loud until they are quiet again, and can even out everyone's volume in a call. Its button in the account row opens the live levels window.
+- **Navidrome RPC:** the activity name is a setting again, with the song, artist and album filled in.
+- **New User Indicator:** leaves bots alone, as in the original.
+- **Notify User Changes:** voice and message alerts start switched off, as in the original; only status alerts start on.
+- **OpSec:** curly quotes start on, as in the original.
+- **Panel Clock:** new plugin that shows the time and the date above the account row, with 12 or 24 hour time, seconds and the date as settings.
+- **Profile Copy:** can also copy the game lists (favourite, playing now, want to play, played). Off at first, and Undo puts yours back.
+- **Random Voice:** rebuilt to match the original: all its filters (people, spaces left, channel limit, muted, deafened, camera, stream), the shortcut, auto mute, deafen, camera, stream and navigate, friends first, and finding a new call when yours empties. It also skips channels you cannot join. The old fewest and most people settings are gone.
+- **Send Timestamps:** new plugin. Turns a time in backticks into a Discord timestamp as you send it, and adds a date picker button to the message box.
+- **Silent Typing:** the button uses the original's words, and the header button always flips the global switch.
+- **Solo Audio:** works like the old one again: a Solo Audio Control panel with Solo Status, Manage Groups and Audio Settings, named groups with their own volume, a background volume, keep friends audible, and Audio Groups in people's menus. Named groups replace the single Solo group.
+- **Song Link:** shows the song and links to each service under the message, adds /musiclink, a switch for each service, and opening Spotify and Apple Music in their desktop apps.
+- **View Icons:** new plugin. Right-click a person or a server to see their avatar, decoration, icon or banner in a big view, in the size and format you pick.
+- **Voice Fake Detector:** looks and reads like the original: the pink ghost mark after the name, the original labels, and a FakeVoice caught notification with their picture. New setting to also flag a camera icon that never sends video. It only checks while you are in voice.
+- **Voice Rejoin:** matches the original: the timeout is in seconds (30 by default), the delay is 2 seconds, and it won't rejoin a call that has ended or a channel nobody is in (a setting). It now saves your channel the moment you join and leave. If you changed the timeout before, set it again in seconds.
+- **Halo Bridge:** while its desktop helper is not running it no longer reads Discord's cache and writes a file on every try, and tries again more slowly (up to 15 seconds apart).
+- **Clips:** asks a helper that is not running every 10 seconds instead of every 2 during a call.
+- **Music Panel:** asks a helper that is not running every 10 seconds; the ping keeps its own pace.
+- **Last Online:** a status change redraws a name only where that name shows a time, not for everyone in every server.
+- **More User Tags:** follows the open chat from Sunbird's event and looks for a closed one half as often.
+- **Staff Tag:** follows the open chat from Sunbird's event and looks for a closed one half as often.
+- **Account Panel Server Profile:** follows the open chat from Sunbird's event instead of looking every 0.7 seconds.
+- **HaloCord Toolbox:** new plugin with a wrench in the title bar that opens the plugin list, the theme picker or the themes folder.
+- **Title bar buttons:** Restart Button, Bulk Friend Remove, Direct Message Opener, Halo Stream Proof, Calendar, Export DM, Voice Channel Log, Voice Server Info, Webhook Send and Word Bomb put their button in the title bar beside the window buttons, where HaloCord had them. An older Sunbird without that row keeps them in the channel header.
+- **Button places:** plugins that let you choose where the button goes now tell the title bar and the channel header apart.
+- **Animated Status:** the clock button sits in the title bar.
+- **Stereo Mode:** the button by your name has its original headphones icon, red when off, and its original wording.
+- **Better User Tools:** the mic loopback and off-the-radar buttons have their original icons and wording.
+- **Lyrics Status:** the on/off button is back beside your name. A new setting controls the song panel on its own.
+- **Fake Voice:** the buttons use Discord's own icons and the original headset.
+- **Keep Current Channel:** 0.1.1 no longer makes Discord say "You don't have access to this link" at start: it only reopens a channel Discord still knows, in the right server, and saves the channel when you move instead of every five seconds.
+- **Custom Profile** (new, off at first): change how your own profile looks on your screen only: name, username, pronouns, about me, colours, pictures, Discord badges, Nitro and boost badges, an old username badge and one badge of your own. Nothing is sent to Discord.
+- **Voice VU Meters:** the meter is drawn like the original again: two upright bars with a divider and a peak line, the original green to yellow to red, and the original's speed. It also no longer uses up the space Sunbird keeps for plugin icons, which could hide the meter and other plugins' new icons after a few minutes of talking. The microphone box above your account is gone.
+- **Voice Quality Readout:** the box no longer says "In a call" when you are not in one.
+- **Header buttons:** 24 plugins show a fitting Discord icon in the header bar instead of the same puzzle piece.
+- **Navidrome Rich Presence:** when your server can't be reached, the message and the log no longer include the sign-in token from the address.
+- **Fake Voice:** turning fake deafen off also turns off the fake mute it switched on, as in the original, so you no longer stay looking muted. Flipping a fake switch while really muted never opens your mic, even for a moment.
+- **MochaCord theme:** the muted and deafened voice buttons keep a readable icon, and the notification icon shows on its accent fill.
+- **Profile Badges:** Keep voice indicators accurate when voice events arrive from another server or Discord reconnects.
+- **Quest Completer:** pressing the server-list quest button opens the Quests page, like the original. A new "Quest button click" setting picks Open Quests, Queue All Quests (the old behaviour), Plugin Settings or Nothing.
+- **Fake Voice:** your own avatar now shows the fake signs too, and fake screen sharing and a fake Watch Together activity join the switches. All five stay looks only: your mic, sound, camera, screen and real activity carry on as they were.
+- **Reaction Logger:** works like the original: reactions are gathered for the Delay (15 seconds) and then sent as one banner per emoji, with the reactor's picture; the made-up DM, server, banner and bot settings are gone.
+- **Dead Members:** draws only the original's red cross after the name of someone who left; the made-up label, colour and skip-bots settings are gone. The original's strikethrough style needs a Sunbird hook and is not offered.
+- **Forward Details:** Settings now match the original (showGuild, showChannel, showTime): the server name, the channel and the sent time, with no label, jump link or colour options
+- **No Onboarding:** Matches the original: answers onboarding when you join a server, with randomAnswers as the only setting; the server menu row, its label and the toasts are gone
+- **Last Online:** Settings now match the original (showInServers, persistAcrossRestarts): the time reads like 3h ago in muted text and is kept for 7 days
+- **Message Load Timer:** Settings now match the original: showIcon, showMs (whole seconds when off) and iconColor for the time; each channel is timed once, on its first load
+- **Purge DMs:** Settings now match the original (deleteDelayMs, confirmBeforeRun) plus keepRunningWhenClosed, which is kept because it is switched on in the live setup; the feed keeps 250 lines and the menu row is always Purge DMs
+- **Follow Majority:** counts like the original: Threshold (75%) of the people still in voice who shared your channel, at least two of them, moves within two minutes, a 10-second pause after following and a "Followed group to" note; the made-up Fewest people setting is gone.
+- **Invite Defaults:** adds the original's Temporary membership setting (off) and its option names (Forever, Infinite).
+- **Voice Count:** matches the original: its two settings (Show user limit, Hide empty) under their original names, red when full; the made-up icon, colour and full-marking settings are gone.
+- **Ping Under Name:** the call ping now sits underneath your name in the bottom left corner instead of under the call timer, with a switch to turn the move off.
+- **Fake Voice:** fake deafen also fakes mute by default now, as in the original ("Fake deafen mutes too" starts switched on).
+- **Fake Friends:** Fake Friend, Fake Friend Request, Cancel fake request and Remove from fake friends rows on a person's menu, like the original. `/fakefriend` stays as it was.
+- **Fake Perm:** fake moderator rows (Change Nickname, Server Mute, Server Deafen, Disconnect, Timeout, Kick, Ban and Delete message) behind an off-at-first switch, on your screen only. The old hide-this-person behaviour and its saved list are gone, as in the original.
+- **Fake URL:** a chat bar button opens an Insert Fake URL box with a preview, and `/fakeurl` keeps its original wording. The extra settings and the http permission the original never had are gone.
+- **In Role:** clicking a role's heading in the member list now shows who has that role. Windows only.
+- **Sunbird pin:** the plugins now build against fork `92057072`, which fixes the folder picture crash and tells a plugin when you click a role heading in the member list.
+- **Fake Voice:** new "Cut mic" setting really mutes your mic while others see it unmuted, and fake switch changes reach others in the call at once instead of at your next voice change.
+- **NSFW Gate Bypass:** new plugin, off at first. Your account reads as a verified adult and channels, servers and invites lose their age gate, on this device only, as TestCord's NSFWGateBypass did. The original's stage speaker check has no Phoenix counterpart yet.
+- Quest Completer: the server list button's quest glyph is the exact TestCord Questify path again (a copied arc was wrong and broke the shape).
+- Plain Folder Icon: folders are now filled with each folder's own colour by default, the way the old client drew them, instead of the twemoji picture whose colour never changed.
+- **Music Panel:** the panels now appear even when the plugin starts before the user area exists.
+- **Custom RPC:** Party size and Party max settings, shown when both are set.
+- **Deck:** a "Fake deafen mutes too" setting, screen keys keep the last good screen list after a failed read, each screen slot keeps its own share route, and the screen list refreshes on its own.
+- **Fake Voice:** new /fakedeafen_mute switches fake mute and deafen together. With "Fake deafen mutes too" on, turning fake deafen on also turns fake mute on.
+- **Find Reply:** "Count replies to the author" now counts replies to any of the author's messages, as the original did. The author's own reply to the message always counts.
+- **Follow User:** picking Follow joins them at once; "Only while I'm in voice" gates automatic following only.
+- **Quest Completer:** the missing quest button is back under Home in the server list, showing how many quests are running or waiting. Pressing it finishes every quest the plugin can, accepting new ones too.
+- **Reaction Logger:** an "Ignore my own reactions" setting, on by default as in the original.
+- **Follow Majority** follows at 75 percent, **Random Voice** skips channels with fewer than 4 people, **USRBG** reads from the live host, and **Click to Unmute** starts off, as the originals did.
+- **Show Connections:** platform logos and GitHub organizations now show by default, as the original did.
+- **Account Panel Server Profile:** the strip above your account row now starts off, as the original did.
+- **Better Formatting:** marks inside backticks are formatted by default again.
+- **Fake Voice:** fake deafen no longer shows you muted by default; the two toggles are separate as in the original.
+- **Last Online:** only a real offline status stamps the time (invisible no longer counts), and the time starts in the short form.
+- **Download All Attachments:** Discord's media proxy links are used by default.
+- **Copy Profile Colors:** copies your global colours in a server by default again.
+- **Forward Meta:** the jump link to the original message shows by default.
+- **Better Joined Date:** days are counted by elapsed time, as the original did.
+- **Download Voice Message:** only audio attachments are taken, not every file on a voice message.
+- **Message Fetch Timer:** a channel keeps its first timing instead of being overwritten by every fetch.
+- **Custom RPC:** the activity now waits for Discord to be ready after a fresh start instead of giving up on the first try, so it comes back on its own after restarting Discord.
+- **Custom RPC:** the activity re-shows itself every 30 seconds, so another app pushing its own activity does not steal the headline slot on your profile.
+- **StreamEnhancer:** Stream picture (each streamer's brightness, contrast, saturation, hue and warmth, drawn on the GPU matrix Phoenix draws Go Live and cameras with), a higher Go Live frame rate and the encoder's own limit lifted with the cap, and a read-only camera check that logs where the camera's 720p30 comes from.
+- **StreamEnhancer:** Stream video format: Go Live sends the codec Discord's server picks for everyone watching (Auto), so a viewer whose app can't play AV1 gets H.265 or H.264 instead of "failed to start stream".
+- **Clips:** new plugin. Clip and Record buttons by your account, and `/clip`, save the last 30 seconds of the stream you share or watch, or record it, through HaloBridge's desktop helper.
+- **Music Controls:** new plugin. The song playing in your desktop music player, with previous, play or pause and next, and a line with your ping, Discord's memory and how long it has run, above your account. The music, memory and run time need HaloBridge's desktop helper.
+- **HaloCord Engine:** the studio input profile is put on again after each READY, trying for about a minute and a half while Discord's commands don't answer yet (a start before sign-in left it off before), and checked once more 30 s later; the log says what it set. The README says how it shares the microphone with a Sunbird build that has Stereo voice.
+- **Account Panel Server Profile:** when the panel above your account is only added on a later try, it now shows your server profile straight away instead of staying empty until you change servers.
+- **Staff Tag:** asks for web access, so Sunbird no longer drops the crown badge on profiles: the crown picture comes from outside Discord.
+- **Image Zoom:** new plugin that zooms an opened picture with the mouse wheel alone. Windows only for now.
+- **In Role:** a click on a role in someone's profile now shows who else has it. Windows only for now.
+- **Sunbird pin:** the plugins now build against fork `dc7c5ba3`, which lets a plugin zoom pictures with the plain mouse wheel.
+- **Sunbird pin:** the plugins now build against fork `7ba1cbf4`, which lets a plugin act on a click on a role in a profile.
+- **VC Narrator:** new plugin that announces voice joins, leaves, moves and your own mute changes, with editable messages.
+- **XSOverlay:** new plugin that forwards Discord notifications to XSOverlay, for easy viewing in VR.
+- **Smart Cleanup Suite:** new plugin that deletes your messages, or a channel's spam and media, in bulk. Off at first.
+- **Local Message Edit:** new plugin that changes or hides a message on your screen only, like a demo. Off at first.
+- **Media Status:** new plugin that shows what your Jellyfin or Plex server is playing as your status. Off at first.
+- **Markdown Tables:** new plugin that lines a message's table up neatly under it, since Discord shows it as plain text.
+- **Mimic Troll:** new plugin that copies a person's messages into chat as you, after a delay, with a content filter. Off at first.
+- **Notify User Changes:** quiet in the open chat setting, so messages in the chat you are reading stay silent.
+- **Silly Kitten:** a kitten on/off button in the chat bar or header bar, like the command.
+- **Better Upload Button:** new plugin that opens the file picker when you click the "+" on the message box, and its menu when you right click.
+- **Sunbird pin:** the plugins now build against fork `4fc6f9d4`, which lets a plugin make the "+" button on the message box open the file picker.
+- **More React:** new plugin that shows more quick reactions beside a message, the number is in its settings. Off at first.
+- **Keyboard Sounds:** new plugin that plays OperaGX clicks as you type in the message box. Off at first.
+- **Leash:** new plugin that keeps one person with you, moving them to your voice channel when you change. Off at first.
+- **Hide Soap:** new plugin that hides messages from people you list, and ones with Hebrew letters or words if you turn that on.
+- Friend Pruner: go through your friends one by one, seeing when you became friends and when you last messaged each person, and pick Keep or Unfriend. Off at first.
+- AudioBookShelf RPC, Jellyfin RPC, Stats.fm RPC and Gensokyo Radio RPC: four more listening and watching activities from the rich presence hub, joining the Navidrome, Last.fm, SoundCloud and custom ones already ported. All off at first.
+- **Full Search Context:** new plugin that puts your plugins' message options, Copy Text, Jump to Message and Open Image in Browser on the menu of a search result.
+- **Sunbird pin:** the plugins now build against fork `c70a6991`, which lets plugins add options to the menu on a search result.
+- SoundCloud RPC, Sound Triggers, Spoof System Messages and Recent Channel Switcher: a SoundCloud listening activity, sounds for watched words, nine commands that drop fake Discord system messages only you can see, and a shortcut switcher back to recent chats.
+- **Docs:** the guides and port plan now describe stereo and lossless as coming from the Stereo Loader plugin, with its settings behind the plugin's cogwheel, not from a fork section in Discord's Voice & Video page.
+- **Audit Log Channel:** new plugin that opens a server's audit log as a searchable page, with loading older entries, from the server menu.
+- **Better Ban Reasons:** new plugin that bans with /betterban using your saved reasons, each with its own message-delete window.
+- **Better Bios:** new plugin that shows when someone joined this server, and when their account was made, from their right-click menu.
+- **Client Side Block:** new plugin that hides messages from blocked people and from people you list, on your screen only.
+- **Notification Title:** new plugin. Desktop notifications say who wrote, who they replied to, and the channel and server. Off at first.
+- **Sunbird pin:** the plugins now build against fork `8041524a`, which lets plugins speak, use a local websocket and reword desktop notifications.
+- **Auto Message Repeater:** new plugin that repeats your messages in the open channel on a timer. Off at first.
+- **Compose Mode:** new plugin where Enter starts a new line and Ctrl+Enter sends.
+- **Flood Panel:** new plugin that sends a flood of messages in a channel at a pace you pick. Off at first.
+- **Bypass Status:** banners show again. It misread who sent a message, so it never showed one.
+- **Advanced Permissions:** finds the channel you have open again, so it shows your permissions there.
+- **AtSomeone:** picks from the people in a DM or group again, and keeps a server's list up to date.
+- **Hook:** new plugin that brings a hooked person back to your voice channel when they leave it, and returns you to an anchored person's channel when you are moved.
+- **AntiSnitch:** new plugin that alarms when a person you pick joins your voice channel or starts typing where you are.
+- **AutoDeco:** new plugin that disconnects you from voice when a person you pick joins your channel.
+- **Auto Jump to Message:** new plugin that opens the chat a desktop notification came from.
+- **All Connections Enabled:** new plugin that shows every connection on a profile as usable and marks the ones Discord had switched off.
+- **Anti-Antilog:** new plugin that blocks nonce antilog and puts back embeds and attachments an edit tried to remove.
+- **AntiGroup:** new plugin that leaves group chats as soon as someone else adds you to them, with your leaving message first.
+- **AntiPing:** new plugin that hides server ping badges and sounds, with whitelists for servers and people and a snooze command.
+- **Song Spotlight:** the profile tab and the song manager open again instead of crashing the plugin.
+- **Timezones:** changing a timezone while someone's profile is open no longer crashes the plugin.
+- **Message Colors, ZIP Preview, Better Time Mention:** accented letters and wide spaces in links, file names and typed times no longer crash them.
+- **AntiFilter, Custom Timestamps:** very long messages and formats no longer make them freeze and restart.
+- **Silent Typing:** no longer crashes when it starts with a chat open or when you change its settings.
+- **AI Translate:** long messages no longer freeze it, and unusual capital letters in an answer no longer crash it.
+- **Quick Reply:** new plugin that replies to the next older or newer message with Ctrl+Up and Ctrl+Down. Off at first.
+- **Recent DM Switcher:** new plugin that steps through your most recent DMs with Ctrl+Tab and Ctrl+Shift+Tab. Off at first.
+- **Clean Channel Name:** new plugin that takes emoji and decoration out of channel names in the list, only for you.
+- **Auto Mute:** new plugin that mutes you in voice after long silence, or when a non-friend joins your channel. Off at first.
+- **AutoResponder:** new plugin that answers your DMs (and server pings, if you switch it on) in your style, using Groq or another service you choose. Off at first.
+- **Chat Buttons Plus:** new plugin with your own buttons that each send a message you choose.
+- **Animalese:** new plugin that yaps the Animalese sound under each new message in the channel open on screen. Off at first.
+- **Moyai:** new plugin that plays the moyai boom when a moyai emoji is sent, reacted with, or used as a voice effect near you. Off at first.
+- **Guild Picker Dumper:** new plugin that downloads a server's emojis or stickers as one zip from its right-click menu. Off at first.
+Anti Rickroll: new plugin. A warning under messages whose links are known rickrolls or match your own list.
+Silent Typing: new plugin. Hides that you are typing, with a button, /silenttype, and per-chat exceptions.
+Status Command: new plugin. /status sets your status for a set time, then puts your old one back, even across restarts.
+Steam Status Sync: new plugin. Your Discord status sets your Steam chat status too. Needs the newer Sunbird build for the Steam link.
+Super Reactions: new plugin. Every reaction you add is a super reaction. The playing-limit half of the original needs a fork hook and is not in yet.
+Surface Translate: new plugin. Server channel names in your chosen language, only you see them. Topics and search results need fork hooks and are not in yet.
+Universal Volume: new plugin. Everyone in your voice channel is set to one volume on this device, people who join later too.
+- **Plugin catalog:** every plugin now carries its human name, where it was ported from (HaloCord, TestCord, Equicord or Vencord) and who wrote the original, so Sunbird can show a proper name and filter and search by source and developer.
+- **Hide Attachments:** new plugin that hides one message's pictures, videos and embeds from its menu, just for you.
+- **AI Translate:** new plugin that rewrites your outgoing messages in another language with free OpenCode Zen models before they send. Off at first.
+- **RPC Editor:** new plugin that edits what your running games and apps show as your activity. Off at first.
+- **Reply Timestamp:** new plugin that shows the time a replied-to message was sent, under the reply.
+- **Role Colour Everywhere:** new plugin that colours whole messages by the author's top role colour, at the strength you pick.
+- **Who Reacted:** new plugin that names the people who reacted under each reacted message.
+- Auto Jump to Mention, Sort Reactions and Pin to Voice Channel: three TestCord ports. Being mentioned takes you to the message, reactions show most-used first, and pinning a voice channel puts you back when you are moved or dropped.
+- Voice Spam Ban, Voice Blacklist and Share VC Ban: voice guard ports. A join counter posts your ban command, a per-channel blacklist server-mutes and disconnects people, and trusted people can post the ban command for you.
+- **PetPet:** new plugin that pats a picture you attach, a linked picture, or a person's avatar into a looping GIF with /petpet and sends it here. Sunbird cannot put the file in your message box, so it sends after asking.
+- **AntiFilter:** new plugin that sends your words in lookalike letters, or with hidden invisible marks, so filters miss them.
+- **Auto Reply:** new plugin that answers one-to-one DMs with a line from your list, after a short wait. Off at first.
+- **ChatGPT Writing:** new plugin that fixes typos in your messages and adds a face or emoji to match the mood.
+- **Valid Reply:** new plugin that loads reply previews Discord could not show, instead of "Message could not be loaded".
+- **Anti Move:** now waits a short time before going back after a forced move or disconnect, like AntiDeco did, and a channel you pick yourself during the wait wins.
+- **Do Not Disturb While Gaming:** you can now pick which status to set while playing (Online, Idle, Do Not Disturb or Invisible), like AutoDNDWhilePlaying; Do Not Disturb stays the default.
+- **Mod alert:** now plays AntiMod's alarm sound with each notice, with its own on/off and volume settings, and moving members counts as a moderator under the broad rule.
+- **Image Filename:** new plugin that shows each picture's file name under its message (whole link for GIF sites), as a line because Sunbird has no hover tooltip for pictures yet.
+- **Toggle Video Bind:** new plugin with a key that turns your camera on and off in a call.
+- **Disconnect User:** new plugin that disconnects a chosen person from voice every time they join one, in servers where you can move people.
+- **Export Message:** new plugin that saves one message as a text file from its menu, and your contacts lists to the clipboard on request.
+- **File Preview:** new plugin that opens PDF, Office and 3D files from a message in a viewer page.
+- **Custom Timestamps:** new plugin that writes the time on messages in a format you choose, like [Today at] HH:mm:ss.
+- **Decibel Limiter:** new plugin that mutes anyone suddenly shouting in voice for a moment, then puts their sound back.
+- **Disable Cameras:** new plugin that starts every voice join with your camera off.
+- **Voice Buttons:** the original's settings (which buttons show, server mute/deafen, your own row, which name, button side), a deafen-for-you button that also hides their camera, and Open DM / Mute for me / Server rows on a person's menu while you share a call. The buttons on the voice list rows themselves still need a fork hook.
+- **Sunbird pin:** the plugins now build against fork `c81832f7`, which lets plugins turn the camera on as well as off.
+**Message Colors:** Fixed a crash on messages with wide spaces (like non-breaking spaces) before a colour code, which stopped the plugin loading.
+**Message Link Embeds:** Fixed the same wide-space crash before a message link.
+- **Follow Me:** new plugin that pulls a chosen person along with you between voice channels.
+- **Wait for Slot:** new plugin that queues for a full voice channel and joins when a spot opens.
+- **Fake DMs:** new plugin: `/fakedm` adds a message only you can see, as if someone sent it; nothing about it is ever sent. Needs a Sunbird with `rewrite.mark-local`.
+Mocha Look 0.6.0: menus, pop-ups, tooltips and dropdowns get a glass amount setting (80 to 100 percent, on by default, solid when off), laid on Sunbird's solid Mocha backing so words behind a menu never read through. The three floating colours Sunbird backs but the token map does not name now take the menu colour too.
+- **MochaCord theme:** the shipped theme file now pins dark mode and maps every Discord colour to Catppuccin Mocha, so no part stays white on a light Discord.
+- **Stereo Loader:** the main switch now says plainly that stereo is 2 channels at a fixed 510 kbit/s and that the microphone must be set to 2 channels at 48,000 Hz in Windows sound settings.
+- **Account Panel Server Profile:** shows nothing in a server where you have no nickname or server picture (as HaloCord did), and draws one line so it no longer clips at a larger text size. The "Only where I set one" switch goes, since that is now always so.
+- **Custom Folder Icons:** the icon box stays open with its message when the folder limit is reached, instead of closing itself.
+- **Stereo Loader:** true stereo microphone audio at up to 510 kbit/s, from 99f9's PhoenixStereo. Windows only. Off at first.
+- **Mocha Look:** stays dark when Discord itself is set to light. A new "Stay dark on a light Discord" setting, on by default, tells Sunbird the look is dark, so every colour MochaCord does not name turns dark instead of showing white (needs Sunbird with the matching change).
+- **In Role:** asks Discord who has the role, so up to 100 people you have not loaded are listed too.
+- **Voice Buttons:** a Server button on each person in a server call, to mute or deafen them for everyone if you may.
+- **Sort Friends:** new plugin. `/friendrequests` lists your open friend requests, newest first, with dates. Off at first.
+- **In Role:** right-click a person in a server and pick Roles to see who else has one of their roles.
+- **Voice Messages:** `/voicemessage` now also sends Ogg and MP3 files.
+- **Advanced Permissions:** Now also lists what you can do in the channel on screen, at the top of Discord's permissions page.
+- **Voice Buttons:** new plugin (off at first) with `/voicebuttons`, which opens a box listing the people in your call with a button on each to open a DM and one to mute or unmute them for yourself. Missing from Equicord's VoiceButtons: the buttons on the voice panel itself, server mute and deafen, and its settings.
+- **Voice Messages:** new plugin (off at first) with `/voicemessage`, which sends a WAV file you pick as a Discord voice message, with its length and waveform worked out from the file. Missing from Vencord's VoiceMessages: recording from the microphone, the Send Voice Message entry on the upload button's menu, and Ogg or MP3 files.
+- **Handoff notes:** the Sunbird upstream notes no longer say stream events are missing; Who's Watching uses them.
+- **Who's Watching:** new plugin that shows who is watching your stream in a panel above your account, adds /watching, and tells you when someone starts watching.
+- **Sunbird pin:** the plugins now build against fork `d635853b`, which has the switches Always Trust, Fix Images Quality, Better GIF Load and Advanced Permissions turn on.
+- **Quest Completer:** one notice when quests are missing from the list, whether a running quest vanished or the list emptied, instead of two.
+- **Advanced Permissions:** new plugin that opens a channel's permissions page in its advanced view until you pick a view with its toggle (Windows).
+- **Sunbird pin:** moves to the fork's main at 53c7219, for the settings-page decoration place and settings-page-name.
+- **Quest Completer:** finishes achievement quests, leaves quests you list alone, pauses finishing or accepting, mutes its notices, can claim finished rewards, waits out Discord's rate limits, and warns when another quest plugin's Hide setting is hiding quests from it.
+- **Disable Compression:** new plugin: `/sendraw` sends the files you pick exactly as they are, so Discord never shrinks or converts them. Off at first.
+- **Big File Upload:** brings in TestCord's BigFileUploadEnhanced settings that work on Sunbird: send the link as a message right away (off at first), show where the file goes when asking, and wrap video links so they play in chat (off at first). Image previews and an Upload row in the attach menu are left out: Sunbird has no place to draw a picture under a message and no attach menu slot. GoFile, FileFast and a custom ShareX host are left out too; TestCord's own code marks GoFile and FileFast as broken.
+- **Stereo Mode:** new plugin, off at first. A button by your name switches your mic to Discord's studio voice profile, with no echo cancelling, noise suppression or auto gain, and pressed again puts back the profile you had. The saved profile is kept in the plugin's settings, so it survives a restart. It does not turn on the stereo voice section in Voice & Video, which plugins cannot reach, so switch that on there once. The handoff lists drop StereoMode; Voice Quality Readout was already off them since it landed.
+- Account Panel Server Profile, Lyrics Status and Spotify Controls: their panels above your account row are added once the user area is ready and retried when it is not, instead of failing the plugin's start or never showing.
+- Quest Completer: warns you once when a quest it was finishing is missing from the quest list, which Questify's Hide setting can cause.
+- **Better GIF Load:** new plugin that makes the GIF picker load smaller GIFs, with a setting for how small (Windows).
+- **Mocha Look:** new "Menus and pop-ups" colour (default Mocha base `#1e1e2e`) for menus, tooltips, pop-outs, modals and cards, the glass tint MochaCord drew them with, instead of the lighter raised surface.
+- **Catalog:** the Catalog workflow also republishes weekly, and `cargo hcs index hc-<name>` writes the index for just the plugins named, so it can be tried without building all of them.
+Sunbird pin to 1611ba7: the fork's newest main (hooks E, F, H, I, J, K and the user-area rows).
+- **Fix Images Quality:** new plugin that loads chat images at the size they were uploaded at instead of scaled down (Windows).
+- **Home Typing:** new plugin, off at first. While someone is typing to you in your DMs, a button with typing dots shows right under Home in the server list, with their name (or how many people are typing). Click it to open that DM. It adds a button under Home rather than changing the Home icon itself, because Sunbird has no spot to restyle Home.
+- **Voice Quality Readout:** new plugin. A panel above the account row shows your call's ping, how many people are speaking and a bar of your mic level, each a setting, and it starts and stops with the call.
+- **Repository:** the plugins now install from Sunbird's Plugin Catalog: add `https://raw.githubusercontent.com/DavidHiFi/HaloCord-Sunbird/catalog/index.json` once with + Repository, and there are no more releases.
+- **Voice Fake Detector:** new plugin, off at first. It marks people in your voice channel who show as muted or deafened but keep talking, with a red label in the member list, a pop-up, and `/fakevoice` to list who is marked now. A mark needs several separate bursts of talk after a short grace, so a speaking light left on from before the mute never marks anyone, and it clears when they leave or really unmute. People you muted on your own device are never marked.
+   - Left out: the fake camera check. Sunbird tells plugins only whether someone's camera icon is on, not whether any video is arriving (its sound levels cover voice and screen share sound only), so it cannot tell the two apart.
+   - Left out: marks on the voice rows under a channel and on profiles. Sunbird has no place for a plugin to draw there yet, so the member list label, the pop-up and `/fakevoice` stand in.
+- **Always Trust:** new plugin that opens links without the "Leaving Discord" popup and the suspicious file popup (Windows).
+**Plain Folder Icon:** Skips folders with no servers in them, which stopped the client crashing on start with every plugin on.
+**Custom Folder Icons:** Only draws pictures on folders that still hold servers, and redraws once the folder list arrives.
+- **Message Click Actions:** new plugin. Double-click a message to reply to it, or your own to edit it, each a setting, with an optional key to hold.
+- **Click to Unmute:** new plugin. Right-click someone in a call for rows that mute or unmute them for yourself, each a setting, with your own words for the rows.
+- **No Unblock to Jump:** new plugin. `/jumpto` jumps to a message by its link or id, and a reply's menu jumps to the message it answers, without unblocking anyone.
+- **USRBG:** new plugin. A profile tab shows someone's USRBG banner, so anyone can have a banner without Nitro; the list is kept for a while and the picture's size is a setting.
+- **Fake DMs:** new plugin. `/fakedm` puts a message only you can see in any chat, from yourself or anyone you name.
+- **Fake Perm:** new plugin. Hide a message or someone's messages from your own screen and bring them back, from the right-click menu, with a count kept across a restart.
+- **No System Badge:** not a port: Discord's own "Enable Unread Message Badge" setting already turns the taskbar badge off, so its row is marked covered.
+- **Sunbird pin:** the plugins now build against fork `f950184e`, which lets Volume Booster raise User Volume past 200%.
+- **Volume Booster:** new plugin, off at first. The User Volume slider in a person's menu goes to 400% instead of 200%. Needs the Sunbird build with the volume boost switch; Stream Volume still stops at 200%.
+- **Detect Block:** new plugin that guesses who has blocked you and warns when they join your voice channel. Off at first.
+- **Fake Connections:** new plugin that adds made-up connections like GitHub or Steam to your own profile, only on your screen. Off at first.
+- **GIF Transfer:** new plugin that saves your favourite GIFs to a file and adds them back from one. Off at first.
+- **Handoff:** queue Y drops Fake Friends and No Onboarding, now ported.
+- **Plugins Shortcut:** the panel is added after the user area exists, with a bounded retry, instead of once at startup where the host could drop it.
+- **Auto Zipper:** new plugin. `/zip` packs up to 10 files you pick into one zip and sends it to the chat; `/zip auto` zips a file only when it is a kind on your list or too big. Off at first.
+- **Clip Upload:** new plugin. `/clipupload` sends an MP4 to the chat as a Discord clip, with a title, the people in it and an optional spoiler. Off at first.
+- **Fake Friends:** new plugin: `/fakefriend` shows anyone as your friend or as a friend request, on your screen only. Nothing is sent. Off at first.
+- **Handoff:** the missing list drops 21 plugins that are now ported, and the handoff page says where things stand on 12 December.
+- **No Onboarding:** new plugin: answers a server's onboarding questions for you, when you join or from the server's right-click menu. Off at first.
+- **Sunbird pin:** the plugins now build against fork `df168463`, which adds app links, multi-file picking, clipboard reads, drawn-message marks and send-as-account.
+**Copy Status URLs:** keep the plugin clippy-clean: the stream and song checks use let chains, and the cache's size helpers are test-only.
+**Mocha Look:** colour every surface Discord draws (cards, modals, popouts, inputs, tables, code blocks and the text and icons on them), not only the main panels, so a light base theme cannot leave white buttons, rows, panes or popouts.
+- **Plugins:** fill in the missing descriptions on 21 settings across Calendar, Channel Gallery, Client Side Badges and Quest Completer.
+- **HaloCord Engine:** match the version in its plugin attribute to Cargo.toml (0.1.0).
+- **Bypass Status, Custom Folder Icons:** use `#[expect(dead_code, reason = ...)]` instead of a bare allow for the settings that wait on a Sunbird hook.
+- **Open In App, Performance and Caches, HaloBridge, Call Preferences, Voice guards:** the features that run Discord commands now turn on for any Sunbird build that grants the `commands-in-runtime` capability tweak (and `app-links` for Open In App's Discord row), checked once per start, instead of only on a version ending in `-halo`. Behaviour on a `-halo` build is unchanged.
+- **Better Formatting:** the button menu now formats the selected text (bold, italic, underline, strikethrough, spoiler, code, quote, list and every letter style), can sit in the header bar, and the marks on send can be switched off.
+- **Character Counter:** new plugin that shows how long your message is beside the message box, turning the accent colour near the limit and red at it.
+- **No Masked URL Paste:** new plugin: pasting a link over selected text puts in the plain link instead of a hidden one.
+- **HaloCord Engine:** StereoGuard is gone. Force Mono stays, now its own switch, and covers stereo earrape on its own.
+**Mocha Look:** colour every surface Discord draws (cards, modals, popouts, inputs, tables, code blocks and the text and icons on them), not only the main panels, so a light base theme cannot leave white buttons, rows, panes or popouts.
+- **Staff Tag:** also marks staff with a crown badge on profiles opened in the server, and after their names in voice channels where Sunbird has the `voice-user` decoration; learns roles from voice states and looks up people not yet known once.
+- **StreamProof:** a shield in the chat header that turns Streamer Mode on, and back off on a second press (on Sunbird builds with the streamer-mode switch).
+- **Solo Audio:** a Solo group (Add to Solo group on people) and an account row button that solos the whole group, then hears everyone again.
+- **Profile Badges:** new plugin: badges on profiles for the voice channel someone is in, a new account, the day and time the account was made, and each account they linked.
+- **Copy Status URLs:** offers a button's link when the presence carries it in `metadata.button_urls`, even without a session to look it up, and still offers the Spotify song link when Show Song Name has put the song in place of "Spotify".
+- **Show Song Name:** your own song shows from the start when it was already playing on another device as Discord signed in.
+- **Performance and Caches:** new plugin, off at first: `/performance` and `/caches` pages.
+- **Do Not Disturb While Gaming:** new plugin, off at first: Do Not Disturb while you play a game, and back after.
+- **HaloBridge:** new plugin: lets desktop tools (mute keys, a bar mic, a voice overlay, a Stream Deck page) drive Discord through a local helper, as HaloCord's HaloBridge did.
+- **Staff Tag:** new plugin: a crown after the names of a server's owner, admins and moderators.
+- **More User Tags:** new plugin, off at first: Owner, Admin, Staff, Mod, VC Mod or Chat Mod after names.
+- **People Info:** new plugin, off at first: a Mod View page of what a server knows about a member.
+- **Show Hidden Things:** new plugin, off at first: paused invites, and a page of hidden and resource channels.
+- **Account Panel Server Profile:** new plugin: your server nickname and picture above your account row.
+- **Server Profiles Toolbox:** new plugin, off at first: copy, paste or reset your server profile.
+- **Invite Defaults:** new plugin, off at first: the invite dialog's first link never expires.
+- **Pin DMs:** new plugin: pin people's DMs, with a pin mark and `/pinned`.
+- **Disguise:** new plugin, off at first: your own names for people and made-up connections, only for you.
+- **Call Preferences:** new plugin, off at first: opens streams in your call and joins calls unmuted or deafened.
+- **Voice Guards:** new plugin, off at first: voice state fix, auto camera off for staff and a fake mute detector.
+- **HaloCord Engine:** new plugin (Linux): microphone bit rate, equalizer, reverb and loudness guards in Discord's voice engine.
+- **Show Message Embeds:** new plugin: Show Embed on a message brings back link previews Discord left out.
+- **Ghost Ping:** new plugin: tells you when someone pings you and deletes the message.
+- **Add Attachments:** new plugin, off at first: `/addfiles` adds a file to a message you already sent.
+- **GIF Maker:** new plugin, off at first: `/gifmaker` turns pictures into one looping GIF.
+- **Big File Upload:** new plugin, off at first: `/bigupload` puts a big file on Catbox or Litterbox.
+- **Music Link:** new plugin: `/musiclink` posts a song's link for every music service.
+- **Open In App:** new plugin, off at first: opens music, Steam and Discord links in their app.
+- **StreamEnhancer:** new plugin (Linux), off at first: your own picture as your Go Live preview, and a higher Go Live bit rate cap.
+- **StreamProof:** new plugin: stops Discord from uploading a still of your Go Live as its preview.
+- **Streamer Mode on Go Live:** new plugin, off at first: Streamer Mode while you stream, once Sunbird has a switch for it.
+- **Copy Status URLs:** new plugin that copies the links behind someone's activity buttons, stream or Spotify song from their right-click menu.
+- **Custom App Icons:** new plugin that changes Discord's taskbar icon on Windows to a PNG of your own, from a link or `/appicon`, and keeps up to 10 to switch between.
+- **Custom User Colors:** new plugin that marks anyone with a colour you pick from their right-click menu, drawn after their name in the lists and in chat.
+- **Last Online:** an Import times box takes HaloCord's `halocord-last-online.json` and adds the times it saw for people the plugin has no time for yet.
+- **Show Song Name:** new plugin that shows the song someone listens to in place of "Spotify" under their name.
+- **Song Link:** works again: song.link's public API now answers 401 to every request, so it reads the song's links from song.link's page instead.
+- `cargo hcs install` and `cargo hcs status` find Sunbird's folder on Linux (`discord-phoenix/sunbird`) and macOS (`libdiscord/sunbird`), and honour `LIBDISCORD_DATA_DIR`, as Sunbird's own dev scripts do.
+- Handoff: record the 23 plugins merged on 10 December, the fork 09630b2 pin and the two work-in-progress branches.
+- **Custom RPC:** new plugin: show an activity you write yourself on your profile.
+- **Animated Status:** new plugin: cycle your custom status through a list of lines.
+- **Keep Current Channel:** new plugin: open the channel you were in after a restart or an account switch.
+- **Follow User:** new plugin: pick Follow on someone to join every voice channel they go to.
+- **Solo Audio:** new plugin: pick Solo on someone in your voice channel to hear only them.
+- **Random Voice:** new plugin: a dice button by your name joins a random voice channel with people in it.
+- **Anti Move:** new plugin: takes you back when someone else moves you or disconnects you from voice.
+- **Voice Rejoin:** new plugin: puts you back in your voice channel after Discord closes or reloads.
+- **Follow Majority:** new plugin: moves you along when most of your voice channel moves to another channel.
+- **Mod alert:** can now turn your camera off when staff join your voice channel.
+- **Docs:** the app icon, glass and stereo rows are marked as done by Sunbird itself, since the fork now has them built in.
+- **Jump To:** new plugin: right-click a channel, a person or a message to jump to the first or the latest message there.
+- **Find Reply:** new plugin: a Find reply row on messages jumps to the first reply to it.
+- **Direct Message Opener:** new plugin: a button or `/opendm` opens a DM with anyone from their user ID.
+- **Last Active:** new plugin: jump to the last message someone, or you, sent in a channel or server.
+- **Halo Keybinds:** ported from HaloCord. Keys that mute, deafen, leave or rejoin your call and turn your camera off, even while another program is in front (Windows).
+- **Handoff:** a triage of every missing plugin against the current Sunbird fork: what is covered, what can be built now and which hooks are still needed.
+- **Voice VU Meters (Kurtzon):** a live sound meter beside everyone in your voice call, on your channel's row and in a microphone panel above your account, with a button by mute and deafen to turn them on and off.
+- **No Typing Animation:** ported. The dots that show someone is typing stay still instead of bouncing (Windows).
+- **Better User Tools:** ported, off at first. Adds a mic test button and an Off the radar button to your account row.
+- **DM Read Receipt:** new. Shows Seen under your last DM once the other person writes back, and typing while they type.
+- **Quest Completer:** ported, off at first. Finishes your accepted quests for you.
+- **Fix File Extensions:** ported, off at first. Renames uploads Discord cannot preview so they show up properly.
+- **Close All DMs:** a Close all DMs button in the message box, channel header or account panel, and a Keep DM open row on people.
+- **Better Joined Date:** ported. Right-click someone to see the exact day and time they joined Discord and how many days ago.
+- **Plugins Shortcut:** ported from TestCord's Plugins Shortcut Button. A button above your name opens the Sunbird plugin list, or one plugin's settings if you name it.
+- **Server Search:** ported from Equicord's ServerSearch. A search button at the top of the server list finds your servers and the channels you can see, and opens the one you pick. A shortcut can open it too.
+- **Voice Channel Logs:** a separate Save a sound button keeps a soundboard sound as a file, with a setting for its file type.
+- **ZIP Preview:** a Download button saves the open file from the ZIP where you pick.
+- **Fake Voice:** ported from TestCord's FakeMuteDeafen and FakeVoice. Others see you as muted, deafened or on camera while your mic, sound and camera keep working. Ships switched off.
+- **Jump to Start:** ported from Yapfast's Jump to start, as a button by the chat header and the /jumptostart command.
+- **Edit Channels:** ported from TestCord's EditChannels. The new name shows only for you.
+- **Export DM:** ported from TestCord's ExportDM. Saves the open DM or channel as a web page, text, markdown, JSON or spreadsheet file.
+- **Long Message to File:** ported from TestCord's LongMsgTxt. A message over Discord's length limit is sent as a .txt file. Ships switched off.
+- **Navidrome RPC:** ported from TestCord's NavidromeRPC. Signs in with a one-time token, never shows your server's address, and finds covers on Apple's public music search. Ships switched off.
+- **Last.fm Rich Presence:** ported from TestCord's LastFMRichPresence. Bring your own free Last.fm key and Discord app id; adds an optional profile button and custom text lines. Ships switched off.
+- **Show Badges In Chat:** ported from Equicord's ShowBadgesInChat as a script plugin. A message author's Discord profile badges and Nitro badge show beside their name in chat.
+- **Show Roles In Chat:** ported from Equicord's ShowRolesInChat as a script plugin. A message author's highest server role shows on their messages in its colour, and a role can be hidden from the message menu.
+- **Sticker Blocker:** ported from Equicord's StickerBlocker as a script plugin. Block a sticker from the message menu and it is hidden in new messages and history, with a line where it was.
+- **Encrypted Message:** new plugin, ported from TestCord's EncryptedMessage.
+- **Freeze Presence:** new plugin, ported from TestCord's FreezePresence.
+- **Ghost Typing:** new plugin, ported from TestCord's GhostTyping.
+- **ID Translater:** new plugin, ported from TestCord's ID Translater.
+- **Invite Size Filter:** new plugin, ported from TestCord's InviteSizeFilter.
+- **Native Translate:** new plugin, ported from TestCord's NativeTranslate.
+- **No Edited Timestamp:** new plugin, ported from TestCord's NoEditedTimestamp.
+- **Punishment Commands:** new plugin, ported from TestCord's PunishmentCommands.
+- **Server Info:** new plugin, ported from Vencord's ServerInfo.
+- **Song Spotlight:** new plugin, ported from Equicord's SongSpotlight.
+- **Spotify Controls:** new plugin, ported from Vencord's SpotifyControls.
+- **Spotify Share Commands:** new plugin, ported from Vencord's SpotifyShareCommands.
+- **Status Presets:** new plugin, ported from Equicord's StatusPresets.
+- **Status While Active:** new plugin, ported from Equicord's StatusWhileActive.
+- **Streaks:** new plugin, ported from Equicord's Streaks.
+- **Timezones:** new plugin, ported from Equicord's Timezones.
+- **Translate+:** new plugin, ported from Equicord's Translate+.
+- **Trivia AI:** new plugin, ported from Equicord's TriviaAI.
+- **Unindent:** new plugin, ported from Vencord's Unindent.
+- **Unread Count Badge:** new plugin, ported from Equicord's UnreadCountBadge.
+- **Voice Channel Log:** new plugin, ported from Equicord's VoiceChannelLog.
+- **Voice Chat Utilities:** new plugin, ported from Equicord's VoiceChatUtilities.
+- **Voice Join Messages:** new plugin, ported from Equicord's VoiceJoinMessages.
+- **Voice Stats:** new plugin, ported from Equicord's VoiceStats.
+- **Zip Preview:** new plugin, ported from Equicord's ZipPreview.
+- **Embed Builder:** new plugin, ported from TestCord's EmbedBuilder.
+- **Freaky:** new plugin, ported from TestCord's Freaky.
+- **Grammar:** new plugin, ported from TestCord's Grammar.
+- **Grammar Fix:** new plugin, ported from TestCord's GrammarFix.
+- **Leet Text:** new plugin, ported from TestCord's LeetText.
+- **Poll Maker:** new plugin, ported from TestCord's PollMaker.
+- **Profanity Filter:** new plugin, ported from TestCord's ProfanityFilter.
+- **Profile Media:** new plugin, ported from TestCord's ProfileMedia.
+- **Icon Export:** new plugin, ported from TestCord's IconExport.
+- **First Message Guard:** new plugin, ported from TestCord's FirstMessageGuard.
+- **Nyaaa:** new plugin, ported from TestCord's Nyaaa.
+- **Message Statistics:** new plugin, ported from TestCord's messageStatistics.
+- **OpSec:** new plugin, ported from TestCord's OpSec.
+- **Mute Unmute Servers:** new plugin, ported from TestCord's MuteUnmuteServers.
+- **Metadata Scanner:** new plugin, ported from TestCord's MetadataViewer.
+- **Friend joins note:** new plugin, ported from TestCord's Friend joins note (HaloCord).
+- **Mod alert:** new plugin, ported from TestCord's Mod alert (HaloCord).
+- **Message Cleaner:** new plugin, ported from TestCord's MessageCleaner and PurgeMessages.
+- **Leave All Groups:** new plugin, ported from TestCord's LeaveAllGroups.
+- **Fast PFP:** new plugin, ported from TestCord's FastPFP.
+- **Personify:** new plugin, ported from TestCord's Personify.
+- **Good Person:** new plugin, ported from TestCord's GoodPerson.
+- **Message Tags:** new plugin, ported from TestCord's MessageTags.
+- **Femboy Command:** new plugin, ported from TestCord's FemboyCommand.
+- **Mutual Server Members:** new plugin, ported from TestCord's MutualServerMembers.
+- **Mini Games:** new plugin, ported from TestCord's MiniGames.
+- **Event Pinner:** new plugin, ported from TestCord's eventPinner. A header bar button and the server menu row both open its window.
+- **Modes:** new plugin, ported from TestCord's Modes. Switches status, custom status and theme, by hand, by time or by server. Leaves out plugin switching and game triggers, which Sunbird can't do.
+- **7TV Emotes:** ported from TestCord's SevenTVEmotes. Emotes come from 7TV's free public list and are sent as image links. Ships switched off.
+- **AI Chat:** ported from TestCord's TestcordAI. Bring your own Groq or OpenAI-style key; answers are shown only to you, and the AI cannot act on your account. Ships switched off.
+- **Realtime Timestamps:** ported from TestCord's RealtimeTimestamps.
+- **Search Utility:** ported from TestCord's SearchUtility: web search, reverse image search and Urban Dictionary. The quick switcher and search box changes are not part of it yet. Ships switched off.
+- **Self Destruct:** ported from TestCord's SelfDestruct. Ships switched off.
+- **Server Pruner:** ported from TestCord's ServerPruner. Ships switched off.
+- **Shy Typing:** ported from TestCord's ShyTyping.
+- **Silly Kitten:** ported from TestCord's Silly Kitten. The chat bar button is now the /kitten command, and links, mentions, emoji and code are left alone. Ships switched off.
+- **Temp Mail:** ported from TestCord's TempMail. Ships switched off.
+- **Top Bar:** ported from TestCord's TopBar, as a clock, date and ping panel above your user area.
+- **Trigger Warning:** ported from TestCord's TriggerWarning.
+- **Typing Friends:** ported from TestCord's TypingFriends.
+- **Versions:** ported from TestCord's Versions.
+- **Voice Channel Search:** ported from TestCord's VoiceChannelSearch.
+- **Webcam Start Notifier:** ported from TestCord's WebcamStartNotifier.
+- **Word Count:** ported from TestCord's WordCount.
+- **Zero Width Sanitizer:** ported from TestCord's ZeroWidthSanitizer.
+- **Wiki Lookup:** ported from TestCord's WikiLookup.
+- **Roblox Filter:** ported from TestCord's RobloxFilter. Holding Shift to override is now an override word, and the AutoMod word check holds the message back with a note in place of a confirm box.
+- **Small Caps:** ported from TestCord's SmallCaps.
+- **Space Out:** ported from TestCord's SpaceOut.
+- **Starify:** ported from TestCord's Starify.
+- **Vaporwave Text:** ported from TestCord's VaporwaveText.
+- **Vibe Check:** ported from TestCord's VibeCheck.
+- **Ship Calc:** ported from TestCord's ShipCalc.
+- **Sent From My Uname:** ported from TestCord's SentFromMyUname. Sunbird cannot read uname or a user agent, so the automatic signature names Sunbird and the system instead.
+- **Restart Button:** ported from HaloCord's RestartButton.
+- **Role Duplication:** copy a role in this server or into another with `/duplicaterole`. Off by default, because it changes the server.
+- **View Raw Variant:** view or copy the raw data of a person, channel or server from its right-click menu.
+- **Roles Nahuy:** see where a role has its own channel rules with `/roleoverwrites`.
+- **User Flags:** label people with /flag; the label shows under their messages.
+- **Relationship Indicators:** friend and blocked icons after names.
+- **User Notes:** unlimited notes on people, with search and import from Discord's notes.
+- **Reaction Tracker:** see who reacts to your messages most with /reactionstats.
+- **Server Backup:** ported from TestCord's ServerBackup. Restore only adds roles and channels and never wipes the target server first.
+- **Server Diff:** ported from TestCord's ServerDiff as a Server changes row in the server menu. It takes pictures, lists changes with permission gains and losses named, and can watch servers live. Undoing changes, the audit-log who-did-it, sounds, banners and the stats tab are left out.
+- **Silent Edit:** ported from TestCord's SilentEdit.
+- **Slowmode Queue:** ported from TestCord's SlowmodeQueue. Replies and attachments in held messages are not kept, and the message box is not unlocked.
+- **Spotify Activity Toggle:** ported from TestCord's SpotifyActivityToggle.
+- **Summarize AI:** ported from TestCord's SummarizeAI. Bring your own AI key.
+- **Testfetch:** ported from TestCord's Testfetch.
+- **Time Alog:** ported from TestCord's TimeAlog.
+- **Translate Premium:** ported from TestCord's TranslatePremium.
+- **Tsundere Talk:** ported from TestCord's TsundereTalk. Bring your own AI key.
+- **Voice Server Info:** ported from TestCord's VoiceServerInfo.
+- **Wakatime:** ported from TestCord's Wakatime. Bring your own WakaTime key.
+- **Wellbeing:** ported from TestCord's Wellbeing.
+- **VAnalyzer:** ported from TestCord's VAnalyzer as a Check links row on messages. It asks FishFish's scam list, crt.sh for the site's age, the Wayback Machine and Sucuri SiteCheck, shows invite details, and with your own VirusTotal key looks links and files up there, files by fingerprint only. Automatic scanning of every message, link-click warnings, file uploads, CordCat, Hybrid Analysis, CERT.PL and WhereGoes are left out.
+- **Webhook Send:** ported from TestCord's WebhookSend as a page from the header. It sends text, one embed, a name and picture, read-aloud, a thread or a new forum post, plus any extra JSON fields. The tabbed editor, several embeds, buttons and the mention editor are left out; mentions can still go in the extra JSON.
+- **Word Bomb:** ported from TestCord's WordBomb, without auto-typing or AI definitions.
+- **Yaoi:** ported from TestCord's Yaoi.
+- **Yuri:** ported from TestCord's Yuri.
+- **IRC Colors:** new script plugin. Every person gets their own colour from their id, the same one Vencord gives them, shown as a dot after their name or as their message colour.
+- **Reveal All Spoilers:** the switch that uncovers spoilers in new messages now works. It listened for an event name Phoenix does not use.
+- **Ignore Calls:** new script plugin. Calls from people and group chats you pick stop ringing; add them from their right click menu or a call message.
+- **Plain Folder Icon:** new plugin that shows one plain folder picture on each server folder in place of the four small server icons (port of Vencord's PlainFolderIcon).
+- **Universal Mention:** new plugin that adds a `/mention` command that types anyone's mention into your message box, even when they cannot see the channel (port of Equicord's UniversalMention).
+- **Husk:** new plugin that adds a Husk row to the message menu to react with the husk emoji (port of Equicord's Husk), switched off by default.
+- **Ignore Activities:** new plugin that hides chosen games, streams, music and other activities from your status (port of Vencord's IgnoreActivities).
+- **I Love Spam:** new plugin that shows messages Discord would fold away as from a likely spammer (port of Vencord's iLoveSpam).
+- **Implicit Relationships:** new plugin that lists people you talk to who are not your friends (port of Vencord's ImplicitRelationships).
+- **Ingtoninator:** new plugin that adds "ington" to a word of each message you send (port of Equicord's Ingtoninator), switched off by default.
+- **Ping Notifications:** new plugin that shows a desktop banner for pings, DMs and friends talking (port of Equicord's PingNotifications), switched off by default.
+- **In Role:** new plugin that lists who has a role (port of Equicord's InRole).
+- **Mutual Group DMs:** new plugin that lists the group DMs you share with someone (port of Vencord's MutualGroupDMs).
+- **Polish Wording:** new plugin that tidies apostrophes, capitals and full stops as you send (port of Equicord's PolishWording), switched off by default.
+- **I Remember You:** new plugin that keeps a list of the people you talk with, per server (port of Equicord's IRememberYou).
+- **Pin Icon:** new plugin that marks pinned messages with a pin (port of Equicord's PinIcon).
+- **Message Colors:** new plugin that shows color codes in messages as colored swatches (port of Equicord's MessageColors).
+- **Message Link Embeds:** new plugin that previews the message a Discord message link points to (port of Vencord's MessageLinkEmbeds).
+- **More Commands:** new plugin with 42 slash commands for dice, text changes, faces and pictures (port of Equicord's MoreCommands), switched off by default.
+- **Profile Sets:** new plugin that saves and switches between whole profiles (port of Equicord's ProfileSets), switched off by default.
+- **Invisible Chat:** new plugin that hides secret text inside a message behind a password and reveals it, readable by Vencord's and Equicord's InvisibleChat (port of Vencord's InvisibleChat).
+- **Replace Google Search:** new plugin with a message menu row that searches the message's text with the engine you pick (port of Equicord's ReplaceGoogleSearch).
+- **Reveal All Spoilers:** new script plugin with a message menu row that uncovers every spoiler in a message, and a switch to uncover new ones (port of Vencord's RevealAllSpoilers).
+- **Preview Message:** new script plugin with an eye button that shows your next message only to you instead of sending it, plus `/preview` (port of Vencord's PreviewMessage).
+- **Rich Magnet Links:** new plugin that shows each magnet link's file name and size under the message, with a row to copy the links (port of Equicord's RichMagnetLinks).
+- MochaCord theme file for Sunbird's Themes tab (`themes/MochaCord.theme.css`), made from the same colours as Mocha Look, including every button, row, switch and scrollbar state.
+- **Checks:** every plugin's own logic tests now run on each pull request. Before, the plugins only built for wasm and their tests never ran.
+- Tone Indicators: with "skip code" off, a tag right after a backtick is now found too.
+- **Better Formatting:** ported from HaloCord's BetterFormatting.
+- **No Bullet Points:** ported from HaloCord's NoBulletPoints.
+- **Close All DMs:** ported from HaloCord's CloseAllDms, switched off by default.
+- **Profile Copy:** ported from HaloCord's ProfileCopyButton, switched off by default, with a saved copy and Undo.
+- **Fake URL:** ported from HaloCord's FakeUrl, switched off by default.
+- **Bulk Friend Remove:** ported from TestCord's BulkFriendRemove, switched off by default.
+- **Download All Attachments:** ported from Equicord's DownloadAllAttachments (browser or copied links; saving to disk needs change AH).
+- **Clone Emoji:** ported from ExpressionManager and HaloCord's ExpressionCloner (emojis only; stickers need change AI), switched off by default.
+- **Text Commands:** ported from TestCord's Annoiler, ClapText and BoldText, switched off by default.
+- **Auto Vaporwave:** ported from TestCord's AutoVaporwave, switched off by default.
+- **Avatar Grabber:** ported from TestCord's AvatarGrabber.
+- **Define:** ported from TestCord's Define.
+- **Abbreviation:** ported from TestCord's Abbreviation, switched off by default.
+- **Break Reminder:** ported from HaloCord's Break reminder.
+- **Copy Server:** ported from HaloCord's Copy server info, layout and emoji.
+- **Clear My Server Mute:** ported from HaloCord's Clear my server mute and the unmute half of TestCord's AskMeToMute, switched off by default.
+- **Bring Them Along:** ported from HaloCord's Bring them along, switched off by default.
+- **Auto Theme Switcher:** ported from TestCord's AutoThemeSwitcher.
+- **Bookmarks:** ported from TestCord's Bookmarks.
+- **ChatGPT:** ported from TestCord's ChatGPT, bring your own key.
+- **Chinese Whispers:** ported from TestCord's ChineseWhispers.
+- **Quick React:** ported from TestCord's CustomReactionButtons, switched off by default.
+- **Client Side Badges:** ported from TestCord's ClientSideBadges, switched off by default.
+- **Channel Gallery:** ported from TestCord's ChannelGallery.
+- **Calendar:** ported from TestCord's Calendar (notes, reminders and timestamps; no Google sync or repeating events).
+- Mocha Look 0.2.0: sets Discord's button, list row, tick box, switch, text box, danger and scrollbar state colours, so hover, press and selected no longer show white or grey blocks. Main buttons use the button fill with a blue edge unless Solid main buttons is on. New colour boxes, a free-text box for any other Discord colour, and a Use MochaCord's colours switch as the reset.
+- Mocha Look: corner roundness now defaults to 1, which leaves Sunbird's corner reshaper off. At 1.25 it drew white boxes behind buttons, see-through menu halves and offset menu layers.
+- **Owner Crown:** new plugin, ported from Vencord's ForceOwnerCrown.
+- **Fast Delete Channels:** new plugin, ported from Equicord's FastDeleteChannels, ships switched off.
+- **Friend Invites:** new plugin, ported from Vencord's FriendInvites, ships switched off.
+- **Custom Commands:** new plugin, ported from Vencord's CustomCommands, ships switched off.
+- **Content Warning:** new plugin, ported from Equicord's ContentWarning.
+- **Duplicate Category:** new plugin, ported from Equicord's DuplicateCategory, ships switched off.
+- **Friendship Ranks:** new plugin, ported from Equicord's FriendshipRanks.
+- **Custom Folder Icons:** new plugin, ported from Equicord's CustomFolderIcons.
+- **GitHub Repos:** new plugin, ported from Equicord's GitHubRepos, ships switched off.
+- **Ghosted:** new plugin, ported from Equicord's Ghosted.
+- **GIF Collections:** new plugin, ported from Equicord's GifCollections, ships switched off.
+- **For contributors:** new plugins need no line in the plugin list, README or CHANGELOG. Each plugin carries its README line in `[package.metadata.hcs]`, each pull request adds a note in `changes/`, and a job writes both lists after the merge.
+- First plugins for Sunbird: Copy User Mention, Copy User URL, Copy Media Link, Copy Sticker Link, Quick Mention and Mocha Look.
+- `cargo hcs` builds, packs and installs the plugins without opening a window.
+- Shared logic in `crates/hcs-logic`, with tests.
+- Copy File Contents: ported from HaloCord's CopyFileContents.
+- Copy Profile Colors: ported from HaloCord's CopyProfileColors.
+- Voice Download: ported from HaloCord's VoiceDownload.
+- New User Indicator: ported from HaloCord's NewUserIndicator.
+- Normalize Links: ported from HaloCord's NormalizeMessageLinks.
+- Forward Details: ported from HaloCord's BetterForwardMeta.
+- Dead Members: ported from HaloCord's DeadMembers.
+- Message Load Timer: ported from HaloCord's MessageFetchTimer.
+- Song Link: ported from HaloCord's SongLink.
+- Voice Count: ported from HaloCord's VoiceCount.
+- Reaction Logger: ported from HaloCord's ReactionLogger.
+- Toast Notifications: ported from HaloCord's ToastNotifications.
+- Notify User Changes: ported from HaloCord's NotifyUserChanges.
+- Last Online: ported from HaloCord's LastOnline.
+- Boost Counts: ported from HaloCord's BoostCounts.
+- Blocked List: ported from HaloCord's BetterBlockedUsers.
+- Mute All Servers: ported from HaloCord's MuteAllServers. Switched off by default.
+- Pause Invites Forever: ported from HaloCord's PauseInvitesForever. Switched off by default.
+- Quick Msg: ported from HaloCord's QuickMsg. Switched off by default.
+- Message Burst: ported from HaloCord's MessageBurst. Switched off by default.
+- AntiLog Premium: ported from HaloCord's AntilogPremium. Switched off by default.
+- Lyrics Status: ported from HaloCord's LyricsStatus. Switched off by default.
+- Purge DMs: ported from TestCord's PurgeDMs. Switched off by default.
+- Signature: ported from Equicord's Signature. Switched off by default.
+- Talk In Reverse: ported from Equicord's TalkInReverse. Switched off by default.
+- Write Upper Case: ported from Equicord's WriteUpperCase. Switched off by default.
+- Silence Users: ported from Equicord's SilenceUsers. Switched off by default.
+- Reply Ping Control: ported from Equicord's ReplyPingControl. Switched off by default.
+- Split Large Messages: ported from Equicord's SplitLargeMessages. Switched off by default.
+- Tone Indicators: ported from Equicord's ToneIndicators. Switched off by default.
+- Unit Converter: ported from Equicord's UnitConverter. Switched off by default.
+- Repeat Messages: ported from Equicord's RepeatMessages. Switched off by default.
+- Sed Enhanced: ported from Equicord's SedEnhanced. Switched off by default.
+- Pronouns: ported from Vencord's UserMessagesPronouns. Switched off by default.
+- Save Favorite GIFs: ported from Equicord's SaveFavoriteGIFs. Switched off by default.
+- Quick Theme Switcher: ported from Equicord's QuickThemeSwitcher. Switched off by default.
+- Scheduled Messages: ported from Equicord's ScheduledMessages. Switched off by default.
+- Show Connections: ported from Vencord's ShowConnections.
+- At Someone: ported from Equicord's AtSomeone.
+- Better Invites: ported from Equicord's BetterInvites.
+- Mutual Servers: ported from Equicord's BetterMutualServers.
+- Plus Reacts: ported from Equicord's BetterPlusReacts.
+- Poll Details: ported from Equicord's BetterPollDetails.
+- Time Mention: ported from Equicord's BetterTimeMention.
+- Pin Without Asking: ported from Equicord's BypassPinPrompt.
+- Status Bypass: ported from Equicord's BypassStatus.
+- Cancel Friend Request: ported from Equicord's CancelFriendRequest.
+- Channel Badges: ported from Equicord's ChannelBadges.
+- Decode Base64: ported from Equicord's DecodeBase64 (baseDecoder).
+- Google That: ported from Equicord's GoogleThat.
+- Hop On: ported from Equicord's HopOn.

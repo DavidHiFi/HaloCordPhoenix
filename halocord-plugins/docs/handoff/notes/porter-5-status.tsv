@@ -1,0 +1,68 @@
+name	sunbird_status	note
+EmbedBuilder	hc-ported	porter-5, PR #9
+FastPFP	hc-ported	porter-5, PR #9
+FemboyCommand	hc-ported	porter-5, PR #9
+FirstMessageGuard	hc-ported	porter-5, PR #9
+Freaky	hc-ported	porter-5, PR #9
+GoodPerson	hc-ported	porter-5, PR #9
+Grammar	hc-ported	porter-5, PR #9
+GrammarFix	hc-ported	porter-5, PR #9
+IconExport	hc-ported	porter-5, PR #9
+LeaveAllGroups	hc-ported	porter-5, PR #9
+LeetText	hc-ported	porter-5, PR #9
+MessageCleaner	hc-ported	porter-5, PR #9
+MessageStatistics	hc-ported	porter-5, PR #9
+MessageTags	hc-ported	porter-5, PR #9
+MetadataScanner	hc-ported	porter-5, PR #9
+MiniGames	hc-ported	porter-5, PR #9
+MuteUnmuteServers	hc-ported	porter-5, PR #9
+MutualServerMembers	hc-ported	porter-5, PR #9
+Nyaaa	hc-ported	porter-5, PR #9
+OpSec	hc-ported	porter-5, PR #9
+Personify	hc-ported	porter-5, PR #9
+PollMaker	hc-ported	porter-5, PR #9
+ProfanityFilter	hc-ported	porter-5, PR #9
+ProfileMedia	hc-ported	porter-5, PR #9
+EventPinner	hc-ported	porter-5, PR #9
+Modes	hc-ported	porter-5, PR #9
+Friend joins note	hc-ported	porter-5, PR #9
+Mod alert	hc-ported	porter-5, PR #9
+PurgeMessages	hc-ported	porter-5: covered by Message Cleaner's /purge
+GetMyToken	not-needed:unsafe	porter-5: see porter-5.md
+GhostClient	not-needed:unsafe	porter-5: see porter-5.md
+GhostSelfbot	not-needed:unsafe	porter-5: see porter-5.md
+GifSpammer	not-needed:unsafe	porter-5: see porter-5.md
+GreedCmds	not-needed:unsafe	porter-5: see porter-5.md
+GroupKicker	not-needed:unsafe	porter-5: see porter-5.md
+GuildCopier	not-needed:unsafe	porter-5: see porter-5.md
+Huskbot	not-needed:unsafe	porter-5: see porter-5.md
+Impersonate	not-needed:unsafe	porter-5: see porter-5.md
+MassMention	not-needed:unsafe	porter-5: see porter-5.md
+NitroSniper	not-needed:unsafe	porter-5: see porter-5.md
+OwoSelf	not-needed:unsafe	porter-5: see porter-5.md
+MultiInstance	not-needed:unsafe	porter-5: see porter-5.md
+GimmeAllPermissions	not-needed:unsafe	porter-5: see porter-5.md
+LockGroup	not-needed:unsafe	porter-5: see porter-5.md
+E2EEPrivateChat	impossible:no Sunbird API for it	porter-5: see porter-5.md
+EasyMusic	impossible:no Sunbird API for it	porter-5: see porter-5.md
+FloeP2PService	impossible:no Sunbird API for it	porter-5: see porter-5.md
+MacOsButtons	impossible:no Sunbird API for it	porter-5: see porter-5.md
+OBS Remote Control	impossible:no Sunbird API for it	porter-5: see porter-5.md
+PowerSync	impossible:no Sunbird API for it	porter-5: see porter-5.md
+MessageListeningCover	impossible:no Sunbird API for it	porter-5: see porter-5.md
+JSTextReplace	impossible:no Sunbird API for it	porter-5: see porter-5.md
+FileViewer	impossible:no Sunbird API for it	porter-5: see porter-5.md
+PdfViewer	impossible:no Sunbird API for it	porter-5: see porter-5.md
+Pinterest Tool	impossible:no Sunbird API for it	porter-5: see porter-5.md
+HyprTilesPremium	not-needed:does nothing on a native client	porter-5: see porter-5.md
+PerformanceBoost	not-needed:does nothing on a native client	porter-5: see porter-5.md
+Eval	not-needed:does nothing on a native client	porter-5: see porter-5.md
+ProfileCommand	needs-fork:new	porter-5: hook named in porter-5.md
+HotkeyNav	needs-fork:new	porter-5: hook named in porter-5.md
+LastFMRichPresence	needs-fork:new	porter-5: hook named in porter-5.md
+MediaStatus	needs-fork:new	porter-5: hook named in porter-5.md
+LivingAccent	needs-fork:new	porter-5: hook named in porter-5.md
+ExportDM	needs-fork:new	porter-5: hook named in porter-5.md
+HideSuggestedChannels	needs-fork:new	porter-5: hook named in porter-5.md
+EditChannels	needs-fork:new	porter-5: hook named in porter-5.md
+EditRoles	needs-fork:new	porter-5: hook named in porter-5.md

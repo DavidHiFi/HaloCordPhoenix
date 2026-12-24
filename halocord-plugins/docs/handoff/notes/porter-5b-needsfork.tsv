@@ -1,0 +1,117 @@
+name	status	reason
+EditChannels	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+EditRoles	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+EmojiOnMouseUp	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+EncryptedMessage	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+EventLogs	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+everytwo	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+ExpandedWidgets	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+ExportDM	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+Exporter	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+Fake Accounts	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+Fake camera	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+Fake deafen	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+Fake DMs	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+Fake mute	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+Fake stream	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+FakeConnections	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+FakeDM	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+FakeFriends	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+FakeIndicators	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+FakeMuteDeafen	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+FakePerm	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+FakeProfile	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+FakeSwitcher	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+FakeUserProfile	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+FakeUserSwitcher	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+FakeVoice	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+FakeVoicePremium	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+FakeVoiceStates	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+FastDiscord	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+FavoriteMedia	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+FileConverter	needs-fork:files	Needs a way to upload a file or save one to disk. The pinned SDK has neither.
+FloatingNotes	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+FloodPanel	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+FollowMajority	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+FollowMe	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+FollowUser	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+FollowVoiceUser-Extand	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+Force Mono	needs-fork:audio	Needs a hook into the call's audio. The pinned SDK has none.
+ForceRoleColor	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+Forum sort	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+FreeFav	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+FreezePresence	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+FriendsInVoice	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+FriendsRemover	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+GatewayLogger	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+GCTrap	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+GhostTyping	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+GifCaptioner	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+GifTransfer	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+GoLiveBypass	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+GoofcordSecurity	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+GoofcordSettings	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+HaloCalls	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+HaloKeybinds	needs-fork:desktop	Needs global keys or an in-game overlay outside Discord's window. The pinned SDK has no such hook.
+HaloOverlay	needs-fork:desktop	Needs global keys or an in-game overlay outside Discord's window. The pinned SDK has no such hook.
+HeartGifs	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+HideMutedCategories	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+HideSidebarTabs	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+HideSuggestedChannels	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+Hook	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+HotkeyNav	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+HyprTiles	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+ID Translater	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+Identity	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+IdlePage	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+IgnoreTerms	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+IGP	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+ImportMultiTokens	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+InfiniteRing	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+InviteSizeFilter	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+Jump to start	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+JunkCleanup	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+LastFMRichPresence	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+Leash	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+Leave when they join	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+LivingAccent	needs-fork:activity	Needs a way to show an activity or rich presence. The pinned SDK cannot set one.
+LocalMessageEditor	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+LongMsgTxt	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+MassDM	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+MediaStatus	needs-fork:activity	Needs a way to show an activity or rich presence. The pinned SDK cannot set one.
+MessageScheduler	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+MessagesScrapper	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+MicSpamGuard	needs-fork:audio	Needs a hook into the call's audio. The pinned SDK has none.
+MimicTroll	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+ModalFade	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+MoreAlts	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+MoreGuildDiscoveryCategories	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+MoreJumboEmoji	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+MoreReact	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+MultiServerAutoban	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+Mute when server muted	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+MuteAlert	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+NameStyleChanger	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+NativeTranslate	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+NavidromeRPC	ported:pr29	Ported in batch 3 (porter-5c, PR #29) on the fork hooks pinned at sunbird c83591c7. Mark hc-ported once it merges.
+NewlinesInCommands	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+NoDMWhileStreaming	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+NoEditedTimestamp	hc-ported (porter-5b PR)	Ported on the pinned SDK.
+NoOnboarding	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+NoStreamPopout	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+Open links in apps	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+OSSpoofer	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+OverlayFix	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+PasscodeLock	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+PasswordProtect	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+PhilsPluginLibrary	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+Pin to Voice Channel	needs-fork:voice-state	Needs a way to send voice state or join, leave and move in calls. The pinned SDK cannot touch voice.
+PinterestSearch	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+PlatformEmulator	not-needed:unsafe	Sends mass pings, floods or mass DMs, impersonates people, fakes messages, handles tokens, moves or traps other people, or logs and profiles other people. The brief rules these out.
+Plugins Shortcut Button	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+PluginStars	not-needed	Not needed in Sunbird: it fixes Electron or web-page problems a native client does not have, duplicates something Sunbird already does (its own plugin list, no-telemetry, Scheduled Messages), or is an empty placeholder or library.
+Pretty Notifications	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+ProfileCommand	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+ProfileInCall	needs-fork:ui	Needs a hook into a part of the window the pinned SDK cannot reach: the GIF or emoji picker, the channel list, sidebar, onboarding, modals, profiles, notifications, the account switcher, keyboard navigation or an in-app jump to a message.
+ProfileVisibility	needs-fork:local-override	Needs a hook that changes how names, roles, colours, profiles or friends look on this computer only. The pinned SDK can only rewrite messages and a few events.
+PunishmentCommands	hc-ported (porter-5b PR)	Ported on the pinned SDK.

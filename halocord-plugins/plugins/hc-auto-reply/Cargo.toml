@@ -1,0 +1,18 @@
+[package]
+name              = "hc-auto-reply"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Auto Reply:** Answers DMs for you from a list of messages you write. Off at first.'''
+source    = "TestCord"
+developer = "User"

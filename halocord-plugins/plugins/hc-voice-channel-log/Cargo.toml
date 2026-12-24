@@ -1,0 +1,19 @@
+[package]
+name              = "hc-voice-channel-log"
+version           = "0.1.3"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic   = { workspace = true }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Voice Channel Log:** Keeps a list of who joined, left and moved in voice channels.'''
+source    = "Equicord"
+developer = "Sqaaakoi"

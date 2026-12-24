@@ -9,7 +9,7 @@ catalog=$(mktemp -d)
 trap 'rm -rf "$catalog"' EXIT
 # Git must not change line endings: every plugin is checked by its SHA-256.
 git clone --quiet --config core.autocrlf=false --depth 1 --branch catalog \
-  https://github.com/DavidHiFi/HaloCord-Discord-Phoenix.git "$catalog"
+  https://github.com/DavidHiFi/HaloCordPhoenix.git "$catalog"
 echo "Plugin catalogue $(git -C "$catalog" rev-parse HEAD)"
 
 rm -rf payload

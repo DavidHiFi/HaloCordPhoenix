@@ -1,0 +1,58 @@
+name: Plugin bug
+description: Report a HaloCord plugin that breaks or behaves differently from the original.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search the [issue list](https://github.com/DavidHiFi/HaloCordPhoenix/issues?q=is%3Aissue)
+        for the plugin name before opening a report.
+
+        Reports are public. Use sample text and remove private messages, account or
+        server details, and personal paths from anything you share. Keep tokens,
+        cookies, request headers, full logs and crash dumps out of the report.
+
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin name and version
+      description: Give the name shown in Plugins and the version if you can find it.
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Client versions and operating system
+      description: List your HaloCord version, Discord Phoenix version and operating system.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: If this differs from the original plugin, name it and say what it did.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How do we see the bug?
+      description: List the steps and any plugin settings that matter.
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened instead?
+      description: Say how often it happens. A cropped screenshot or redacted error line can help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: conflicts
+    attributes:
+      label: Does it happen with only this plugin enabled?
+      description: If you tried it, share the result and name any other plugin that brings the bug back.

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-fake-url"
+version           = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Fake URL:** a chat bar button and `/fakeurl` send a link that shows one text but opens another page. Off at first.'''
+source    = "TestCord"
+developer = "x2b"

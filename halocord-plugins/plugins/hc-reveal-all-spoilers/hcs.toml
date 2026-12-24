@@ -1,0 +1,6 @@
+# Read by `cargo hcs readme`. hc-reveal-all-spoilers is a script plugin, so it has no Cargo.toml.
+[hcs]
+section = "Chat"
+blurb   = '''**Reveal All Spoilers:** Uncovers every spoiler in a message at once. [How to add it](plugins/hc-reveal-all-spoilers/README.md).'''
+source    = "Vencord"
+developer = "whqwert"

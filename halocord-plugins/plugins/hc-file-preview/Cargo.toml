@@ -1,0 +1,18 @@
+[package]
+name              = "hc-file-preview"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**File Preview:** Opens PDF, Office and 3D files from a message in a viewer page.'''
+source    = "TestCord"
+developer = "x2b"

@@ -1,0 +1,25 @@
+# Build output
+target/
+dist/
+build/
+out/
+bin/
+obj/
+node_modules/
+*.pdb
+
+# Local only
+.env
+.env.*
+*.log
+*.bak-*
+*.tmp
+.vs/
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Build tools fetched by `cargo hcs build`
+.tools/

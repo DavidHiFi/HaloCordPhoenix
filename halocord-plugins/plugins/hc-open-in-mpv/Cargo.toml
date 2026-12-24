@@ -1,0 +1,18 @@
+[package]
+name              = "hc-open-in-mpv"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Open In Mpv:** Right-click a message with a video and play it in mpv. Off at first.'''
+source    = "Equicord"
+developer = "greyxp1"

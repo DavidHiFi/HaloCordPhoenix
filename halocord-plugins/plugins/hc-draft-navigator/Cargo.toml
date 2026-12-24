@@ -1,0 +1,18 @@
+[package]
+name              = "hc-draft-navigator"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Draft Navigator:** Lists every unsent draft with a search, a preview and a Jump button, from a chat bar button or `/drafts`. Off at first.'''
+source    = "Equicord"
+developer = "rot"

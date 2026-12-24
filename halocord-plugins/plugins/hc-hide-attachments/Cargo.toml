@@ -1,0 +1,18 @@
+[package]
+name              = "hc-hide-attachments"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Hide Attachments:** Hide one message's pictures, videos and embeds from its menu, just for you.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

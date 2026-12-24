@@ -1,0 +1,6 @@
+# Read by `cargo hcs readme`. hc-preview-message is a script plugin, so it has no Cargo.toml.
+[hcs]
+section = "Chat"
+blurb   = '''**Preview Message:** See how your message will look before you send it. [How to add it](plugins/hc-preview-message/README.md).'''
+source    = "Vencord"
+developer = "Syncxv"

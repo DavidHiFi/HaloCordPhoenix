@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-open-in-app"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Open In App:** Opens music, Steam and Discord links from a message in their own app. Off at first.'''
+source    = "Vencord"
+developer = "V"

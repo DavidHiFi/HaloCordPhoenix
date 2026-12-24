@@ -1,0 +1,104 @@
+# Publishes the plugins HaloCord ships with and updates from: every built plugin
+# and index.json on the `catalog` branch. The
+# branch is the release; plugins have no GitHub releases of their own. HaloCord reads this address on its own, so users add nothing:
+#   https://raw.githubusercontent.com/DavidHiFi/HaloCordPhoenix/catalog/index.json
+# The branch is build output only, rewritten on every run, so it holds one
+# commit and never grows with the wasm files' history. It runs after each push
+# to main that can change a plugin, and weekly in case a run was missed.
+name: Plugin catalog
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "halocord-plugins/plugins/**"
+      - "halocord-plugins/crates/hcs/**"
+      - "halocord-plugins/crates/hcs-logic/**"
+      - "halocord-plugins/Cargo.toml"
+      - "halocord-plugins/Cargo.lock"
+      - ".github/workflows/plugin-catalog.yml"
+  schedule:
+    - cron: "11 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: halocord-plugins
+
+jobs:
+  publish:
+    name: Publish the plugin repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust stable, and the plugins' pinned nightly
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cd plugins && rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            halocord-plugins -> target
+            halocord-plugins/plugins -> target
+      - name: Cache plugin-pack and wasm-opt
+        uses: actions/cache@v4
+        with:
+          path: halocord-plugins/.tools
+          key: hcs-tools-${{ runner.os }}-${{ hashFiles('halocord-plugins/crates/hcs/src/main.rs') }}
+      - name: Build every plugin
+        run: cargo hcs build
+      - name: Write index.json
+        run: cargo hcs index
+      - name: Check index.json
+        run: cargo hcs index --check
+      - name: Match every source plugin and verify the packaged files
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # A Rust plugin in `exclude` of plugins/Cargo.toml is kept in the tree and not
+          # offered. Script plugins sit there too and still ship.
+          python3 -c 'import tomllib; print("\n".join(tomllib.load(open("plugins/Cargo.toml", "rb"))["workspace"].get("exclude", [])))' > "$RUNNER_TEMP/excluded"
+          find plugins -mindepth 1 -maxdepth 1 -type d -name 'hc-*' -printf '%f\n' | sort | while read -r plugin; do
+            if grep -qxF "$plugin" "$RUNNER_TEMP/excluded" && [ ! -f "plugins/$plugin/$plugin.js" ]; then continue; fi
+            echo "$plugin"
+          done > "$RUNNER_TEMP/sources"
+          jq -er '.[] | .name' dist/index.json | sort > "$RUNNER_TEMP/packages"
+          diff -u "$RUNNER_TEMP/sources" "$RUNNER_TEMP/packages"
+          cd dist
+          jq -e 'length > 0 and all(.[]; (.url == (.name + "." + .format)) and (.sha256 | test("^[0-9a-f]{64}$")))' index.json
+          jq -r '.[] | "\(.sha256)  \(.url)"' index.json | sha256sum --strict --quiet -c -
+      - name: Publish to the catalog branch
+        run: |
+          set -euo pipefail
+          # index.json holds every plugin's hash, so an identical one means the
+          # catalog already serves this exact build and nothing needs pushing.
+          published="$(mktemp)"
+          if curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/catalog/index.json" -o "$published" \
+             && cmp -s "$published" dist/index.json; then
+            echo "The catalog already lists these exact plugins; nothing to publish."
+            exit 0
+          fi
+          # index.json and the plugins are all in dist/; keep them while the
+          # checkout is cleared for the orphan branch.
+          catalog="$(mktemp -d)"
+          cp -r dist/. "$catalog/"
+          cd "$GITHUB_WORKSPACE"
+          git checkout --orphan catalog
+          git rm -rf --quiet --cached .
+          git clean -fdxq
+          cp -r "$catalog/." .
+          git add --all
+          # Only what was built may reach the branch.
+          diff <(cd "$catalog" && find . -type f -printf '%P\n' | sort) <(git ls-files | sort)
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet -m "Catalog: plugins from ${GITHUB_SHA}"
+          # Generated output, not history: one fresh commit replaces the last.
+          git push --force origin catalog

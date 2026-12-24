@@ -1,0 +1,18 @@
+[package]
+name              = "hc-stereo-loader"
+version           = "0.2.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Stereo Loader:** True stereo microphone audio at up to 384 kbit/s, from 99f9's PhoenixStereo. Windows only. Off at first.'''
+source    = "TestCord"
+developer = "SirPhantom89"

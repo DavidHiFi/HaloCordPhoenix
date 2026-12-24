@@ -1,0 +1,21 @@
+[package]
+name              = "hc-timezones"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic   = { workspace = true }
+# The zone rules ship inside the plugin because the host only reports its own offset.
+jiff        = { version = "0.2.46", default-features = false, features = [ "std", "tzdb-bundle-always" ] }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Timezones:** Shows people's local time next to their messages and on their profile. Off at first.'''
+source    = "Equicord"
+developer = "Syncxv"

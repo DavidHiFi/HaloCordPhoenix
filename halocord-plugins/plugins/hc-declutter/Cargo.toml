@@ -1,0 +1,18 @@
+[package]
+name              = "hc-declutter"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Look"
+blurb   = '''**Declutter:** Less profile flair and fewer shop rows: decorations, nameplates, effects, frames, clan tags, styled names and the server boost bar go, and the Shop, Quests, Gift and Orbs items can be hidden. On at first.'''
+source    = "Equicord"
+developer = "Leon135, prism, Kyuuhachi and SomeAspy"

@@ -1,0 +1,6 @@
+# Read by `cargo hcs readme`. hc-ping-under-name is a script plugin, so it has no Cargo.toml.
+[hcs]
+section = "Voice"
+blurb   = '''**Ping Under Name:** Moves the call ping from under the call timer to underneath your name.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

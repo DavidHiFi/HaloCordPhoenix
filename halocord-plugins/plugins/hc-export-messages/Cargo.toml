@@ -1,0 +1,18 @@
+[package]
+name              = "hc-export-messages"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Export Message:** Saves one message as a text file from its menu, and your contacts lists to the clipboard on request.'''
+source    = "Equicord"
+developer = "veygax"

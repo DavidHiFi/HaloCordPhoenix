@@ -1,0 +1,18 @@
+[package]
+name              = "hc-auto-message-repeater"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Auto Message Repeater:** Sends your messages over and over on a timer. Off at first.'''
+source    = "TestCord"
+developer = "x2b"

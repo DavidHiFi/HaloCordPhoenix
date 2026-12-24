@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-engine"
+version           = "0.2.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**HaloCord Engine:** Higher microphone quality, an equalizer and loudness guards inside Discord's voice. Linux only.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

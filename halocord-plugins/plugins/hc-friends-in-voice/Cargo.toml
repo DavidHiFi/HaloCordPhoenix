@@ -1,0 +1,19 @@
+[package]
+name              = "hc-friends-in-voice"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic   = { workspace = true }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Friends In Voice:** A top bar button lists which voice channel your friends are in, with Join beside each. Right-click someone and pick Watch in voice to keep them on the list. Off at first.'''
+source    = "TestCord"
+developer = "LOSTSTR"

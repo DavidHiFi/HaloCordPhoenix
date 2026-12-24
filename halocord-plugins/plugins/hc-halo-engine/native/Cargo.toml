@@ -1,0 +1,24 @@
+[package]
+name        = "hc-halo-engine-native"
+description = "HaloCord Engine's native library: finds Phoenix's Opus voice encoder and measures the microphone frames it encodes"
+version     = "0.1.0"
+edition     = "2024"
+license     = "EUPL-1.2"
+publish     = false
+
+# Built for the host (x86-64 Linux), not wasm, so it stays out of the plugin workspace. Build it
+# from the repo root with `plugins/hc-halo-engine/build-native.sh`.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib", "rlib" ]
+path       = "src/lib.rs"
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = 3
+# A panic inside Discord's process ends Discord either way; abort keeps the library small and
+# makes that explicit. The code avoids panicking paths (no unwrap, no unchecked indexing).
+panic         = "abort"
+strip         = true

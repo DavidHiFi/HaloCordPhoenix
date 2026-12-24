@@ -1,0 +1,18 @@
+[package]
+name              = "hc-force-mono"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Force Mono:** a button by your name that plays everyone in mono, the same in both ears. Windows only. Off at first.'''
+source    = "TestCord"
+developer = "deracul"
