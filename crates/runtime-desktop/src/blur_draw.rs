@@ -10,12 +10,10 @@ use std::sync::OnceLock;
 use phoenix_hook::image::Image;
 use phoenix_sigs::locate::blur_draw::{
    BLUR,
-   BLURS,
+   BlurDraw,
    CLEAR,
-   COPIES,
    COPY,
    COPY_SIZE,
-   KIND,
    READY,
 };
 
@@ -24,14 +22,6 @@ type Blur = [u8; BLUR];
 /// `draw(renderer, &scene, &Batch) -> Option<Box<Error>>`.
 type DrawFn = unsafe extern "C" fn(*const u8, *const u8, *const Batch) -> usize;
 
-/// The part of a scene the draw reads for a batch of blurs.
-#[repr(C)]
-struct Scene {
-   unread: [usize; BLURS / 8],
-   blurs:  *const Blur,
-   len:    usize,
-}
-
 #[repr(C)]
 struct Batch {
    kind:  usize,
@@ -39,23 +29,24 @@ struct Batch {
    end:   usize,
 }
 
-static ORIG: OnceLock<DrawFn> = OnceLock::new();
+static ORIG: OnceLock<(DrawFn, BlurDraw)> = OnceLock::new();
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-   let target = match crate::located::BLUR_DRAW.get(ix) {
-      Ok(target) => target,
+   let found = match crate::located::BLUR_DRAW.get(ix) {
+      Ok(found) => found,
       Err(err) => {
          log::warn!("blur draw: {err}, sharp content shows through blurs");
          return;
       },
    };
+   let target = found.draw;
    // SAFETY: the locator names the renderer's own function of this signature,
    // and plugins load before its UI starts.
    let orig = unsafe {
       crate::hook::<DrawFn>(image, target, draw_detour as *const () as usize, "blur draw")
    };
    if let Some(orig) = orig {
-      let _ = ORIG.set(orig);
+      let _ = ORIG.set((orig, found));
       log::info!("blur draw: hooked @ {target:#x}");
    }
 }
@@ -65,28 +56,33 @@ unsafe extern "C" fn draw_detour(
    scene: *const u8,
    batch: *const Batch,
 ) -> usize {
-   let Some(orig) = ORIG.get().copied() else {
+   let Some((orig, at)) = ORIG.get().copied() else {
       return 0;
    };
    // SAFETY: the renderer passes its live scene and batch.
-   let erased = unsafe { with_erases(renderer, scene, &*batch) };
+   let erased = unsafe { with_erases(renderer, scene, &*batch, at) };
    let Some(blurs) = erased else {
       // SAFETY: forwards Discord's own arguments.
       return unsafe { orig(renderer, scene, batch) };
    };
-   let scene = Scene {
-      unread: [0; BLURS / 8],
-      blurs:  blurs.as_ptr(),
-      len:    blurs.len(),
-   };
+   let scene = scene_with(&blurs, at.blurs);
    let batch = Batch {
-      kind:  KIND,
+      kind:  at.kind,
       start: 0,
       end:   blurs.len(),
    };
-   // SAFETY: for blurs the draw reads only the fields `Scene` fills, which the
-   // locator checks, and `blurs` outlives the call.
-   unsafe { orig(renderer, (&raw const scene).cast(), &raw const batch) }
+   // SAFETY: for blurs the draw reads only the two fields `scene_with` fills,
+   // which the locator checks, and `blurs` outlives the call.
+   unsafe { orig(renderer, scene.as_ptr().cast(), &raw const batch) }
+}
+
+/// A scene with nothing in it but `blurs`, whose pointer and count go at the
+/// byte offset `at`.
+fn scene_with(blurs: &[Blur], at: usize) -> Vec<usize> {
+   let mut scene = vec![0; at / 8];
+   scene.push(blurs.as_ptr().expose_provenance());
+   scene.push(blurs.len());
+   scene
 }
 
 /// The batch's blurs with an erase before each one that will be painted, or
@@ -95,16 +91,21 @@ unsafe extern "C" fn draw_detour(
 /// # Safety
 ///
 /// `renderer` and `scene` are the live arguments of the draw.
-unsafe fn with_erases(renderer: *const u8, scene: *const u8, batch: &Batch) -> Option<Vec<Blur>> {
-   if batch.kind != KIND || batch.start >= batch.end {
+unsafe fn with_erases(
+   renderer: *const u8,
+   scene: *const u8,
+   batch: &Batch,
+   at: BlurDraw,
+) -> Option<Vec<Blur>> {
+   if batch.kind != at.kind || batch.start >= batch.end {
       return None;
    }
    // SAFETY: the locator pins both offsets to the pointer and count the draw
    // itself reads.
    let (blurs, copies) = unsafe {
       (
-         table::<Blur>(scene.add(BLURS))?,
-         table::<[u32; COPY_SIZE / 4]>(renderer.add(COPIES))?,
+         table::<Blur>(scene.add(at.blurs))?,
+         table::<[u32; COPY_SIZE / 4]>(renderer.add(at.copies))?,
       )
    };
    erase_first(blurs.get(batch.start..batch.end)?, |copy| {
@@ -162,7 +163,9 @@ mod tests {
 
    #[test]
    fn the_scene_puts_the_blurs_where_the_draw_reads_them() {
-      assert_eq!(std::mem::offset_of!(Scene, blurs), BLURS);
-      assert_eq!(std::mem::offset_of!(Scene, len), BLURS + 8);
+      let blurs = [blur(3, 1), blur(3, 0)];
+      let scene = scene_with(&blurs, 0x870);
+      assert_eq!(scene[0x870 / 8], blurs.as_ptr().addr());
+      assert_eq!(scene[0x878 / 8], blurs.len());
    }
 }

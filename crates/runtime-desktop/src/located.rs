@@ -597,7 +597,7 @@ pub static BACKDROP_BLUR: Locator<usize> =
       locate::backdrop_blur::backdrop_blur(ix)
    });
 #[cfg(all(windows, x86_desktop))]
-pub static BLUR_DRAW: Locator<usize> =
+pub static BLUR_DRAW: Locator<locate::blur_draw::BlurDraw> =
    Locator::new("blur_draw::blur_draw", |ix| locate::blur_draw::blur_draw(ix));
 #[cfg(x86_desktop)]
 pub static CHAT_TOAST_OUTLINE: Locator<usize> =

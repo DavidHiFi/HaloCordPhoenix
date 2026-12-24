@@ -2681,7 +2681,9 @@ pub const LOCATORS: &[Locator] = &[
       families: DESKTOP,
       run:      |ix| {
          if ix.isa == (crate::index::Isa::X86_64 { win64: true }) {
-            hookable(ix, blur_draw::blur_draw(ix)?)
+            let found = blur_draw::blur_draw(ix)?;
+            hookable(ix, found.draw)?;
+            Ok(format!("{found:x?}"))
          } else {
             Ok("Windows x86-64 only".to_owned())
          }
