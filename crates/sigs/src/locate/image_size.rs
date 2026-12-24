@@ -8,8 +8,11 @@
 //! what size to draw it at. When the answer is the image's own size it leaves
 //! `width` and `height` out, and the proxy sends the image as uploaded.
 //!
-//! The fit function has one other caller, a small wrapper that sizes an image
-//! in layout. Only the builder's call is answered, by its return address.
+//! The fit function can have one other caller, a small wrapper that sizes an
+//! image in layout. Only the builder's call is answered, by its return
+//! address.
+
+use phoenix_hook::pattern::Pattern;
 
 use crate::{
    Found,
@@ -37,16 +40,21 @@ pub fn image_size(ix: &Index<'_>) -> Found<ImageSize> {
    if ix.isa != (Isa::X86_64 { win64: true }) {
       return Err("Windows x86-64 only".to_owned());
    }
-   let query = ix
-      .literal(b"animated=true")
-      .and(&ix.literal(b"quality=lossless"))
-      .and(&ix.literal(b"&height="));
-   let query = query.one("media proxy query builder")?;
-   let mut fits = query
-      .calls_at()
-      .into_iter()
-      .filter(|&(_, callee)| is_fit(ix, query.start, callee))
-      .collect::<Vec<(usize, usize)>>();
+   // cmp byte ptr [rcx], 0; cmovne edx, [rcx+8]; cmovne eax, [rcx+4]
+   const OWN_SIZE: Pattern = Pattern::new("80 39 00 0F 45 51 08 0F 45 41 04");
+   let queries = ix.literal(b"&height=");
+   let mut fits = Vec::new();
+   for fit in ix.funcs(ix.image.scan(OWN_SIZE)).iter() {
+      for query in queries.iter() {
+         fits.extend(
+            query
+               .calls_at()
+               .into_iter()
+               .filter(|&(_, callee)| callee == fit.start),
+         );
+      }
+   }
+   fits.sort_unstable();
    fits.dedup();
    let (site, fit) = crate::one("image fit", &fits)?;
    if ix.image.read(site, 1) != Some(&[CALL_REL32][..]) {
@@ -56,23 +64,4 @@ pub fn image_size(ix: &Index<'_>) -> Found<ImageSize> {
       fit,
       query_return: site + CALL_REL32_LEN,
    })
-}
-
-/// Whether `callee` is called once from `query` and once from a small
-/// wrapper that calls nothing else.
-fn is_fit(ix: &Index<'_>, query: usize, callee: usize) -> bool {
-   const WRAPPER_MOST: usize = 0x100;
-   let sites = ix.call_sites(callee);
-   if sites.len() != 2 {
-      return false;
-   }
-   let callers = ix.funcs(sites.iter().copied());
-   let others = callers
-      .iter()
-      .filter(|func| func.start != query)
-      .collect::<Vec<_>>();
-   let [wrapper] = others.as_slice() else {
-      return false;
-   };
-   wrapper.size() < WRAPPER_MOST && wrapper.calls() == [callee]
 }

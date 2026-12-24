@@ -11,7 +11,9 @@
 # size and SHA-256, and is kept there for the next run.
 # A package is a brotli-compressed tar whose files/ is the app, as
 # crates/runtime-desktop/src/discord_update.rs unpacks it. Needs jq, curl,
-# brotli, tar and python3. Exits 1 when a locator misses on either build.
+# brotli, tar and python3. Exits 1 when a locator misses on either build,
+# unless scripts/discord-known-misses.txt lists it: those are looks and extras
+# that switch themselves off, reviewed one by one, and each is a warning here.
 # With <events>, each build that passes leaves its gateway event names in
 # <events>/<version>.events, which plugin-harness starts the plugins with.
 set -eu
@@ -52,6 +54,27 @@ for plist in sorted(pathlib.Path(sys.argv[1]).glob("*.app/Contents/Info.plist"))
 PY
          ;;
    esac
+}
+
+# Whether every miss in the check output $1 is listed. Says what each costs.
+# Output with no miss at all failed for another reason, which is never listed.
+known_misses() {
+   awk -F '\t' -v build="$2" '
+      NR == FNR { if ($0 !~ /^#/ && NF > 1) cost[$1] = $2; next }
+      !/^MISS  / { next }
+      {
+         seen++
+         for (name in cost) {
+            if (index($0, sprintf("MISS  %-20s ", name)) == 1) {
+               printf "::warning::%s: %s is off: %s\n", build, name, cost[name]
+               next
+            }
+         }
+         printf "::error::%s: not in discord-known-misses.txt: %s\n", build, $0
+         bad = 1
+      }
+      END { exit bad || !seen }
+   ' "$here/scripts/discord-known-misses.txt" "$1"
 }
 
 missed=0
@@ -120,7 +143,12 @@ for which in pin previous; do
    fi
    echo "checking ${exe#"$work/app/files/"}"
    [ -z "$events" ] || mkdir -p "$events"
-   if ! "$sigscan" "$exe" check ${events:+"$events/$version"}; then
+   status=0
+   "$sigscan" "$exe" check ${events:+"$events/$version"} >"$work/check" 2>&1 || status=$?
+   cat "$work/check"
+   # 1 is a miss. Any other failure, like a crash part way, is never let past.
+   if [ "$status" -ne 0 ] &&
+      { [ "$status" -ne 1 ] || ! known_misses "$work/check" "$platform $version"; }; then
       echo "::endgroup::"
       echo "::error::$platform $which $version: a locator missed"
       missed=1

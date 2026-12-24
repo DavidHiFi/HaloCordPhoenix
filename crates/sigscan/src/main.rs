@@ -1012,21 +1012,22 @@ fn check_build(
       Family::Mobile
    };
    let ix = Index::new(image, isa_of(image, machine));
-   check(
+   let checked = check(
       image,
       &ix,
       family,
       machine,
       matches!(parsed, BinaryFile::MachO(_)),
       only,
-   )?;
+   );
    let Some(out) = out else {
-      return Ok(());
+      return checked;
    };
    let mut buffer = Vec::new();
    events(image, &mut buffer)?;
    fs::write(beside(out, ".events"), &buffer)?;
-   Ok(())
+   // A release can go out with a listed miss, so the names are written first.
+   checked
 }
 
 fn beside(out: &Path, suffix: &str) -> PathBuf {

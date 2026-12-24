@@ -2579,7 +2579,8 @@ pub(crate) mod tests {
          gradient: None,
          dummy_colors: Box::new([0; COLORS / 8]),
       };
-      let tables = [[0xFF00_0000_u32, 0xFFFF_FFFF, 0, 0], [0xFFFF_FFFF, 0xFF00_0000, 0, 0]];
+      // Opaque, as a see-through surface is laid on the menu backing.
+      let tables = [[0xFF00_00FF_u32, 0xFFFF_FFFF, 0, 0], [0xFFFF_FFFF, 0xFF00_00FF, 0, 0]];
       let [mut dark, mut light] = tables.each_ref().map(|table| {
          let mut words = [0_u64; 7];
          words[3] = table.as_ptr() as u64;

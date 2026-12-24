@@ -10,6 +10,8 @@
 //! takes `tinymp4`, `nanomp4`, `tinywebm`, `nanowebm`, `tinygif`, `nanogif`
 //! and `nanowebp`, the same GIF at a smaller size.
 
+use phoenix_hook::pattern::Pattern;
+
 use crate::{
    Found,
    index::{
@@ -22,6 +24,8 @@ use crate::{
 const CALL_REL32: u8 = 0xE8;
 /// The search request's and the two trending requests'.
 const BUILDERS_LEAST: usize = 2;
+/// How a request's path starts, loaded as a literal or built in place.
+const PATH: &[u8] = b"/gifs/";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GifQuality {
@@ -35,11 +39,15 @@ pub fn gif_quality(ix: &Index<'_>) -> Found<GifQuality> {
    if ix.isa != (Isa::X86_64 { win64: true }) {
       return Err("Windows x86-64 only".to_owned());
    }
-   let builders = ix
-      .literal(b"/gifs/")
+   let mut builders = ix
+      .literal(PATH)
       .into_iter()
       .map(|func| func.start)
       .collect::<Vec<usize>>();
+   // mov r64, "/gifs/.."
+   for inlined in ix.image.scan(Pattern::new("2F 67 69 66 73 2F")) {
+      builders.extend(ix.function(inlined).map(|func| func.start));
+   }
    if builders.is_empty() {
       return Err("no GIF request builder loads a /gifs/ path".to_owned());
    }
