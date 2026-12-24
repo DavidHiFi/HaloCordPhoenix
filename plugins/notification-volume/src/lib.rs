@@ -17,6 +17,9 @@ struct Options {
       key = "volume",
       title = "Notification volume",
       description = "How loud notification, call and other app sounds play, from 0 to 100 percent",
+      min = 0.0,
+      max = 100.0,
+      step = 1.0,
       default = 100.0
    )]
    volume: f64,

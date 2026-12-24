@@ -39,7 +39,6 @@ use phoenix_runtime::{
    arguments::Input,
    discord::{
       self,
-      RequestAction,
    },
    wasm::commands,
 };
@@ -875,6 +874,7 @@ struct ReceivedMedia {
 
 #[derive(Default, Deserialize)]
 struct ReceivedAuthor {
+   global_name:            Option<String>,
    avatar_decoration_data: Option<AvatarDecoration>,
 }
 
@@ -888,6 +888,12 @@ struct ReceivedFile {
 const IS_SPOILER: u64 = 1 << 3;
 
 impl Received {
+   /// The display name its author shows under, where they set one.
+   #[must_use]
+   pub fn author_name(&self) -> Option<&str> {
+      self.author.global_name.as_deref()
+   }
+
    /// How many stickers came with it.
    #[must_use]
    pub const fn stickers(&self) -> usize {
@@ -1375,6 +1381,23 @@ impl App {
       }
    }
 
+   /// The one button labeled `label` among those the plugin put on the
+   /// media in messages, if it put one.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin added more than one with that label.
+   #[must_use]
+   pub fn media_button(&self, label: &str) -> Option<MediaButton<'_>> {
+      let found = RECORDER.media_buttons(label);
+      assert!(
+         found.len() <= 1,
+         "more than one media button labeled {label} as {}",
+         self.host
+      );
+      found.first().map(|&id| MediaButton { app: self, id })
+   }
+
    /// Turns the plugin off (`false`) or on (`true`).
    ///
    /// # Panics
@@ -1415,6 +1438,24 @@ impl App {
       }
    }
 
+   /// Every row the plugin added to the menu where you set your status, in
+   /// the order it added them. They answer as rows on yourself. Empty on a
+   /// client with no such menu.
+   #[must_use]
+   pub fn status_actions(&self) -> Vec<UserAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Status)
+         .into_iter()
+         .map(|(id, label)| {
+            UserAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
    /// Every row the plugin added to the menu on a user, in the order it
    /// added them. Empty on a client with no such menu.
    #[must_use]
@@ -1424,6 +1465,23 @@ impl App {
          .into_iter()
          .map(|(id, label)| {
             UserAction {
+               app: self,
+               id,
+               label,
+            }
+         })
+         .collect()
+   }
+
+   /// Every row the plugin added to the menu on a server, in the order it
+   /// added them. Empty on a client with no such menu.
+   #[must_use]
+   pub fn server_actions(&self) -> Vec<ServerAction<'_>> {
+      RECORDER
+         .actions(MenuTarget::Guild)
+         .into_iter()
+         .map(|(id, label)| {
+            ServerAction {
                app: self,
                id,
                label,
@@ -1561,13 +1619,27 @@ impl App {
    }
 
    fn observed(&self, url: &str, body: Vec<u8>) -> Option<Vec<u8>> {
-      let action = discord::observe_request("POST", url, &[], &body).now_or_pass();
+      // Desktop holds a request a plugin asks to, until the plugin lets go.
+      let action = match discord::observe_request("POST", url, &[], &body) {
+         discord::Observed::Now(action) => action,
+         discord::Observed::Later(later) => {
+            // Longer than the runtime keeps a held request, which then goes
+            // out as it was.
+            let until = std::time::Instant::now() + Duration::from_secs(75);
+            loop {
+               if let Some(action) = later.poll(std::task::Waker::noop()) {
+                  break action;
+               }
+               assert!(
+                  std::time::Instant::now() < until,
+                  "the plugin lets go of the request"
+               );
+               thread::sleep(POLL);
+            }
+         },
+      };
       self.session.wait().expect("the plugin settles");
-      match action {
-         RequestAction::Pass => Some(body),
-         RequestAction::Replace(body) | RequestAction::Rewrite { body, .. } => Some(body),
-         RequestAction::Drop | RequestAction::Respond { .. } => None,
-      }
+      action.outgoing(body)
    }
 
    /// Has Discord answer the client's own `read` with `answer`, and returns
@@ -1838,9 +1910,15 @@ impl App {
 
    /// Clicks `message` holding `held`, and whether a plugin took the click
    /// from Discord, once what the plugin started from it has settled.
+   #[must_use]
    pub fn click(&self, message: &Message, held: HeldKeys) -> bool {
+      self.click_on(message, held, None)
+   }
+
+   /// Press a particular decoration, including a stale one, or the row itself.
+   pub fn click_on(&self, message: &Message, held: HeldKeys, decorator: Option<u64>) -> bool {
       RECORDER.hold(held);
-      let taken = phoenix_runtime::wasm_message_click(&message.json());
+      let taken = phoenix_runtime::wasm_message_click(&message.json(), decorator);
       RECORDER.hold(HeldKeys::default());
       self.session.wait().expect("the plugin settles");
       taken
@@ -1997,6 +2075,23 @@ impl App {
    #[must_use]
    pub fn composed(&self) -> Vec<String> {
       RECORDER.composed()
+   }
+
+   /// What `text` would be posted as in the open channel, as a plugin asking
+   /// `messages.sent-as` hears it: past the send hooks and the request
+   /// hooks, with nothing sent. `None` when a plugin keeps it from going out.
+   #[must_use]
+   pub fn rehearse(&self, text: &str) -> Option<String> {
+      let channel = RECORDER.discord(|discord| discord.open()).unwrap_or(1);
+      let posted = phoenix_runtime::wasm_sent_as(&channel.to_string(), text.to_owned());
+      self.session.wait().expect("the plugin settles");
+      posted
+   }
+
+   /// Types `text` into the message box, in place of what it held, and sends
+   /// nothing. A plugin reads it while a channel is open.
+   pub fn type_message(&self, text: &str) {
+      RECORDER.type_message(text);
    }
 
    /// The plugin's setting `key`, as its settings page changes it.
@@ -2259,6 +2354,24 @@ impl App {
       let first = self.session.taken()?;
       self.session.taken()?;
       Some(serde_json::from_str(&first).expect("the plugin leaves a message"))
+   }
+
+   /// The message the plugin added on this device only, `None` when it added
+   /// none. Discord takes it like a change [`Self::edited`] reads.
+   #[must_use]
+   pub fn added(&self) -> Option<Received> {
+      while self.session.taken().is_some() {}
+      self.change(Change::Typing {
+         user:    ACCOUNT + 1,
+         channel: 1,
+      });
+      let mut last = self.session.taken()?;
+      let mut message = None;
+      while let Some(next) = self.session.taken() {
+         message = Some(last);
+         last = next;
+      }
+      serde_json::from_str(&message?).ok()
    }
 
    /// What the plugin draws at `spot` for the thing with `id`, by priority,
@@ -2555,6 +2668,37 @@ impl Page<'_> {
       self.app.settle();
    }
 
+   /// Changes the first color control, as a native pick does.
+   pub fn pick_color(&self, color: u32) {
+      let (node, revision) = self
+         .nodes()
+         .into_iter()
+         .find_map(|node| {
+            match node.kind {
+               PageKind::ColorPicker { revision, .. }
+               | PageKind::ColorSwatches { revision, .. } => Some((node.key, revision)),
+               _ => None,
+            }
+         })
+         .expect("a color control");
+      phoenix_runtime::wasm_page_event(self.id, PageEvent::Picked {
+         node,
+         color,
+         revision,
+      });
+      self.app.settle();
+   }
+
+   #[must_use]
+   pub fn badge_color(&self) -> Option<u32> {
+      self.nodes().into_iter().find_map(|node| {
+         match node.kind {
+            PageKind::Badge { color, .. } => color,
+            _ => None,
+         }
+      })
+   }
+
    /// Picks `value` in its select dropdown `select`, counted from 0 from the
    /// top.
    ///
@@ -2748,6 +2892,25 @@ impl Action<'_> {
    }
 }
 
+/// A button a plugin put on the media in messages.
+pub struct MediaButton<'app> {
+   app: &'app App,
+   id:  u64,
+}
+
+impl MediaButton<'_> {
+   /// Presses the button on the media of `message` and waits for the plugin
+   /// to finish with it.
+   ///
+   /// # Panics
+   ///
+   /// When the plugin is still running ten seconds later.
+   pub fn press(&self, message: &Message) {
+      phoenix_runtime::wasm_media_press(self.id, &message.json());
+      self.app.settle();
+   }
+}
+
 /// A row a plugin added to the menu on a user.
 pub struct UserAction<'app> {
    app:   &'app App,
@@ -2796,6 +2959,33 @@ impl UserAction<'_> {
    /// Presses submenu `row` in this action's menu on `user` and waits.
    pub fn press_row(&self, row: u32, user: User) {
       phoenix_runtime::wasm_menu_press(self.id, Some(row), MenuTarget::User, user.0);
+      self.app.settle();
+   }
+}
+
+/// A row a plugin added to the menu on a server.
+pub struct ServerAction<'app> {
+   app:   &'app App,
+   id:    u64,
+   label: String,
+}
+
+impl ServerAction<'_> {
+   #[must_use]
+   pub fn label(&self) -> &str {
+      &self.label
+   }
+
+   /// Whether the row shows in the menu on `server`.
+   #[must_use]
+   pub fn shown_on(&self, server: Server) -> bool {
+      phoenix_runtime::wasm_menu_asked(self.id, MenuTarget::Guild, server.0)
+         .expect("the plugin answers whether its row shows")
+   }
+
+   /// Presses the row in the menu on `server` and waits for the plugin to finish.
+   pub fn press(&self, server: Server) {
+      phoenix_runtime::wasm_menu_press(self.id, None, MenuTarget::Guild, server.0);
       self.app.settle();
    }
 }
@@ -2866,6 +3056,20 @@ pub fn run(test: &str, body: impl FnOnce(&App)) {
 ///
 /// For the same reasons as [`run`].
 pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&App)) {
+   run_with_settings(test, storage, &[], body);
+}
+
+/// Like [`run_with_storage`], with the user's choices in place before migration.
+///
+/// # Panics
+///
+/// For the same reasons as [`run`].
+pub fn run_with_settings(
+   test: &str,
+   storage: Option<&str>,
+   settings: &[(&str, Chosen)],
+   body: impl FnOnce(&App),
+) {
    // Without the test binary's own crate name, as the test harness spells it.
    let test = test.split_once("::").map_or(test, |(_, rest)| rest);
    let plugin = test
@@ -2876,7 +3080,7 @@ pub fn run_with_storage(test: &str, storage: Option<&str>, body: impl FnOnce(&Ap
 
    if let Some(host) = env::var(AS).ok().and_then(|host| host.parse::<Host>().ok()) {
       let paths = Paths::from_env(host).unwrap_or_else(|err| panic!("{err}"));
-      let session = Session::start_with_storage(&paths, host, &plugin, storage)
+      let session = Session::start_with_storage(&paths, host, &plugin, storage, settings)
          .unwrap_or_else(|err| panic!("{err}"));
       match session.state().unwrap_or_else(|err| panic!("{err}")) {
          PluginState::Unsupported { .. } => {},

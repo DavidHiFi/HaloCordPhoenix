@@ -177,6 +177,10 @@ names! {
       /// Wheel scrolling in the message and DM lists goes as far per line as in Settings,
       /// following Discord's zoom. Linux only.
       WheelLineHeight = "wheel-line-height",
+      /// A middle click scrolls the box under it toward the pointer, faster the further the
+      /// pointer goes, until the next click, or until the button is let go after a drag.
+      /// x86-64 and macOS.
+      MiddleClickAutoscroll = "middle-click-autoscroll",
       /// The compositor draws the window's titlebar and frame, and Discord drops its own window
       /// buttons. Applies to windows opened after it is taken, so from the next start. Linux only.
       NativeTitlebar = "native-titlebar",
@@ -185,6 +189,18 @@ names! {
       NoAnimationMessageFade = "no-animation-message-fade",
       /// The typing indicator's dots stay still instead of bouncing. Windows x86-64 only.
       NoAnimationTypingDots = "no-animation-typing-dots",
+      /// User mentions in messages take the member's role color, text and pill, as
+      /// Discord's own mentions of a role do. x86-64 desktop.
+      RoleColorMentions = "role-color-mentions",
+      /// Role headers in the member list take their role's color. x86-64 desktop.
+      RoleColorMemberList = "role-color-member-list",
+      /// People in a server's voice channels take their role color in the channel list. x86-64
+      /// desktop.
+      RoleColorVoiceUsers = "role-color-voice-users",
+      /// People in the dialog of who reacted take their role color. x86-64 desktop.
+      RoleColorReactors = "role-color-reactors",
+      /// People in the dialog of who voted in a poll take their role color. x86-64 desktop.
+      RoleColorPollVoters = "role-color-poll-voters",
       /// In a message box Enter starts a new line and Ctrl+Enter (Command+Enter on macOS)
       /// sends. x86-64 and macOS.
       CtrlEnterSend = "ctrl-enter-send",
@@ -375,7 +391,8 @@ names! {
 names! {
    /// Discord's own rows in its context menus, which `ui.action.place` puts a row next to.
    MenuRow {
-      /// Whichever row the message menu starts with, which phones take a row `before`.
+      /// Whichever row the message menu, or on phones a channel's, starts with. Phones take a row
+      /// only `before` it.
       First = "first",
       /// Mark As Read, on people, channels and group DMs.
       MarkRead = "mark-read",
@@ -424,9 +441,18 @@ names! {
       MessageContentMarkup = "message-content-markup",
       /// After a message's timestamp, on phones. Desktop draws it under the content.
       MessageHeader = "message-header",
+      /// A small mark on a message, like an icon that tells its state. Desktop draws it after
+      /// the author's name, and on a message that shows no name beside its text while the
+      /// pointer is over the message, so it takes no line: three icons fit there, and any past
+      /// them are left out. Where a row cannot tell the pointer is over it, as on arm64, such a
+      /// message's mark takes a line under the content instead.
+      /// Phones draw it after the timestamp, and on a message that shows none beside its text.
+      /// The id is the message's. Hosts from before it refuse it as `not-found-in-this-build`.
+      MessageMark = "message-mark",
       /// A message's body text, on Desktop. The id is the message's. Pieces are not drawn: the
       /// tint mixes into the text's own color with its alpha as the share, and the author's name
-      /// keeps its color.
+      /// keeps its color. Up to two color-only pieces supply further gradient stops, each
+      /// mixed by its own alpha.
       MessageText = "message-text",
       /// After a name in the member and DM lists, and after the display name on phone
       /// profiles. The id is the user's.
@@ -466,6 +492,12 @@ names! {
       /// Pieces are not drawn: answering at all draws them in gray, each in color while the
       /// pointer is on it. Hosts from before it refuse it as `not-found-in-this-build`.
       MessageMedia = "message-media",
+      /// The character count under the message box, on Desktop x86-64. The id is
+      /// `limit << 32 | length`, in characters. While a plugin decorates it, the count shows
+      /// for any text within the limit, and the first piece's text (up to 19 bytes) stands in
+      /// for the characters left. Over the limit Discord's own count stays. Hosts from before it
+      /// refuse it as `not-found-in-this-build`.
+      ComposerCount = "composer-count",
    }
 }
 

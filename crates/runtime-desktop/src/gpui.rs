@@ -797,6 +797,7 @@ enum Action {
    /// A Window card button or picker.
    #[cfg(windows)]
    Window(window_card::WindowStep),
+   SetTrayIcon,
    /// The Prerelease Channel switch, which `channel_gate` may hold back.
    SetPrerelease,
    ChannelStep(ChannelStep),
@@ -843,6 +844,11 @@ enum Action {
    SetThemeFilter(themes::ThemeFilter),
    ReloadThemes,
    ThemeCode(String),
+   ToggleIconPack(String),
+   /// Opens an icon pack's settings.
+   OpenIconPack(String),
+   /// Uninstalls an icon pack.
+   DeleteIconPack(String),
    OpenThemesFolder,
    OpenPluginsFolder,
    #[cfg(windows)]
@@ -946,6 +952,12 @@ unsafe fn switch_callback(
          #[cfg(windows)]
          Action::SetWindowSwitch(set) => {
             crate::window::update(|config| set(config, on));
+         crate::settings::refresh();
+      },
+         Action::SetTrayIcon => {
+            crate::config::update(|config| config.tray_icon = on);
+            std::thread::spawn(crate::config::save_switch_or_report);
+            phoenix_ui_desktop::set_tray_icon(on);
             crate::settings::refresh();
          },
          Action::SetPrerelease => {
@@ -960,6 +972,7 @@ unsafe fn switch_callback(
          Action::TogglePlugin(name) => phoenix_runtime::set_enabled(&name, on),
          Action::ToggleTheme(file) => themes::toggle(file, on),
          Action::ToggleQuickCss => themes::toggle_quick_css(on),
+         Action::ToggleIconPack(folder) => themes::toggle_icon_pack(folder, on),
          Action::SetCatalogInstalled(_) => {
             UI_STATE
                .lock()
@@ -1186,6 +1199,8 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
          Action::SetThemeFilter(filter) => themes::set_filter(filter),
          Action::ReloadThemes => crate::settings::refresh(),
          Action::ThemeCode(file) => themes::open_theme_code(file),
+         Action::OpenIconPack(folder) => themes::open_icon_pack(&folder),
+         Action::DeleteIconPack(folder) => themes::confirm_delete_icon_pack(&folder),
          Action::OpenThemesFolder => themes::open_folder(),
          Action::OpenPluginsFolder => plugins::open_folder(),
          Action::Store(step) => theme_store::run(step),
@@ -1403,6 +1418,13 @@ impl Style {
       let ptr = unsafe { getter(&raw const node) };
       // SAFETY: `ptr` is that node's live `StyleRefinement`.
       (!ptr.is_null()).then(|| unsafe { Self::at(ptr, &layout.style) })
+   }
+
+   /// Fills the node of an icon with `hsla`, which marks where it is painted,
+   /// and keeps the icon's size.
+   pub fn mark_icon(&self, hsla: [f32; 4]) {
+      self.solid_background(hsla);
+      self.float(self.at.flex_shrink, 0.0);
    }
 
    /// A name loses a pixel as soon as it shrinks at all. Give its suffix
@@ -1705,6 +1727,11 @@ impl Builder {
          s.hsla(s.at.border_color, border);
       });
       d
+   }
+
+   fn push_decoration(&self, parent: RawDiv, mut child: RawDiv, owner: Option<u64>) -> RawDiv {
+      crate::double_click::listen_decoration(&mut child, owner);
+      self.push_div(parent, child)
    }
 
    fn push_div(&self, mut parent: RawDiv, mut child: RawDiv) -> RawDiv {
@@ -2717,13 +2744,17 @@ pub struct Line {
    pub text:   String,
    pub color:  Option<u32>,
    pub markup: Option<Arc<crate::markup::Prepared>>,
+   /// The decorator that drew it, told of a click on it.
+   pub owner:  Option<u64>,
 }
 
 /// Wraps a rendered message row `RawAnyElement` in place with native GPUI
-/// accessory lines underneath and an optional tinted left accent bar.
+/// accessory lines underneath, its `marks` beside its text and an optional
+/// tinted left accent bar.
 pub fn wrap_with_accessories(
    sret: *mut RawAnyElement,
    header: &[Piece],
+   marks: &[Piece],
    message: u64,
    lines: &[Line],
    tint: Option<u32>,
@@ -2767,7 +2798,17 @@ pub fn wrap_with_accessories(
       return false;
    }
 
-   if !header.is_empty() || !lines.is_empty() {
+   // Marks show beside the text while the pointer is over the row, where a
+   // row can tell, else with the header pieces under the content.
+   let hovered = (!marks.is_empty())
+      .then(|| mark_layer(&b, marks))
+      .flatten();
+   let under = if hovered.is_some() {
+      header.to_vec()
+   } else {
+      [header, marks].concat()
+   };
+   if !under.is_empty() || !lines.is_empty() {
       let mut acc_box = b.v_stack(2.0);
       // Indent accessories under the message text column, which starts
       // 4.5rem into the row: 72px at 100% zoom and 79px at 110%, as Discord's
@@ -2778,20 +2819,19 @@ pub fn wrap_with_accessories(
          s.length(bottom, gpui_rems(0.25));
          s.length(left, gpui_rems(4.5));
       });
-      if !header.is_empty() {
-         acc_box = b.push_div(acc_box, inline_row(&b, header, 12.0));
+      if !under.is_empty() {
+         acc_box = b.push_div(acc_box, inline_row(&b, &under, 12.0));
       }
       for Line {
          text,
          color,
          markup,
+         owner,
       } in lines
       {
          if let Some(markup) = markup {
-            acc_box = b.push_div(
-               acc_box,
-               markup::draw(&b, markup, message, color.map(argb_to_hsla)),
-            );
+            let drawn = markup::draw(&b, markup, message, color.map(argb_to_hsla));
+            acc_box = b.push_decoration(acc_box, drawn, *owner);
             continue;
          }
          let hsla = color.map_or(muted, argb_to_hsla);
@@ -2800,11 +2840,14 @@ pub fn wrap_with_accessories(
                continue;
             }
             if let Some(line_div) = b.text_line(subline, hsla, 12.0) {
-               acc_box = b.push_div(acc_box, line_div);
+               acc_box = b.push_decoration(acc_box, line_div, *owner);
             }
          }
       }
       outer = b.push_div(outer, acc_box);
+   }
+   if let Some(layer) = hovered {
+      outer = b.push_div(outer, layer);
    }
 
    if let Some(argb) = tint {
@@ -2824,6 +2867,105 @@ pub fn wrap_with_accessories(
    true
 }
 
+/// Where a message's marks sit in its row, in rems: the text column starts
+/// 4.5rem in, and the marks end half a rem short of it, level with the first
+/// line of text.
+#[cfg(x86_desktop)]
+const MARK_LEFT: f32 = 0.5;
+#[cfg(x86_desktop)]
+const MARK_TOP: f32 = 0.3125;
+/// The room the marks have, which they fill from its end.
+#[cfg(x86_desktop)]
+const MARK_GUTTER: f32 = 3.5;
+
+/// The marks that fit [`MARK_GUTTER`] whole, in px at 100% zoom as
+/// [`inline_row`] lays them out: an icon that would be cut is left out with
+/// all after it. A piece drawn as text is kept and cut where the room ends.
+/// A piece with neither draws nothing and takes no room.
+#[cfg(x86_desktop)]
+fn fitting(marks: &[Piece]) -> Vec<Piece> {
+   const ICON: f32 = icon_px(NAME_PIECE_PX);
+   const ROOM: f32 = MARK_GUTTER * 16.0;
+   let mut used = 0.0;
+   let mut kept = Vec::<Piece>::new();
+   for piece in marks {
+      if piece.icons.is_empty() {
+         // One whose icon could not be drawn, say.
+         if piece.text.is_empty() {
+            continue;
+         }
+         kept.push(piece.clone());
+         break;
+      }
+      let mut width = if kept.is_empty() { used } else { used + 4.0 };
+      let mut fit = 0;
+      for _ in &piece.icons {
+         let next = width + ICON + if fit == 0 { 0.0 } else { 2.0 };
+         if next > ROOM {
+            break;
+         }
+         width = next;
+         fit += 1;
+      }
+      if fit == 0 {
+         break;
+      }
+      let mut whole = piece.clone();
+      whole.icons.truncate(fit);
+      kept.push(whole);
+      used = width;
+      if fit < piece.icons.len() {
+         break;
+      }
+   }
+   kept
+}
+
+/// `marks` over the row of a message without a header, left of its text and
+/// seen only while the pointer is over the row, so they take no line. `None`
+/// where a `Div` takes no hover style.
+#[cfg(x86_desktop)]
+fn mark_layer(b: &Builder, marks: &[Piece]) -> Option<RawDiv> {
+   /// Set once a layer took no hover style, after which none is tried.
+   static BROKEN: OnceLock<()> = OnceLock::new();
+   const JUSTIFY_END: u8 = 3;
+
+   if BROKEN.get().is_some() || !supports_hover_style() {
+      return None;
+   }
+   let mut layer = b.raw_div();
+   b.style_div(&mut layer, |s| {
+      s.set(s.at.position, POSITION_ABSOLUTE);
+      s.lengths(&s.at.inset, gpui_px(0.0));
+      let [top, _, _, left] = s.at.padding;
+      s.length(top, gpui_rems(MARK_TOP));
+      s.length(left, gpui_rems(MARK_LEFT));
+      s.float(s.at.opacity, 0.0);
+   });
+   if !hover_style(&mut layer, "sunbird-message-mark", |s| s.float(s.at.opacity, 1.0)) {
+      // ponytail: leaks this Div, then stops trying.
+      let _ = BROKEN.set(());
+      log::warn!("message marks: no native hover style, so they draw under the content");
+      return None;
+   }
+   // Only marks that fit are drawn, next to the text, so none is cut in half
+   // or drawn over it. Text keeps its width and is cut off instead.
+   let mut row = inline_row(b, &fitting(marks), NAME_PIECE_PX);
+   b.style_div(&mut row, |s| s.float(s.at.flex_shrink, 0.0));
+   let mut gutter = b.h_row_gap(gpui_px(0.0), false);
+   b.style_div(&mut gutter, |s| {
+      s.length(s.at.size[0], gpui_rems(MARK_GUTTER));
+      s.set(s.at.justify_content, JUSTIFY_END);
+      s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
+   });
+   Some(b.push_div(layer, b.push_div(gutter, row)))
+}
+
+#[cfg(not(x86_desktop))]
+const fn mark_layer(_b: &Builder, _marks: &[Piece]) -> Option<RawDiv> {
+   None
+}
+
 /// Muted accessory text, for lines without a color of their own.
 fn accessory_muted() -> [f32; 4] {
    crate::mana_theme::color_to_hsla(crate::mana_theme::sunbird_palette().text_muted, Some(0.85))
@@ -2836,6 +2978,8 @@ pub struct Piece {
    pub text:  String,
    pub color: Option<u32>,
    pub icons: Vec<Icon>,
+   /// The decorator that drew it on a message, told of a click on it.
+   pub owner: Option<u64>,
 }
 
 /// An icon a plugin rendered: asset paths from [`crate::icons::register`], one
@@ -2880,17 +3024,31 @@ type SvgIntoAnyFn = unsafe extern "C" fn(*mut RawAnyElement, *mut RawSvg) -> *mu
 
 static SVG: OnceLock<SvgSymbols> = OnceLock::new();
 
+/// `Svg::path`'s own address in Discord's image, before [`sret_wrap`] gives it
+/// the arm64 trampoline: hooks need code inside the image, and the wrapper is
+/// a separate allocation.
+static SVG_PATH: OnceLock<usize> = OnceLock::new();
+
+/// Where `Svg::path` starts, which the loader hooks to redirect Mana icons.
+pub fn svg_path_target() -> Option<usize> {
+   SVG_PATH.get().copied()
+}
+
 /// Resolves the `Svg` builders, after [`locate()`].
 pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
    let located = crate::located::get("svg::svg_builders", || svg_builders(ix)).and_then(|svg| {
-      Ok(SvgBuilders {
-         new: sret_wrap(svg.new)?,
-         path: sret_wrap(svg.path)?,
-         into_any: sret_wrap(svg.into_any)?,
-         ..svg
-      })
+      let raw_path = svg.path;
+      Ok((
+         raw_path,
+         SvgBuilders {
+            new: sret_wrap(svg.new)?,
+            path: sret_wrap(svg.path)?,
+            into_any: sret_wrap(svg.into_any)?,
+            ..svg
+         },
+      ))
    });
-   let found = match located {
+   let (raw_path, found) = match located {
       Ok(found) => found,
       Err(err) => {
          log::warn!("desktop gpui: {err}, icons fall back to text");
@@ -2915,6 +3073,7 @@ pub fn locate_svg(ix: &crate::located::LazyIndex<'_>) {
          style_box: found.style_box,
       }
    };
+   let _ = SVG_PATH.set(raw_path);
    let _ = SVG.set(symbols);
    log::info!("desktop gpui: resolved Svg builders {found:x?}");
 }
@@ -3398,7 +3557,7 @@ fn inline_row_sized(
                b.push_any(&mut icons, &mut element);
             }
          }
-         row = b.push_div(row, icons);
+         row = b.push_decoration(row, icons, piece.owner);
       } else if !piece.text.is_empty()
          && let Some(line) = b.text_line_sized(
             &piece.text,
@@ -3419,7 +3578,7 @@ fn inline_row_sized(
             s.set(s.at.overflow_x, OVERFLOW_HIDDEN);
             s.set(s.at.white_space, WHITE_SPACE_NOWRAP);
          });
-         row = b.push_div(row, line);
+         row = b.push_decoration(row, line, piece.owner);
       }
    }
    row
@@ -4105,5 +4264,62 @@ mod tests {
       plugin.installed = false;
       plugin.header.source = None;
       assert_eq!(source_of(&plugin), Some("Built in"));
+   }
+
+   #[cfg(x86_desktop)]
+   fn marks(icons: &[usize]) -> Vec<super::Piece> {
+      icons
+         .iter()
+         .map(|count| {
+            super::Piece {
+               text:  "text".to_owned(),
+               color: None,
+               owner: None,
+               icons: vec![
+                  super::Icon {
+                     frames:   std::sync::Arc::from([""]),
+                     frame_ms: 0,
+                     color:    None,
+                     uri:      None,
+                     radius:   0,
+                  };
+                  *count
+               ],
+            }
+         })
+         .collect()
+   }
+
+   #[cfg(x86_desktop)]
+   #[test]
+   fn only_marks_that_fit_whole_are_kept() {
+      let kept = |icons: &[usize]| {
+         super::fitting(&marks(icons))
+            .iter()
+            .map(|piece| piece.icons.len())
+            .collect::<Vec<_>>()
+      };
+      assert_eq!(kept(&[1]), [1]);
+      assert_eq!(kept(&[3]), [3], "three icons of a piece take 52px of 56");
+      assert_eq!(kept(&[4]), [3], "the fourth would be cut");
+      assert_eq!(kept(&[1, 1, 1]), [1, 1, 1], "pieces stand 4px apart, so the third ends at 56px");
+      assert_eq!(kept(&[1, 1, 1, 1]), [1, 1, 1]);
+      assert_eq!(kept(&[2, 2]), [2, 1]);
+      assert_eq!(kept(&[4, 1]), [3], "none is drawn after one that was left out");
+      assert_eq!(kept(&[1, 0, 1]), [1, 0], "text is kept, and ends the marks");
+   }
+
+   #[cfg(x86_desktop)]
+   #[test]
+   fn a_mark_that_draws_nothing_hides_none_after_it() {
+      let mut pieces = marks(&[1, 0, 1]);
+      pieces[1].text.clear();
+
+      let kept = super::fitting(&pieces)
+         .iter()
+         .map(|piece| piece.icons.len())
+         .collect::<Vec<_>>();
+
+      assert_eq!(kept, [1, 1]);
    }
 }

@@ -117,7 +117,7 @@ pub fn paste(text: &str, channel: Option<u64>) -> Option<String> {
       let text = text.to_owned();
       session
          .upgrade()?
-         .blocking(async move |accessor, exports| {
+         .blocking("composer paste", async move |accessor, exports| {
             match exports.composer.as_ref() {
                Some(handler) => handler.call_on_paste(accessor, tag, text, place).await,
                None => Ok(None),

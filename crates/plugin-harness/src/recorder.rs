@@ -12,7 +12,10 @@ use std::{
       Display,
       Formatter,
    },
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    str::FromStr,
    sync::{
       Arc,
@@ -33,6 +36,7 @@ use phoenix_runtime::{
    CommandRefusal,
    DmListLayoutSpec,
    Face,
+   Gesture,
    HeldKeys,
    Here,
    Holding,
@@ -61,6 +65,7 @@ use phoenix_runtime::{
    WasmCompletions,
    WasmDecorator,
    WasmGifAction,
+   WasmMediaAction,
    WasmTab,
    account::FrontAccount,
    capabilities::{
@@ -109,6 +114,8 @@ struct State {
    host:     Host,
    /// Menu rows by the menu they sit in, with their labels.
    actions:  Vec<(MenuTarget, String, u64)>,
+   /// Buttons on message media, with their labels.
+   media:    Vec<(String, u64)>,
    /// The status each scripted Discord request gets, and the body when the
    /// test gave one.
    replies:  Vec<ScriptedReply>,
@@ -119,6 +126,8 @@ struct State {
    copied:   Vec<String>,
    /// Text the plugins typed into the message box, oldest first.
    composed: Vec<String>,
+   /// What the user typed into the open channel's message box and has not sent.
+   draft:    String,
    /// The banners the plugins showed, as title and body.
    banners:  Vec<(String, String)>,
    /// The themes and fonts the plugins have on.
@@ -291,12 +300,14 @@ impl Recorder {
             kept:     BTreeSet::new(),
             host:     Host::Linux,
             actions:  Vec::new(),
+            media:    Vec::new(),
             replies:  Vec::new(),
             requests: Vec::new(),
             toasts:   Vec::new(),
             opened:   Vec::new(),
             copied:   Vec::new(),
             composed: Vec::new(),
+            draft:    String::new(),
             banners:  Vec::new(),
             looks:    Vec::new(),
             sounds:   Vec::new(),
@@ -377,6 +388,18 @@ impl Recorder {
             .iter()
             .filter(|(known, ..)| *known == menu)
             .map(|(_, label, id)| (*id, label.clone()))
+            .collect()
+      })
+   }
+
+   /// The ids of the media buttons labeled `label`, oldest first.
+   pub fn media_buttons(&self, label: &str) -> Vec<u64> {
+      self.with(|state| {
+         state
+            .media
+            .iter()
+            .filter(|(known, _)| known == label)
+            .map(|(_, id)| *id)
             .collect()
       })
    }
@@ -503,6 +526,10 @@ impl Recorder {
 
    pub fn composed(&self) -> Vec<String> {
       self.with(|state| state.composed.clone())
+   }
+
+   pub fn type_message(&self, text: &str) {
+      self.with(|state| text.clone_into(&mut state.draft));
    }
 
    /// Whether a picker or a recording has an answer waiting.
@@ -1010,6 +1037,12 @@ impl Platform for Recorder {
       self.free(&format!("gif action {}", action.id));
    }
 
+   fn media_action_removed(&self, action: &WasmMediaAction) {
+      record(format!("media_action_removed {action:?}"));
+      self.free(&format!("media action {}", action.id));
+      self.with(|state| state.media.retain(|(_, id)| *id != action.id));
+   }
+
    fn completions_removed(&self, id: u64) {
       record(format!("completions_removed {id:?}"));
       self.free(&format!("completions {id}"));
@@ -1143,6 +1176,16 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn composer_text(&self) -> Option<String> {
+      record("composer_text".to_owned());
+      self.with(|state| state.discord.open().map(|_| state.draft.clone()))
+   }
+
+   fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {
+      record(format!("start_gesture {message} {gesture:?}"));
+      Ok(())
+   }
+
    fn command_added(&self, command: &WasmCommand) -> Result<(), CommandRefusal> {
       record(format!("command_added {command:?}"));
       self.keep(format!("command {}", command.id));
@@ -1216,7 +1259,7 @@ impl Platform for Recorder {
    }
 
    fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
-      self.asked(format!("message_clicks {on:?}"), Host::desktop_ui)?;
+      self.asked(format!("message_clicks {on:?}"), |_| Ok(()))?;
       self.set("message clicks".to_owned(), on);
       Ok(())
    }
@@ -1245,6 +1288,15 @@ impl Platform for Recorder {
 
    fn open_themes_folder(&self) -> Result<(), LookError> {
       self.asked("open_themes_folder".to_owned(), Host::desktop_look)
+   }
+
+   fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
+      self.asked("show_folder".to_owned(), Host::desktop_ui)
+   }
+
+   fn save_path(&self, suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      self.asked(format!("save_path {suggested}"), Host::desktop_ui)?;
+      Ok(None)
    }
 
    fn font_families(&self) -> Result<Vec<String>, LookError> {
@@ -1294,6 +1346,13 @@ impl Platform for Recorder {
    fn gif_action_added(&self, action: &WasmGifAction) -> Result<(), UiRefusal> {
       self.asked(format!("gif_action_added {action:?}"), Host::desktop_ui)?;
       self.keep(format!("gif action {}", action.id));
+      Ok(())
+   }
+
+   fn media_action_added(&self, action: &WasmMediaAction) -> Result<(), UiRefusal> {
+      self.asked(format!("media_action_added {action:?}"), Host::desktop_ui)?;
+      self.keep(format!("media action {}", action.id));
+      self.with(|state| state.media.push((action.row.label.clone(), action.id)));
       Ok(())
    }
 

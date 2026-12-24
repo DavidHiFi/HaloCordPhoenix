@@ -322,16 +322,15 @@ scenario!(a_click_on_a_hidden_message_shows_its_media, |app| {
    let hidden = Message::new(900).in_channel(500).saying("look");
 
    if matches!(app.host(), Host::Android | Host::Ios) {
+      // Phones tell of a tap on the row, not of what in it was tapped.
+      assert!(app.click(&hidden, HeldKeys::default()));
+   } else {
+      // Only its note shows the media: a click on the text is Discord's.
       assert!(!app.click(&hidden, HeldKeys::default()));
-      assert!(app.action_labeled("Show media").shown_on(&hidden));
-      assert!(
-         app.decorations(Decoration::MessageContent, 900)[0]
-            .text()
-            .contains("message menu")
-      );
-      return;
+      assert!(app.edited().is_none());
+      let note = app.decorations(Decoration::MessageContent, 900);
+      assert!(app.click_on(&hidden, HeldKeys::default(), Some(note[0].decorator)));
    }
-   assert!(app.click(&hidden, HeldKeys::default()));
 
    let shown = app.edited().expect("the media comes back");
    assert_eq!(shown.files(), ["photo.png"]);
@@ -703,7 +702,10 @@ scenario!(
 
 scenario!(links_pass_through_when_click_to_show_is_off, |app| {
    app.receive(Event::MessageCreate, &post()).unwrap();
+   let note = app.decorations(Decoration::MessageContent, 900)[0].decorator;
+   assert!(phoenix_runtime::wasm_decorator_clicks(note));
    app.setting("clickToShow").switch(false);
+   assert!(!phoenix_runtime::wasm_decorator_clicks(note));
    let link = Message::new(900)
       .in_channel(500)
       .saying("https://example.org");
@@ -803,4 +805,24 @@ scenario!(a_pending_hide_does_not_replace_newer_history, |app| {
    let shown = app.edited().unwrap();
    assert_eq!(shown.files(), ["new.png"]);
    assert!(shown.titles().is_empty());
+});
+
+scenario!(the_button_on_the_media_hides_it, |app| {
+   let button = app.media_button("Hide media");
+   if matches!(app.host(), Host::Android | Host::Ios) {
+      assert!(button.is_none(), "phones draw no media buttons");
+      return;
+   }
+   app.receive(Event::MessageCreate, &post())
+      .expect("Discord takes the message");
+   app.action_labeled("Show media")
+      .press(&Message::new(900).in_channel(500).saying("look"));
+   assert_eq!(app.edited().expect("the media comes back").files(), [
+      "photo.png"
+   ]);
+
+   button.expect("desktop draws the button").press(&post());
+
+   let hidden = app.edited().expect("the media goes away");
+   assert!(hidden.files().is_empty());
 });

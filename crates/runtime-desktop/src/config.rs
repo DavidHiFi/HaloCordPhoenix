@@ -53,6 +53,9 @@ pub struct LauncherConfig {
    /// Loads every plugin's native code without asking first (the runtime
    /// reads `native_auto_allow` itself). Off by default.
    pub native_auto_allow:   bool,
+   pub developer_mode:     bool,
+   /// Sunbird's tray icon (menu bar icon on macOS) shows.
+   pub tray_icon:          bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:             Channel,
@@ -73,6 +76,7 @@ impl Default for LauncherConfig {
          auto_update_discord: true,
          debug_shell:         false,
          native_auto_allow:   false,
+         tray_icon:           true,
          channel:             Channel::Stable,
       }
    }
@@ -109,6 +113,7 @@ impl LauncherConfig {
             "auto_update_discord" => config.auto_update_discord = value,
             "debug_shell" => config.debug_shell = value,
             "native_auto_allow" => config.native_auto_allow = value,
+            "tray_icon" => config.tray_icon = value,
             _ => {},
          }
       }
@@ -131,6 +136,7 @@ impl LauncherConfig {
          ("auto_update_discord", self.auto_update_discord),
          ("debug_shell", self.debug_shell),
          ("native_auto_allow", self.native_auto_allow),
+         ("tray_icon", self.tray_icon),
       ] {
          text.push_str(key);
          text.push('=');
@@ -210,6 +216,12 @@ pub fn update(change: impl FnOnce(&mut LauncherConfig)) {
 /// Writes the current config and updates the OS login entry to match it.
 fn save() -> Result<(), String> {
    let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+   let config = write()?;
+   phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
+}
+
+/// Writes the current config and returns it. Callers hold [`SAVE`].
+fn write() -> Result<LauncherConfig, String> {
    let config = load();
    if UNREADABLE.load(std::sync::atomic::Ordering::Relaxed) {
       return Err("launcher.conf could not be read, leaving it untouched".to_owned());
@@ -221,7 +233,7 @@ fn save() -> Result<(), String> {
    std::fs::write(&tmp, config.render())
       .and_then(|()| std::fs::rename(&tmp, &path))
       .map_err(|err| format!("{}: {err}", path.display()))?;
-   phoenix_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
+   Ok(config)
 }
 
 /// Saves `channel` as the one the launcher starts from next, keeping the
@@ -246,7 +258,21 @@ pub fn reset_updates() {
 
 /// Saves the current config, logging and toasting what failed.
 pub fn save_or_report() {
-   if let Err(err) = save() {
+   report(save());
+}
+
+/// Saves a switch that leaves the login entry as it is, so an install
+/// without the launcher, where that entry can't be written, saves it too.
+pub fn save_switch_or_report() {
+   let written = {
+      let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
+      write().map(drop)
+   };
+   report(written);
+}
+
+fn report(saved: Result<(), String>) {
+   if let Err(err) = saved {
       log::warn!("launcher.conf: {err}");
       phoenix_ui_desktop::toast(&format!("Could not save HaloCord's settings: {err}"));
    }
@@ -276,6 +302,7 @@ mod tests {
             && defaults.auto_update_discord
             && !defaults.debug_shell
             && !defaults.native_auto_allow
+            && defaults.tray_icon
             && defaults.channel == Channel::Stable
       );
    }
@@ -295,6 +322,7 @@ mod tests {
          auto_update_discord: false,
          debug_shell:         true,
          native_auto_allow:   true,
+         tray_icon:           false,
          channel:             Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);

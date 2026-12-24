@@ -31,7 +31,8 @@ use crate::banner;
 pub enum PermissionError {
    #[error(
       "@permissions: {0} is not one of gateway, rewrite, gateway-send, discord, discord-read, \
-       discord-write, http, messages, global-shortcuts, voice, clipboard, hooks, native"
+       discord-write, http, database, files, messages, global-shortcuts, voice, \
+       clipboard, hooks, native"
    )]
    Unknown(String),
 }
@@ -53,6 +54,10 @@ pub enum Permission {
    DiscordWrite,
    /// `phoenix.fetch` to any host, and images and links from any host.
    Http,
+   /// A private SQLite database managed by the host.
+   Database,
+   /// Create files in a new export folder, without read access.
+   Files,
    /// Reading and rewriting message and composer text.
    Messages,
    /// Shortcuts pressed in any app, and recording one, which takes the next key
@@ -82,6 +87,8 @@ impl Permission {
          Self::DiscordRead => "Discord API reads",
          Self::DiscordWrite => "Discord API writes",
          Self::Http => "Web requests",
+         Self::Database => "Plugin database",
+         Self::Files => "Save files",
          Self::Messages => "Messages",
          Self::GlobalShortcuts => "Global shortcuts",
          Self::Voice => "Voice",
@@ -100,6 +107,8 @@ impl Permission {
          Self::DiscordRead => "read anything as you",
          Self::DiscordWrite => "change anything as you",
          Self::Http => "any host",
+         Self::Database => "read and write its own SQLite database",
+         Self::Files => "write new files in HaloCord's exports folder",
          Self::Messages => "read and rewrite",
          Self::GlobalShortcuts => "keys pressed in any app",
          Self::Voice => "your calls: who talks, volumes, join, leave, mute",
@@ -119,6 +128,8 @@ impl fmt::Display for Permission {
          Self::DiscordRead => "discord-read",
          Self::DiscordWrite => "discord-write",
          Self::Http => "http",
+         Self::Database => "database",
+         Self::Files => "files",
          Self::Messages => "messages",
          Self::GlobalShortcuts => "global-shortcuts",
          Self::Voice => "voice",
@@ -140,6 +151,8 @@ impl FromStr for Permission {
          "discord-read" => Ok(Self::DiscordRead),
          "discord-write" => Ok(Self::DiscordWrite),
          "http" => Ok(Self::Http),
+         "database" => Ok(Self::Database),
+         "files" => Ok(Self::Files),
          "messages" => Ok(Self::Messages),
          "global-shortcuts" => Ok(Self::GlobalShortcuts),
          "voice" => Ok(Self::Voice),
@@ -542,8 +555,13 @@ impl Permissions {
          Self::Console => true,
          Self::Declared(declared) => {
             declared.contains(&permission)
-               || (!matches!(permission, Permission::Native | Permission::GlobalShortcuts)
-                  && declared.contains(&Permission::Hooks))
+               || (!matches!(
+                  permission,
+                  Permission::Native
+                     | Permission::GlobalShortcuts
+                     | Permission::Files
+                     | Permission::Database
+               ) && declared.contains(&Permission::Hooks))
          },
       }
    }
@@ -770,19 +788,19 @@ mod tests {
    }
 
    #[test]
-   fn hooks_do_not_imply_native_code_or_global_shortcuts() {
+   fn hooks_do_not_imply_separate_grants() {
       let hooks = Permissions::Declared(BTreeSet::from([Permission::Hooks]));
       assert!(hooks.allows(Permission::Http));
-      assert!(!hooks.allows(Permission::GlobalShortcuts));
-      assert_eq!(
-         hooks.widened(&"// @permissions hooks global-shortcuts".parse().unwrap()),
-         [Permission::GlobalShortcuts]
-      );
-      assert!(!hooks.allows(Permission::Native));
-      assert_eq!(
-         hooks.widened(&"// @permissions hooks native".parse().unwrap()),
-         [Permission::Native]
-      );
+      for grant in [
+         Permission::Files,
+         Permission::Database,
+         Permission::GlobalShortcuts,
+         Permission::Native,
+      ] {
+         assert!(!hooks.allows(grant));
+         let updated = format!("// @permissions hooks {grant}").parse().unwrap();
+         assert_eq!(hooks.widened(&updated), [grant]);
+      }
    }
 
    #[test]

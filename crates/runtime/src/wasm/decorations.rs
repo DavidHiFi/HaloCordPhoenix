@@ -90,7 +90,7 @@ static PRESSES: LazyLock<Mutex<Presses>> = LazyLock::new(Mutex::default);
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 /// Registrations per [`Decoration`], read on Discord's render paths without
 /// the lock.
-static COUNTS: [AtomicUsize; 18] = [const { AtomicUsize::new(0) }; 18];
+static COUNTS: [AtomicUsize; 20] = [const { AtomicUsize::new(0) }; 20];
 
 const fn slot(decoration: Decoration) -> usize {
    match decoration {
@@ -112,6 +112,8 @@ const fn slot(decoration: Decoration) -> usize {
       Decoration::MessageRow => 15,
       Decoration::MessageToolbar => 16,
       Decoration::MessageMedia => 17,
+      Decoration::MessageMark => 18,
+      Decoration::ComposerCount => 19,
    }
 }
 
@@ -123,6 +125,7 @@ pub fn named(name: &str) -> Option<Decoration> {
       "message-content" => Decoration::MessageContent,
       "message-content-markup" => Decoration::MessageContentMarkup,
       "message-header" => Decoration::MessageHeader,
+      "message-mark" => Decoration::MessageMark,
       "message-text" => Decoration::MessageText,
       "member-name" => Decoration::MemberName,
       "author-name" => Decoration::AuthorName,
@@ -137,6 +140,7 @@ pub fn named(name: &str) -> Option<Decoration> {
       "message-row" => Decoration::MessageRow,
       "message-toolbar" => Decoration::MessageToolbar,
       "message-media" => Decoration::MessageMedia,
+      "composer-count" => Decoration::ComposerCount,
       _ => return None,
    })
 }
@@ -253,6 +257,15 @@ pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
    drawn
 }
 
+/// The session of the plugin that registered `decorator`, while it is
+/// registered.
+pub(crate) fn owner(decorator: u64) -> Option<Weak<Session>> {
+   lock(&REGISTRATIONS)
+      .iter()
+      .find(|registration| registration.decorator.id == decorator)
+      .map(|registration| registration.session.clone())
+}
+
 /// Non-blocking variant of [`render`]: returns `None` if any active decorator's
 /// plugin store is currently busy so the caller can fall back to a worker.
 #[must_use]
@@ -310,7 +323,7 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       None => Ok(None),
    };
    let started = Instant::now();
-   let rendered = session.blocking_or_busy(wait, call);
+   let rendered = session.blocking_or_busy(wait, format_args!("render {decoration:?}"), call);
    if let Some(pause) = session.shared.pace.drew(started.elapsed(), Instant::now()) {
       hold_back(&session, pause);
    }
@@ -347,7 +360,11 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
             icons: piece.icons.into_iter().map(&mut glyph).collect(),
          }
       })
-      .filter(|piece| !piece.text.is_empty() || !piece.icons.is_empty())
+      .filter(|piece| {
+         !piece.text.is_empty()
+            || !piece.icons.is_empty()
+            || (decoration == Decoration::MessageText && piece.color.is_some())
+      })
       .collect::<Vec<_>>();
    // Answering at all is what hides a toolbar's buttons and grays pictures.
    let draws = !pieces.is_empty()
@@ -360,6 +377,7 @@ fn render_one_with(decorator: u64, id: u64, wait: bool) -> Result<Option<Rendere
       priority,
       pieces,
       tint: rendered.tint,
+      decorator,
    }))
 }
 

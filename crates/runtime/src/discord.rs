@@ -29,7 +29,10 @@ use std::{
       },
       mpsc,
    },
-   task::Waker,
+   task::{
+      Wake,
+      Waker,
+   },
    thread,
    time::{
       Duration,
@@ -422,6 +425,22 @@ impl Observed {
    }
 }
 
+impl Later {
+   /// The action for a request nothing can wait on: the hooks' if they
+   /// settled, else what a held request goes out as at its deadline.
+   #[must_use]
+   pub fn ended(self) -> RequestAction {
+      let js = {
+         let mut slot = self.verdict.lock();
+         let settled = slot.action.take();
+         let ended = settled.or_else(|| slot.expired.take());
+         drop(slot);
+         ended.unwrap_or(RequestAction::Pass)
+      };
+      crate::after_js_hooks(js, &self.wasm, &self.method, &self.path, &self.body)
+   }
+}
+
 #[derive(Default)]
 struct Slot {
    action:    Option<RequestAction>,
@@ -429,17 +448,34 @@ struct Slot {
    /// Nothing waits for the action anymore.
    abandoned: bool,
    waker:     Option<Waker>,
+   /// The action a request still waiting at its deadline takes, `None` for
+   /// [`RequestAction::Drop`].
+   expired:   Option<RequestAction>,
 }
 
 /// The JS hooks' action on a request, settled once.
 #[derive(Default)]
 pub struct Verdict {
-   slot: Mutex<Slot>,
+   slot:    Mutex<Slot>,
+   preview: Option<Condvar>,
 }
 
 impl Verdict {
    fn lock(&self) -> MutexGuard<'_, Slot> {
       self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+   }
+
+   /// A verdict that takes `expired` if nothing settles it in time, so a
+   /// request a plugin holds goes out rather than failing.
+   #[must_use]
+   pub fn expiring_as(expired: RequestAction) -> Self {
+      Self {
+         slot: Mutex::new(Slot {
+            expired: Some(expired),
+            ..Slot::default()
+         }),
+         preview: None,
+      }
    }
 
    /// Settles the action, unless it already is.
@@ -452,16 +488,41 @@ impl Verdict {
       slot.action = Some(action);
       let waker = slot.waker.take();
       drop(slot);
+      if let Some(ready) = &self.preview {
+         ready.notify_one();
+      }
       if let Some(waker) = waker {
          waker.wake();
       }
    }
 
-   fn now(&self) -> Option<RequestAction> {
-      self.lock().action.take()
+   /// The synchronous part of the chain is still useful if a promise stalls.
+   pub(crate) fn before_promise(&self, body: &[u8]) {
+      if self.preview.is_some() {
+         self
+            .lock()
+            .action
+            .get_or_insert_with(|| RequestAction::Replace(body.to_vec()));
+      }
    }
 
-   fn waiting(&self) -> bool {
+   fn answer(&self, wait: Duration) -> Option<RequestAction> {
+      let mut slot = self.lock();
+      if let Some(ready) = &self.preview {
+         (slot, _) = ready
+            .wait_timeout_while(slot, wait, |slot| !slot.settled)
+            .unwrap_or_else(PoisonError::into_inner);
+         slot.settled = true;
+         return Some(slot.action.take().unwrap_or(RequestAction::Pass));
+      }
+      slot.action.take()
+   }
+
+   pub(crate) fn expired(&self) -> bool {
+      self.preview.is_some() && self.lock().settled
+   }
+
+   pub(crate) fn waiting(&self) -> bool {
       let slot = self.lock();
       !slot.settled && !slot.abandoned
    }
@@ -469,7 +530,7 @@ impl Verdict {
    /// Drops the request if the hooks haven't settled by
    /// [`REQUEST_HOOK_TIMEOUT`], false when the thread that would drop it can't
    /// start.
-   fn expire_later(self: &Arc<Self>) -> bool {
+   pub(crate) fn expire_later(self: &Arc<Self>) -> bool {
       static STARTED: OnceLock<bool> = OnceLock::new();
       let started = STARTED.get_or_init(|| {
          thread::Builder::new()
@@ -523,8 +584,14 @@ fn expire_pending() {
       }
       queue.pop_front();
       drop(queue);
-      log::warn!("onRequest: a hook's promise took over 60s, dropping the request");
-      verdict.settle(RequestAction::Drop);
+      let expired = verdict.lock().expired.take();
+      if let Some(expired) = expired {
+         log::warn!("onRequest: a held request waited over 60s, sending it as it was");
+         verdict.settle(expired);
+      } else {
+         log::warn!("onRequest: a hook's promise took over 60s, dropping the request");
+         verdict.settle(RequestAction::Drop);
+      }
       queue = PENDING.queue.lock().unwrap_or_else(PoisonError::into_inner);
    }
 }
@@ -568,9 +635,24 @@ impl Later {
    }
 }
 
+#[cfg(test)]
+impl Later {
+   /// A request with no hooks beyond the hold `verdict` settles.
+   pub(crate) const fn held(verdict: Arc<Verdict>) -> Self {
+      Self {
+         verdict,
+         wasm: Vec::new(),
+         method: String::new(),
+         path: String::new(),
+         body: Vec::new(),
+      }
+   }
+}
+
 impl Drop for Later {
    fn drop(&mut self) {
       self.verdict.lock().abandoned = true;
+      crate::wasm::imports::forget_ended();
    }
 }
 
@@ -829,6 +911,54 @@ pub fn observe_request(
       path: path.split('?').next().unwrap_or(path),
       bytes: body.len(),
    });
+   hooked(method, path, body, None)
+}
+
+/// Runs the request hooks without sending anything or recording a session.
+pub(crate) fn rehearse_request(path: &str, body: Vec<u8>) -> Option<Vec<u8>> {
+   hooked("POST", path, &body, Some(Duration::from_secs(15)))
+      .now_or_pass()
+      .outgoing(body)
+}
+
+impl RequestAction {
+   /// The outbound body, unless a hook cancelled or answered the request.
+   #[must_use]
+   pub fn outgoing(self, body: Vec<u8>) -> Option<Vec<u8>> {
+      match self {
+         Self::Pass => Some(body),
+         Self::Replace(body) | Self::Rewrite { body, .. } => Some(body),
+         Self::Drop | Self::Respond { .. } => None,
+      }
+   }
+}
+
+/// What the request of `later`, which a plugin holds, goes out as: waited for
+/// on this thread for `wait` at most, then as at its deadline.
+fn awaited(later: Later, wait: Duration) -> RequestAction {
+   struct Unpark(thread::Thread);
+
+   impl Wake for Unpark {
+      fn wake(self: Arc<Self>) {
+         self.0.unpark();
+      }
+   }
+
+   let waker = Waker::from(Arc::new(Unpark(thread::current())));
+   let deadline = Instant::now() + wait;
+   loop {
+      if let Some(action) = later.poll(&waker) {
+         return action;
+      }
+      let left = deadline.saturating_duration_since(Instant::now());
+      if left.is_zero() {
+         return later.ended();
+      }
+      thread::park_timeout(left);
+   }
+}
+
+fn hooked(method: &str, path: &str, body: &[u8], wait: Option<Duration>) -> Observed {
    let matched = matching_request_hooks(method, path);
    if matched.is_empty() || private_edit(path, body) {
       return Observed::Now(RequestAction::Pass);
@@ -836,15 +966,55 @@ pub fn observe_request(
    let (wasm, js) = matched
       .into_iter()
       .partition::<Vec<u64>, _>(|id| *id & crate::wasm::OWNED != 0);
-   let verdict = Arc::new(Verdict::default());
+   let verdict = Arc::new(Verdict {
+      preview: wait.map(|_| Condvar::new()),
+      ..Verdict::default()
+   });
    if js.is_empty() {
-      verdict.settle(RequestAction::Pass);
+      // Only the wasm hooks, which may hold the request for the plugin to
+      // release once its async work is done.
+      return match crate::wasm::imports::intercept_request_holding(&wasm, method, path, body, true)
+      {
+         crate::wasm::imports::Intercepted::Now(action) => Observed::Now(action),
+         crate::wasm::imports::Intercepted::Held(held) => {
+            if let Some(wait) = wait {
+               return Observed::Now(awaited(
+                  Later {
+                     verdict: held,
+                     wasm:    Vec::new(),
+                     method:  method.to_owned(),
+                     path:    path.to_owned(),
+                     body:    body.to_vec(),
+                  },
+                  wait,
+               ));
+            }
+            if !held.expire_later() {
+               // Nothing can end the hold at its deadline, so it ends now.
+               // A release that already came is what it goes with.
+               let mut slot = held.lock();
+               slot.abandoned = true;
+               let settled = slot.action.take();
+               let unheld = settled.or_else(|| slot.expired.take());
+               drop(slot);
+               crate::wasm::imports::forget_ended();
+               return Observed::Now(unheld.unwrap_or(RequestAction::Pass));
+            }
+            Observed::Later(Later {
+               verdict: held,
+               wasm:    Vec::new(),
+               method:  method.to_owned(),
+               path:    path.to_owned(),
+               body:    body.to_vec(),
+            })
+         },
+      };
    } else if let Some(engine) = crate::engine() {
       engine.intercept_request(&js, method, path, body, &verdict);
    } else {
       verdict.settle(RequestAction::Pass);
    }
-   if let Some(js) = verdict.now() {
+   if let Some(js) = verdict.answer(wait.unwrap_or_default()) {
       return Observed::Now(crate::after_js_hooks(js, &wasm, method, path, body));
    }
    if !verdict.expire_later() {
@@ -915,7 +1085,7 @@ pub fn watch_logged(
    let Some(path) = api_path(url) else {
       return watched;
    };
-   let Some(id) = crate::traffic::start(method, path, headers, body) else {
+   let Some(id) = crate::traffic::start(method, url, headers, body) else {
       return watched;
    };
    let mut in_flight = watched.unwrap_or_else(|| {
@@ -1227,6 +1397,37 @@ mod tests {
       assert!(!no_arguments("[]"));
 }
 
+   #[test]
+   fn a_preview_keeps_the_first_rewrite_if_a_later_hook_times_out() {
+      let verdict = Verdict {
+         preview: Some(Condvar::new()),
+         ..Verdict::default()
+      };
+      verdict.before_promise(b"first");
+      verdict.before_promise(b"later");
+      assert!(
+         matches!(verdict.answer(Duration::ZERO), Some(RequestAction::Replace(body)) if body == b"first")
+      );
+      assert!(verdict.expired());
+   }
+
+   #[test]
+   fn a_preview_waits_for_a_late_cancellation() {
+      let verdict = Arc::new(Verdict {
+         preview: Some(Condvar::new()),
+         ..Verdict::default()
+      });
+      verdict.before_promise(b"first");
+      let answer = Arc::clone(&verdict);
+      let hook = thread::spawn(move || answer.settle(RequestAction::Drop));
+      assert!(matches!(
+         verdict.answer(Duration::from_secs(1)),
+         Some(RequestAction::Drop)
+      ));
+      hook.join().unwrap();
+   }
+
+   #[test]
    fn spotify_profiles_read_as_premium() {
       let profile = premium_profile(br#"{"id":"a","product":"free","country":"TR"}"#).unwrap();
       let profile = serde_json::from_slice::<serde_json::Value>(&profile).unwrap();
@@ -1234,6 +1435,23 @@ mod tests {
       assert_eq!(profile["country"], "TR");
       assert_eq!(premium_profile(br#"{"error":{"status":401}}"#), None);
       assert_eq!(premium_profile(b"not json"), None);
+   }
+
+   #[test]
+   fn a_preview_waits_for_the_plugin_holding_its_request() {
+      let held = |expired: &[u8]| Arc::new(Verdict::expiring_as(RequestAction::Replace(expired.to_vec())));
+      let verdict = held(b"as it was");
+      let settles = Arc::clone(&verdict);
+      let plugin = thread::spawn(move || {
+         thread::sleep(Duration::from_millis(20));
+         settles.settle(RequestAction::Replace(b"translated".to_vec()));
+      });
+      let action = awaited(Later::held(verdict), Duration::from_secs(30));
+      assert!(matches!(action, RequestAction::Replace(body) if body == b"translated"));
+      plugin.join().expect("the plugin settles it");
+
+      let action = awaited(Later::held(held(b"as it was")), Duration::ZERO);
+      assert!(matches!(action, RequestAction::Replace(body) if body == b"as it was"));
    }
 
    #[test]

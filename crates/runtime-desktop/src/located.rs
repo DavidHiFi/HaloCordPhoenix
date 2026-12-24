@@ -291,6 +291,9 @@ pub static MODAL: Locator<Modal> = Locator::new("modal::modal", |ix| {
 pub static VIEW_NOTIFY: Locator<gpui::ViewNotify> =
    Locator::new("gpui::view_notify", |ix| gpui::view_notify(ix));
 #[cfg(any(x86_desktop, target_os = "macos"))]
+pub static NEXT_FRAME: Locator<gpui::NextFrame> =
+   Locator::new("gpui::next_frame", |ix| gpui::next_frame(ix));
+#[cfg(any(x86_desktop, target_os = "macos"))]
 pub static APP_BORROW: Locator<gpui::AppBorrow> =
    Locator::new("gpui::app_borrow", |ix| gpui::app_borrow(ix));
 #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -319,6 +322,8 @@ pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus
 pub static SEARCH_MENU: Locator<usize> = Locator::new("menu::search_menu", |ix| {
    menu::search_menu(ix, MESSAGE_CONTEXT_MENU.get(ix)?.message_channel_offset)
 });
+pub static STATUS_MENU: Locator<usize> =
+   Locator::new("menu::status_menu", |ix| menu::status_menu(ix));
 #[cfg(x86_desktop)]
 pub static SERVER_DROPDOWN: Locator<menu::ServerDropdown> =
    Locator::new("menu::server_dropdown", |ix| {
@@ -631,6 +636,9 @@ pub static FOLDER_HOVER: Locator<usize> = Locator::new("folder_icon::tile_hover"
 });
 pub static DM_LIST: Locator<locate::dm_list::DmList> =
    Locator::new("dm_list::dm_list", |ix| locate::dm_list::dm_list(ix));
+pub static DM_KEYBIND_RETURN: Locator<usize> = Locator::new("dm_list::keybind_return", |ix| {
+   locate::dm_list::keybind_return(ix, DM_LIST.get(ix)?.private_channel_ids)
+});
 
 /// Runs the slowest locators this build has no saved result for on every
 /// core, before any hook changes the code they read, so their call sites find
@@ -649,6 +657,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ANIMATION_FRAME,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       &VIEW_NOTIFY,
+      #[cfg(any(x86_desktop, target_os = "macos"))]
+      &NEXT_FRAME,
       #[cfg(any(x86_desktop, target_os = "macos"))]
       &APP_BORROW,
       #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -670,6 +680,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &PICTURE,
       &TARGET_MENUS,
       &SEARCH_MENU,
+      &STATUS_MENU,
       #[cfg(x86_desktop)]
       &SERVER_DROPDOWN,
       &DM_ROW,
@@ -752,7 +763,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       #[cfg(x86_desktop)]
       &VOICE_LOOK,
       #[cfg(any(x86_desktop, target_os = "macos"))]
-      #[cfg(x86_desktop)]
       &NODE_STYLE,
       &HEADER_TEXT,
       #[cfg(x86_desktop)]
@@ -765,6 +775,7 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &SELECTED_SERVER,
       &FOLDER_HOVER,
       &DM_LIST,
+      &DM_KEYBIND_RETURN,
    ];
    let missing = cache().as_ref().map(|cache| {
       locators

@@ -50,6 +50,14 @@ world with-http {
    import http;
 }
 
+world with-database {
+   import database;
+}
+
+world with-files {
+   import files;
+}
+
 world with-messages {
    import messages;
 }
@@ -81,6 +89,8 @@ world plugin {
    include with-rewrite;
    include with-discord-write;
    include with-http;
+   include with-database;
+   include with-files;
    include with-messages;
    include with-native;
    include with-gateway-send;

@@ -5,7 +5,10 @@
 
 use std::{
    ffi::c_void,
-   path::Path,
+   path::{
+      Path,
+      PathBuf,
+   },
    str::FromStr,
    sync::Arc,
    time::{
@@ -232,10 +235,16 @@ pub enum Tweak {
    /// Wheel scrolling in the message and DM lists goes GPUI's line height per
    /// line, as Settings does, in place of a fixed 53/3 px. Linux only.
    WheelLineHeight,
+   /// A middle press scrolls the box under it toward the pointer until the
+   /// next press, or until the button is let go after a drag. x86-64 and
+   /// macOS.
+   MiddleClickAutoscroll,
    /// New and deleted messages appear and disappear without fading.
    NoAnimationMessageFade,
    /// The typing indicator's dots stay still.
    NoAnimationTypingDots,
+   /// Use a member or role's color in an otherwise plain label.
+   RoleColors(RoleColorPlace),
    /// In a message box Enter starts a new line and Ctrl+Enter sends.
    CtrlEnterSend,
    /// A GIF chosen in the picker goes into the message box instead of being
@@ -375,6 +384,21 @@ impl FromStr for RowLook {
 
 /// The name of [`Tweak::HorizontalServers`] before its [`RowLook`].
 const HORIZONTAL_SERVERS: &str = "horizontal-servers";
+/// Where [`Tweak::RoleColors`] colors names.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoleColorPlace {
+   /// User mentions in chat and, on Windows, in the message box.
+   Mentions,
+   /// The headers of roles in the member list.
+   MemberList,
+   /// People in voice, under their channel.
+   VoiceUsers,
+   /// The dialog of who reacted to a message.
+   Reactors,
+   /// The dialog of who voted in a poll.
+   PollVoters,
+}
+
 /// The name of [`Tweak::QuickReactions`] before its count, like
 /// `quick-reactions-5`.
 const QUICK_REACTIONS: &str = "quick-reactions-";
@@ -411,8 +435,14 @@ impl FromStr for Tweak {
          "spotify-free-listen-along" => Self::SpotifyFreeListenAlong,
          "unlock-stream-quality" => Self::UnlockStreamQuality,
          "wheel-line-height" => Self::WheelLineHeight,
+         "middle-click-autoscroll" => Self::MiddleClickAutoscroll,
          "no-animation-message-fade" => Self::NoAnimationMessageFade,
          "no-animation-typing-dots" => Self::NoAnimationTypingDots,
+         "role-color-mentions" => Self::RoleColors(RoleColorPlace::Mentions),
+         "role-color-member-list" => Self::RoleColors(RoleColorPlace::MemberList),
+         "role-color-voice-users" => Self::RoleColors(RoleColorPlace::VoiceUsers),
+         "role-color-reactors" => Self::RoleColors(RoleColorPlace::Reactors),
+         "role-color-poll-voters" => Self::RoleColors(RoleColorPlace::PollVoters),
          "ctrl-enter-send" => Self::CtrlEnterSend,
          "gif-paste" => Self::GifPaste,
          "commands-in-runtime" => Self::CommandsInRuntime,
@@ -482,6 +512,12 @@ pub enum Decoration {
    MessageContent,
    /// After a message's timestamp, by message id.
    MessageHeader,
+   /// A small mark on a message, by message id: after the author's name
+   /// where the message shows one, else beside its text while the pointer is
+   /// over the message, or under its content where a row cannot tell the
+   /// pointer is over it. Phones draw it after the timestamp, or beside the
+   /// text of a message that shows none.
+   MessageMark,
    /// A message's body text, which a decorator's tint mixes into, by message
    /// id.
    MessageText,
@@ -523,6 +559,8 @@ pub enum Decoration {
    MessageToolbar,
    /// A message's pictures, which a drawing turns gray, by message id.
    MessageMedia,
+   /// The character count under the message box, by `limit << 32 | length`.
+   ComposerCount,
 }
 
 /// An icon a decoration draws, filled with `color` (32-bit ARGB). Phones show
@@ -550,9 +588,11 @@ pub struct Piece {
 /// What one wasm decorator drew for one item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rendered {
-   pub priority: i32,
-   pub pieces:   Vec<Piece>,
-   pub tint:     Option<u32>,
+   pub priority:  i32,
+   pub pieces:    Vec<Piece>,
+   pub tint:      Option<u32>,
+   /// The decorator that drew it, which a click on it is told apart by.
+   pub decorator: u64,
 }
 
 impl Rendered {
@@ -775,6 +815,8 @@ pub struct FloatingPanelLook {
    /// Which header controls it draws.
    pub minimizable:   bool,
    pub closable:      bool,
+   /// Whether a press outside the panel closes it, as its close control does.
+   pub close_outside: bool,
    /// How tall its body may grow before it scrolls.
    pub max_height:    PanelHeight,
 }
@@ -1028,6 +1070,18 @@ pub enum PageKind {
       text:  String,
       color: Option<u32>,
    },
+   /// Plugin-set colors carry a revision so queued picks cannot overwrite a
+   /// reset.
+   ColorPicker {
+      color:    u32,
+      revision: u64,
+   },
+   ColorSwatches {
+      color:    u32,
+      default:  u32,
+      presets:  Vec<u32>,
+      revision: u64,
+   },
    /// Discord markup drawn like a message.
    Markup(String),
    /// The first child with its siblings floating over it on hover.
@@ -1072,6 +1126,8 @@ pub enum PageControl {
    Radio,
    Checkbox,
    Badge,
+   ColorPicker,
+   ColorSwatches,
    Markup,
    HoverRow,
    Panes,
@@ -1086,6 +1142,11 @@ pub enum PageEvent {
    Pressed(u32),
    Toggled(u32, bool),
    Typed(u32, String),
+   Picked {
+      node:     u32,
+      color:    u32,
+      revision: u64,
+   },
    /// A range's pair in its own units, with the scale the drag was drawn on,
    /// so a drag on a scale the plugin has since replaced is dropped.
    Dragged {
@@ -1133,6 +1194,10 @@ pub enum MenuTarget {
    SearchResult,
    /// The toolbar over a hovered message, where a row is a button.
    MessageToolbar,
+   /// A server folder in the server list.
+   Folder,
+   /// The menu where you set your status, on yourself.
+   Status,
 }
 
 /// Which side of one of Discord's own menu rows a plugin's row goes.
@@ -1163,6 +1228,14 @@ pub struct WasmAction {
 /// A wasm plugin's row in the menu a GIF in the GIF picker opens.
 #[derive(Clone, Debug)]
 pub struct WasmGifAction {
+   pub id:     u64,
+   pub plugin: String,
+   pub row:    ChoiceSpec,
+}
+
+/// A wasm plugin's button on the images and videos in messages.
+#[derive(Clone, Debug)]
+pub struct WasmMediaAction {
    pub id:     u64,
    pub plugin: String,
    pub row:    ChoiceSpec,
@@ -1221,12 +1294,14 @@ pub struct ThemeInfo {
    pub author:      Option<String>,
 }
 
-/// Colors or fonts a wasm plugin sets, taken back by the id it set them with.
+/// Colors, fonts or message timestamps a wasm plugin sets, taken back by the
+/// id it set them with.
 #[derive(Clone, Debug)]
 pub enum Look {
    ThemeFile(String),
    ThemeCss(String),
    Fonts { main: String, mono: String },
+   Timestamps(crate::timestamps::Timestamps),
 }
 
 /// The open channel's message box as it last drew: its text, and the selected byte range in it,
@@ -1814,6 +1889,11 @@ pub trait Platform: Sync {
       None
    }
 
+   /// Starts `gesture` on `message` as a double tap that picked it would.
+   fn start_gesture(&self, _message: u64, _gesture: Gesture) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Registers a wasm plugin's slash command with the platform's `/` list.
    fn command_added(&self, _command: &WasmCommand) -> Result<(), CommandRefusal> {
       Err(CommandRefusal::NotOnThisPlatform)
@@ -2007,6 +2087,16 @@ pub trait Platform: Sync {
       Err(LookError::NotOnThisPlatform)
    }
 
+   /// Show an existing export directory in the file manager. Blocks.
+   fn show_folder(&self, _dir: &Path) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Native Save As dialog. Blocks until the user chooses a path or cancels.
+   fn save_path(&self, _suggested: &str) -> Result<Option<PathBuf>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    fn font_families(&self) -> Result<Vec<String>, LookError> {
       Err(LookError::NotOnThisPlatform)
    }
@@ -2109,6 +2199,14 @@ pub trait Platform: Sync {
    }
 
    fn gif_action_removed(&self, _action: &WasmGifAction) {}
+
+   /// Adds `action` as a button on the media in messages. Pressing it reaches
+   /// [`crate::wasm_media_press`].
+   fn media_action_added(&self, _action: &WasmMediaAction) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   fn media_action_removed(&self, _action: &WasmMediaAction) {}
 
    /// Adds `completions` to the message box's `:` autocomplete.
    fn completions_added(&self, _completions: WasmCompletions) -> Result<(), UiRefusal> {

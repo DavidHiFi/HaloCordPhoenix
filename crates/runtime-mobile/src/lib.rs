@@ -16,6 +16,7 @@ mod favorite_media;
 #[cfg(target_os = "ios")] mod foundation;
 #[cfg(target_os = "ios")] mod objc;
 mod host;
+mod icons;
 #[cfg(target_os = "android")] mod install;
 mod js;
 #[cfg(target_os = "android")] mod jvm;
@@ -282,6 +283,17 @@ impl Platform for Mobile {
       patches::commands::queue_insert_composer(text)
    }
 
+   fn composer_text(&self) -> Option<phoenix_runtime::ComposerText> {
+      let text = patches::commands::composer_text()?;
+      // The phone doesn't report a caret, so it is taken to be at the end.
+      let end = text.len();
+      Some(phoenix_runtime::ComposerText {
+         text,
+         start: end,
+         end,
+      })
+   }
+
    fn command_added(
       &self,
       command: &phoenix_runtime::WasmCommand,
@@ -334,6 +346,11 @@ impl Platform for Mobile {
       Ok(())
    }
 
+   fn message_clicks(&self, on: bool) -> Result<(), UiRefusal> {
+      patches::double_tap::set_clicks(on);
+      Ok(())
+   }
+
    fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
       if !themes::supported() {
          return Err(LookError::NotOnThisPlatform);
@@ -363,7 +380,7 @@ impl Platform for Mobile {
                .then_some(())
                .ok_or_else(|| LookError::Failed("the CSS sets no supported tokens".to_owned()))
          },
-         Look::Fonts { .. } => Err(LookError::NotOnThisPlatform),
+         Look::Fonts { .. } | Look::Timestamps(_) => Err(LookError::NotOnThisPlatform),
       }
    }
 

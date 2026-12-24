@@ -23,6 +23,10 @@ use std::{
    time::Duration,
 };
 
+pub(super) use phoenix_runtime::js::messages::{
+   intercept_text,
+   send_context,
+};
 use phoenix_runtime::{
    Align,
    ButtonStyle,
@@ -242,12 +246,13 @@ fn parse_rendered(
          text_color: None,
          icons: Vec::new(),
          side: Side::Start,
-         header: false,
+         header: accessories::Header::No,
          markup: None,
          edits: Vec::new(),
          row: None,
          bare: false,
          gray: false,
+         owner: None,
       });
    }
    if let Some(obj) = value.as_object() {
@@ -283,15 +288,16 @@ fn parse_rendered(
          text,
          color,
          tint,
-         text_color,
+         text_color: text_color.map(|rgb| accessories::BodyColor::Mix(rgb, [None; 2])),
          icons,
          side: Side::Start,
-         header: false,
+         header: accessories::Header::No,
          markup,
          edits: Vec::new(),
          row: None,
          bare: false,
          gray: false,
+         owner: None,
       });
    }
    None
@@ -960,6 +966,9 @@ fn build_menu_context<'js>(
       MenuTarget::User => ("user", "userId"),
       MenuTarget::Channel => ("channel", "channelId"),
       MenuTarget::Guild => ("guild", "guildId"),
+      MenuTarget::Folder => ("folder", "folderId"),
+      // The status menu is on yourself.
+      MenuTarget::Status => ("status", "userId"),
       // Message rows are called with `build_message_context` instead.
          MenuTarget::Message | MenuTarget::SearchResult | MenuTarget::MessageToolbar => ("message", "messageId"),
    };
@@ -1172,10 +1181,14 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
       "user" => Ok(MenuTarget::User),
       "channel" => Ok(MenuTarget::Channel),
       "guild" => Ok(MenuTarget::Guild),
-      _ => Err(Exception::throw_type(
-         ctx,
-         "addMenuAction target must be user, channel or guild",
-      )),
+      "folder" => Ok(MenuTarget::Folder),
+      "status" => Ok(MenuTarget::Status),
+      _ => {
+         Err(Exception::throw_type(
+            ctx,
+            "addMenuAction target must be user, channel, guild, folder or status",
+         ))
+      },
    }
 }
 
@@ -1186,7 +1199,15 @@ fn add_menu_action<'js>(
    plugin: &str,
    options: &Object<'js>,
 ) -> rquickjs::Result<Function<'js>> {
-   let kind = menu_target(ctx, &options.get::<_, String>("target")?)?;
+   let name = options.get::<_, String>("target")?;
+   let kind = menu_target(ctx, &name)?;
+   if !context_menu::supports(kind) {
+      // The same answer a wasm plugin gets for a menu this build left alone.
+      return Err(Exception::throw_message(
+         ctx,
+         &format!("addMenuAction: the {name} menu is not hooked in this build"),
+      ));
+   }
    add_action(ctx, plugin, options, kind, "addMenuAction")
 }
 
@@ -1753,6 +1774,7 @@ struct AskedChrome {
    drag_anywhere: Option<bool>,
    minimizable:   Option<bool>,
    closable:      Option<bool>,
+   close_outside: Option<bool>,
    max_height:    Option<PanelHeight>,
    width:         Option<PanelWidth>,
    min_width:     Option<f32>,
@@ -1767,6 +1789,7 @@ impl AskedChrome {
          drag_anywhere: self.drag_anywhere.unwrap_or(was.drag_anywhere),
          minimizable:   self.minimizable.unwrap_or(was.minimizable),
          closable:      self.closable.unwrap_or(was.closable),
+         close_outside: self.close_outside.unwrap_or(was.close_outside),
          max_height:    self.max_height.unwrap_or(was.max_height),
          width:         self.width.unwrap_or(was.width),
          min_width:     self.min_width.or(was.min_width),
@@ -1811,6 +1834,7 @@ fn asked_chrome(options: &Object<'_>) -> rquickjs::Result<AskedChrome> {
       drag_anywhere: drag.map(|drag| drag == "panel"),
       minimizable:   options.get::<_, Option<bool>>("minimizable")?,
       closable:      options.get::<_, Option<bool>>("closable")?,
+      close_outside: options.get::<_, Option<bool>>("dismissOnOutsidePress")?,
       max_height:    match options.get::<_, Option<Value<'_>>>("maxHeight")? {
          // "fit" is as tall as its sections, a number is that many pixels.
          Some(height) if fits(&height)? => Some(PanelHeight::Fit),
@@ -3806,6 +3830,18 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
       })?,
    )?;
    ui.set(
+      "windowSize",
+      Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+         let Some((width, height)) = crate::floating_panels::plugin_window_size() else {
+            return Ok(Value::new_null(ctx));
+         };
+         let size = Object::new(ctx)?;
+         size.set("width", width)?;
+         size.set("height", height)?;
+         Ok::<_, rquickjs::Error>(size.into_value())
+      })?,
+   )?;
+   ui.set(
       "copy",
       Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String| {
          phoenix_ui_desktop::copy(&text)
@@ -4262,53 +4298,6 @@ pub fn intercept_send_body(
       serde_json::to_vec(&payload).map_or(RequestAction::Pass, RequestAction::Replace)
    };
    engine.map_or_else(|| run_body(None), |engine| engine.with(|ctx| run_body(Some(&ctx))))
-}
-
-/// The context `onSend` hooks and commands get for a message to `channel_id`.
-pub fn send_context<'js>(ctx: &Ctx<'js>, channel_id: &str) -> rquickjs::Result<Object<'js>> {
-   let argument = Object::new(ctx.clone())?;
-   argument.set("channelId", channel_id)?;
-   argument.set("currentUserId", Value::new_null(ctx.clone()))?;
-   // Desktop shows a wasm command's reply the same way.
-   argument.set(
-      "reply",
-      Function::new(ctx.clone(), |text: String| phoenix_runtime::toast(&text))?,
-   )?;
-   Ok(argument)
-}
-
-/// `text` after every `phoenix.messages.onSend` hook, or `None` when one
-/// cancels the send.
-pub fn intercept_text(ctx: &Ctx<'_>, channel_id: &str, text: String) -> Option<String> {
-   let interceptors = ctx.userdata::<Registry<'_>>().map_or_default(|registry| {
-      registry
-         .interceptors
-         .borrow()
-         .iter()
-         .map(|(_, plugin, function)| (plugin.clone(), function.clone()))
-         .collect::<Vec<_>>()
-   });
-   if interceptors.is_empty() {
-      return Some(text);
-   }
-   let argument = send_context(ctx, channel_id).ok()?;
-   let mut value = text;
-   for (plugin, function) in interceptors {
-      restart_budget(ctx);
-      match function
-         .call::<_, Value<'_>>((value.clone(), argument.clone()))
-         .catch(ctx)
-      {
-         Ok(result) if result.as_bool() == Some(false) => return None,
-         Ok(result) => {
-            if let Some(text) = result.as_string().and_then(|text| text.to_string().ok()) {
-               value = text;
-            }
-         },
-         Err(err) => log::error!("[{plugin}] onSend: {err}"),
-      }
-   }
-   Some(value)
 }
 
 /// Counts the handler toward the emoji unlock. Desktop has no picker presses

@@ -51,10 +51,6 @@ use crate::{
    },
 };
 
-/// Offset of the pending/sending message text color inside `RowColors`
-/// (verified at `0x14a741c1f`: `mov edx, [r12 + 0x34]`).
-const ROW_COLORS_MUTED_DELTA: usize = 0x34;
-
 /// Three arguments before build 2383, six from it and nine, the return slot
 /// first, from 2.0.100825 ([`settings::DeleteIds`]). Passing nine to older
 /// builds only hands them registers and stack slots they never read, and the
@@ -71,8 +67,9 @@ type OptimisticDeleteFn = unsafe extern "C" fn(
    a8: u64,
 ) -> u64;
 
-/// Six arguments up to build 2383, which adds a seventh. Passing it to older
-/// builds only hands them a stack slot they never read.
+/// Six arguments up to build 2383, which adds a seventh, and 2.0.101989 an
+/// eighth. Passing them to older builds only hands them stack slots they
+/// never read.
 type BuildMessageBodyFn = unsafe extern "C" fn(
    msg: *const c_void,
    config: *mut c_void,
@@ -81,6 +78,7 @@ type BuildMessageBodyFn = unsafe extern "C" fn(
    s0: u64,
    s1: u64,
    s2: u64,
+   s3: u64,
 ) -> *mut c_void;
 
 type RenderRowFn = unsafe extern "C" fn(
@@ -98,6 +96,21 @@ type RenderRowFn = unsafe extern "C" fn(
    #[cfg(not(windows))] f0: f32,
 ) -> *mut RawAnyElement;
 
+/// Whether a piece draws in a message's header.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Header {
+   /// Under the content, on a line of its own.
+   #[default]
+   No,
+   /// From a `message-header` decorator: drawn after the author's name where
+   /// the message has a header, under its content where it has none.
+   Piece,
+   /// From a `message-mark` decorator: a header piece too, but where the
+   /// message has no header, drawn beside its text while the pointer is over
+   /// the message, when a row can tell.
+   Mark,
+}
+
 /// One rendered plugin message accessory line for Desktop GPUI.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RenderedAccessory {
@@ -107,15 +120,14 @@ pub struct RenderedAccessory {
    pub tint:       Option<u32>,
    /// Mixed into the body text's own color, its alpha the share. Only the body
    /// text takes it, and a tint wins over it.
-   pub text_color: Option<u32>,
+   pub text_color: Option<BodyColor>,
    /// Discord's own SVG icons with their colors, drawn in place of `text`
    /// where icons can be drawn.
    pub icons:      Vec<gpui::Icon>,
    /// Where in a channel row it draws.
    pub side:       Side,
-   /// From a `message-header` decorator: drawn after the author's name where
-   /// the message has a header, under its content where it has none.
-   pub header:     bool,
+   /// Whether it draws in the message's header, and as what.
+   pub header:     Header,
    /// `text` as Discord markup with the names it shows, drawn in its place
    /// under a message.
    pub markup:     Option<Arc<crate::markup::Prepared>>,
@@ -127,6 +139,9 @@ pub struct RenderedAccessory {
    pub bare:       bool,
    /// Draws the message's pictures in gray.
    pub gray:       bool,
+   /// The wasm decorator that drew it on a message, whose plugin alone
+   /// hears a click on it.
+   pub owner:      Option<u64>,
 }
 
 /// Where a channel decoration draws in its row.
@@ -153,12 +168,13 @@ impl RenderedAccessory {
          text_color: None,
          icons: rendered.icons().take(8).filter_map(icon_of).collect(),
          side,
-         header: false,
+         header: Header::No,
          markup: None,
          edits: Vec::new(),
          row: None,
          bare: false,
          gray: false,
+         owner: None,
       }
    }
 
@@ -170,7 +186,14 @@ impl RenderedAccessory {
          Decoration::MessageText => {
             Self {
                priority: rendered.priority,
-               text_color: rendered.tint,
+               text_color: rendered.tint.map(|tint| {
+                  let mut stops = rendered
+                     .pieces
+                     .iter()
+                     .filter(|p| p.text.is_empty() && p.icons.is_empty())
+                     .filter_map(|p| p.color);
+                  BodyColor::Mix(tint, [stops.next(), stops.next()])
+               }),
                ..Self::default()
             }
          },
@@ -208,10 +231,15 @@ impl RenderedAccessory {
          },
          _ => {
             Self {
-               header: decoration == Decoration::MessageHeader,
+               header: match decoration {
+                  Decoration::MessageHeader => Header::Piece,
+                  Decoration::MessageMark => Header::Mark,
+                  _ => Header::No,
+               },
                markup: (decoration == Decoration::MessageContentMarkup)
                   .then(|| crate::markup::prepare(&rendered.text(), message_id))
                   .flatten(),
+               owner: Some(rendered.decorator),
                ..Self::from_wasm(rendered, Side::Start)
             }
          },
@@ -224,6 +252,7 @@ impl RenderedAccessory {
          text:  piece.text.clone(),
          color: piece.color,
          icons: piece.icons.iter().take(8).filter_map(icon_of).collect(),
+         owner: None,
       }
    }
 
@@ -232,6 +261,7 @@ impl RenderedAccessory {
          text:  self.text.clone(),
          color: self.color,
          icons: self.icons.clone(),
+         owner: self.owner,
       }
    }
 }
@@ -326,11 +356,12 @@ pub fn active() -> bool {
 }
 
 /// The places wasm decorators draw on a message.
-const MESSAGE_PLACES: [Decoration; 8] = [
+const MESSAGE_PLACES: [Decoration; 9] = [
    Decoration::MessageContent,
    Decoration::MessageHeader,
    Decoration::MessageContentMarkup,
    Decoration::MessageText,
+   Decoration::MessageMark,
    Decoration::MessageEdits,
    Decoration::MessageRow,
    Decoration::MessageToolbar,
@@ -540,7 +571,7 @@ fn lookup_cached(message_id: u64, render: RenderContext) -> Option<Vec<RenderedA
          .get(message_id)?
          .shown()
          .iter()
-         .filter(|item| !(in_header && item.header))
+         .filter(|item| !(in_header && item.header != Header::No))
          .cloned()
          .collect::<Vec<_>>();
       (!items.is_empty()).then_some(items)
@@ -600,14 +631,22 @@ pub fn render_now<T>(slow: &AtomicBool, render: impl FnOnce(&Engine) -> T) -> Op
 /// workers.
 pub const INLINE_BUDGET: Duration = Duration::from_millis(2);
 
-/// What `message-header` decorators drew for `message_id`, for its header.
+/// What `message-header` and `message-mark` decorators drew for `message_id`,
+/// for its header. While they draw anew, it is what they drew last.
 pub fn header_items(message_id: u64) -> Vec<RenderedAccessory> {
-   match CACHE.read().ok().as_deref().and_then(|map| map.get(message_id)) {
-      Some(CacheEntry::Ready(items) | CacheEntry::Partial(items)) => {
-         items.iter().filter(|item| item.header).cloned().collect()
-      },
-      _ => Vec::new(),
-   }
+   CACHE
+      .read()
+      .ok()
+      .as_deref()
+      .and_then(|map| map.get(message_id))
+      .map_or_else(Vec::new, |entry| {
+         entry
+            .shown()
+            .iter()
+            .filter(|item| item.header != Header::No)
+            .cloned()
+            .collect()
+      })
 }
 
 /// Fast read-only tint lookup for the header detours (called inside
@@ -658,11 +697,11 @@ pub fn gray_media(ids: impl IntoIterator<Item = u64>) -> bool {
 
 /// How plugins recolor a message's body text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BodyColor {
+pub enum BodyColor {
    /// A tint, in place of the text's color.
    Tint(u32),
    /// A text color, mixed into the text's color by its alpha.
-   Mix(u32),
+   Mix(u32, [Option<u32>; 2]),
 }
 
 impl BodyColor {
@@ -670,11 +709,13 @@ impl BodyColor {
    fn over(self, own: u32) -> u32 {
       match self {
          Self::Tint(argb) => argb_to_rgba(argb),
-         Self::Mix(argb) => {
-            let [r, g, b, share] = argb_to_rgba(argb).to_be_bytes();
+         Self::Mix(argb, stops) => {
             let own = Color::from_rgba_u32(own);
-            own.mix(Color::rgba(r, g, b, own.a), f32::from(share) / 255.0)
-               .to_rgba_u32()
+            let mix = |argb| {
+               let [r, g, b, share] = argb_to_rgba(argb).to_be_bytes();
+               own.mix(Color::rgba(r, g, b, own.a), f32::from(share) / 255.0)
+            };
+            crate::elements::gradient::text(mix(argb), stops.map(|stop| stop.map(mix)), None)
          },
       }
    }
@@ -685,10 +726,9 @@ impl BodyColor {
 fn cached_body_color(message_id: u64) -> Option<BodyColor> {
    let cache = CACHE.read().ok()?;
    let items = cache.get(message_id)?.shown();
-   let last = |color: fn(&RenderedAccessory) -> Option<u32>| items.iter().rev().find_map(color);
-   let color = last(|item| item.tint)
+   let color = items.iter().rev().find_map(|item| item.tint)
       .map(BodyColor::Tint)
-      .or_else(|| last(|item| item.text_color).map(BodyColor::Mix));
+      .or_else(|| items.iter().rev().find_map(|item| item.text_color));
    drop(cache);
    color
 }
@@ -777,6 +817,13 @@ std::thread_local! {
    static RENDERING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether chat rows are wrapped, which a press inside one needs to name its
+/// message: the row's render is hooked and returns an element to wrap.
+#[cfg(x86_desktop)]
+pub fn wraps_chat_rows() -> bool {
+   WRAPS_ROWS.load(Ordering::Acquire) && ORIG_RENDER_ROW.get().is_some()
+}
+
 /// The message id currently being rendered on this thread.
 pub fn current_rendering_message_id() -> u64 {
    RENDERING.with(std::cell::Cell::get)
@@ -862,7 +909,7 @@ fn install_body_tint(
 
    // SAFETY: runs from `prepare` before Discord threads execute;
    // `build_body_detour` forwards all of `build_message_body`'s arguments
-   // (six, or seven from build 2383).
+   // (six, seven from build 2383, eight from 2.0.101989).
    let Some(orig) = (unsafe {
       crate::hook::<BuildMessageBodyFn>(
          image,
@@ -888,6 +935,7 @@ unsafe extern "C" fn build_body_detour(
    s0: u64,
    s1: u64,
    s2: u64,
+   s3: u64,
 ) -> *mut c_void {
    let Some(orig) = ORIG_BUILD_BODY.get().copied() else {
       return ptr::null_mut();
@@ -896,7 +944,7 @@ unsafe extern "C" fn build_body_detour(
    unsafe {
       tinting_body(msg, config, || {
          crate::edits::building(message_id_of(msg), config, || {
-            orig(msg, config, a2, a3, s0, s1, s2)
+            orig(msg, config, a2, a3, s0, s1, s2, s3)
          })
       })
    }
@@ -932,23 +980,14 @@ unsafe fn tinting_body<R>(msg: *const c_void, config: *mut c_void, build: impl F
 
    let base_off = ROW_COLORS_OFFSET.load(Ordering::Relaxed);
    // SAFETY: `config` lives on `MessageRow::render`'s thread-local stack frame;
-   // we temporarily override the two POD `u32` `0xRRGGBBAA` body text color
-   // slots (`row_colors + 0x00` default and `+ 0x34` pending/muted) and restore
-   // them on return.
+   // we temporarily override the POD `u32` `0xRRGGBBAA` body text color at
+   // `row_colors + 0x00` and restore it on return.
    unsafe {
-      let default_ptr = config.cast::<u8>().add(base_off);
-      let muted_ptr = config.cast::<u8>().add(base_off + ROW_COLORS_MUTED_DELTA);
-      let saved_default = default_ptr.cast::<u32>().read_unaligned();
-      let saved_muted = muted_ptr.cast::<u32>().read_unaligned();
-      default_ptr
-         .cast::<u32>()
-         .write_unaligned(color.over(saved_default));
-      muted_ptr
-         .cast::<u32>()
-         .write_unaligned(color.over(saved_muted));
+      let color_ptr = config.byte_add(base_off).cast::<u32>();
+      let saved = color_ptr.read_unaligned();
+      color_ptr.write_unaligned(color.over(saved));
       let out = build();
-      default_ptr.cast::<u32>().write_unaligned(saved_default);
-      muted_ptr.cast::<u32>().write_unaligned(saved_muted);
+      color_ptr.write_unaligned(saved);
       out
    }
 }
@@ -1071,9 +1110,17 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
    let tint = items.iter().rev().find_map(|item| item.tint);
    let row = items.iter().rev().find_map(|item| item.row);
    // A message without a header draws its `message-header` pieces as one row,
-   // icons included, under the content.
-   let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header);
-   let header = header.iter().map(RenderedAccessory::piece).collect::<Vec<_>>();
+   // icons included, under the content, and its `message-mark` pieces beside
+   // its text.
+   let (header, rest): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| item.header != Header::No);
+   let (marks, header): (Vec<_>, Vec<_>) = header.into_iter().partition(|item| item.header == Header::Mark);
+   let pieces = |items: &[RenderedAccessory]| {
+      items
+         .iter()
+         .map(RenderedAccessory::piece)
+         .collect::<Vec<_>>()
+   };
+   let (header, marks) = (pieces(&header), pieces(&marks));
    let lines = rest
       .into_iter()
       .filter(|item| !item.text.is_empty())
@@ -1082,16 +1129,17 @@ fn add_accessories(sret: *mut RawAnyElement, message_id: u64, render: RenderCont
             text:   item.text,
             color:  item.color,
             markup: item.markup,
+            owner:  item.owner,
          }
       })
       .collect::<Vec<_>>();
-   if lines.is_empty() && header.is_empty() && tint.is_none() && row.is_none() {
+   if lines.is_empty() && header.is_empty() && marks.is_empty() && tint.is_none() && row.is_none() {
       return;
    }
 
    let _ = std::panic::catch_unwind(|| {
       gpui::with_app(render.app, || {
-         gpui::wrap_with_accessories(sret, &header, message_id, &lines, tint, row);
+         gpui::wrap_with_accessories(sret, &header, &marks, message_id, &lines, tint, row);
       });
    });
 }
@@ -1267,12 +1315,12 @@ mod tests {
    fn text_color_mixes_into_the_theme_text_by_its_alpha() {
       let theme = 0xDBDE_E1FF;
       // 0x4D is 30% of 255: each channel moves 30% of the way to red.
-      assert_eq!(BodyColor::Mix(0x4DFF_0000).over(theme), 0xE69B_9DFF);
-      assert_eq!(BodyColor::Mix(0xFFFF_0000).over(theme), 0xFF00_00FF);
+      assert_eq!(BodyColor::Mix(0x4DFF_0000, [None; 2]).over(theme), 0xE69B_9DFF);
+      assert_eq!(BodyColor::Mix(0xFFFF_0000, [None; 2]).over(theme), 0xFF00_00FF);
       // No alpha counts as opaque, as for every plugin color.
-      assert_eq!(BodyColor::Mix(0x00FF_0000).over(theme), 0xFF00_00FF);
+      assert_eq!(BodyColor::Mix(0x00FF_0000, [None; 2]).over(theme), 0xFF00_00FF);
       // The text keeps its own alpha.
-      assert_eq!(BodyColor::Mix(0xFF00_FF00).over(0x1020_3080), 0x00FF_0080);
+      assert_eq!(BodyColor::Mix(0xFF00_FF00, [None; 2]).over(0x1020_3080), 0x00FF_0080);
       // A tint ignores the theme's color.
       assert_eq!(BodyColor::Tint(0xFF00_FF00).over(theme), 0x00FF_00FF);
    }

@@ -65,6 +65,8 @@ const ACTIVE: i64 = 0xFF58_65F2;
 enum Owned {
    Decorator(u64),
    Action(u64),
+   /// A row in the sheet where you set your status.
+   Status(u64),
    Button(u64),
    Tab(u64),
 }
@@ -92,12 +94,17 @@ impl Subject {
       }
    }
 
-   fn asked(&self, action: u64) -> bool {
+   /// `None` when the plugin cannot be asked now.
+   fn asked(&self, action: u64) -> Option<bool> {
       match self {
          Self::Message(message) => phoenix_runtime::wasm_action_asked(action, message),
          Self::Menu(target, id) => phoenix_runtime::wasm_menu_asked(action, *target, *id),
       }
-      .unwrap_or(false)
+   }
+
+   /// You, in the sheet where you set your status.
+   fn status() -> Option<Self> {
+      phoenix_runtime::account::current_user().map(|me| Self::Menu(MenuTarget::Status, me))
    }
 
    /// `rows` as the plugin labels them for this menu now, the same ones.
@@ -143,6 +150,10 @@ fn plain_markup(text: &str, id: u64) -> String {
    markup::plain(&parsed, &names, &markup::Clock::local(markup::hour12()), now)
 }
 
+pub fn takes_taps(contribution: ContributionId) -> bool {
+   matches!(owner(contribution), Some(Owned::Decorator(id)) if phoenix_runtime::wasm_decorator_clicks(id))
+}
+
 fn owner(contribution: ContributionId) -> Option<Owned> {
    contributions()
       .iter()
@@ -185,6 +196,7 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
    match decoration {
       Decoration::MessageContent | Decoration::MessageContentMarkup => Some(Target::Content),
       Decoration::MessageHeader => Some(Target::Timestamp),
+      Decoration::MessageMark => Some(Target::Mark),
       Decoration::MemberName => Some(Target::Member),
       Decoration::AuthorName => Some(Target::Author),
       Decoration::ProfileSection => Some(Target::Profile),
@@ -199,7 +211,8 @@ const fn decorated(decoration: Decoration) -> Option<Target> {
       | Decoration::MessageEdits
       | Decoration::MessageRow
       | Decoration::MessageMedia
-      | Decoration::MessageToolbar => None,
+      | Decoration::MessageToolbar
+      | Decoration::ComposerCount => None,
    }
 }
 
@@ -286,6 +299,7 @@ pub fn action_added(action: &WasmAction) -> Result<(), UiRefusal> {
    let target = match action.target {
       MenuTarget::Channel => Target::ChannelAction,
       MenuTarget::Guild => Target::ServerAction,
+      MenuTarget::Status => Target::Status,
       _ => Target::Action,
    };
 
@@ -295,7 +309,7 @@ pub fn action_added(action: &WasmAction) -> Result<(), UiRefusal> {
          rows:  action.children.clone(),
       });
    }
-   stand_in(Owned::Action(action.id), Contribution {
+   stand_in(owned(action), Contribution {
       id:          ContributionId::next(),
       plugin:      action.plugin.clone(),
       target,
@@ -309,19 +323,31 @@ pub fn action_added(action: &WasmAction) -> Result<(), UiRefusal> {
    Ok(())
 }
 
-/// Moves wasm action `id` to the top of the message menu, refusing one in
-/// another menu.
+/// Moves wasm action `id` to the top of the message or channel menu, refusing
+/// one in another menu.
 pub fn action_to_top(id: u64) -> Result<(), UiRefusal> {
    let contribution = contributions().get(&Owned::Action(id)).copied();
    contribution
-      .is_some_and(|contribution| retarget(contribution, Target::Action, Target::ActionTop))
+      .is_some_and(|contribution| {
+         retarget(contribution, Target::Action, Target::ActionTop)
+            || retarget(contribution, Target::ChannelAction, Target::ChannelActionTop)
+      })
       .then_some(())
       .ok_or(UiRefusal::NotOnThisPlatform)
 }
 
 pub fn action_removed(action: &WasmAction) {
    submenus().remove(&action.id);
-   take_down(Owned::Action(action.id));
+   take_down(owned(action));
+}
+
+/// The sheet where you set your status is about you, whatever it was opened
+/// from, so its rows are told apart from the other menus'.
+const fn owned(action: &WasmAction) -> Owned {
+   match action.target {
+      MenuTarget::Status => Owned::Status(action.id),
+      _ => Owned::Action(action.id),
+   }
 }
 
 pub fn mount_button(
@@ -428,18 +454,28 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
             .icons()
             .filter_map(|icon| icon.uri.clone())
             .collect(),
+         icon_tint: rendered
+            .icons()
+            .next()
+            .and_then(|icon| icon.color)
+            .map(i64::from),
       }
    });
    Some(Outcome::Text(rendered))
 }
 
-/// Whether the wasm action behind `contribution` shows on `on`, or `None`
-/// when a wasm action does not own it.
+/// Whether the wasm action behind `contribution` shows on `on`, or in the
+/// sheet where you set your status, or `None` when a wasm action does not own
+/// it. A plugin that cannot be asked now is busy, to ask again, rather than
+/// taken for a no.
 pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outcome> {
-   let Some(Owned::Action(action)) = owner(contribution) else {
-      return None;
+   let (action, on) = match owner(contribution)? {
+      Owned::Action(action) => (action, on),
+      Owned::Status(action) => (action, Subject::status()),
+      Owned::Decorator(_) | Owned::Button(_) | Owned::Tab(_) => return None,
    };
-   Some(Outcome::Shown(on.is_some_and(|on| on.asked(action))))
+   let shown = on.map_or(Some(false), |on| on.asked(action));
+   Some(shown.map_or(Outcome::Busy, Outcome::Shown))
 }
 
 /// Sends a press of `contribution` to its wasm owner. `false` when it has
@@ -447,22 +483,33 @@ pub fn visible(contribution: ContributionId, on: Option<Subject>) -> Option<Outc
 pub fn press(contribution: ContributionId, on: Option<Subject>) -> bool {
    match owner(contribution) {
       Some(Owned::Button(id)) => phoenix_runtime::wasm_button_pressed(id),
-      Some(Owned::Action(action)) => {
-         let Some(on) = on else {
-            return true;
+      Some(Owned::Action(action)) => press_action(action, on),
+      Some(Owned::Status(action)) => press_action(action, Subject::status()),
+      Some(Owned::Decorator(decorator)) => {
+         let Some(Subject::Message(message)) = on else {
+            return false;
          };
-         let Some(submenu) = submenus().get(&action).cloned() else {
-            on.press(action, None);
-            return true;
-         };
-         queue(Job::Menu {
-            title:  Some(submenu.title),
-            body:   None,
-            items:  items(&on.children(action, submenu.rows)),
-            answer: Answer::Submenu { action, on },
-         });
+         // The tap was on the mark, so Discord has no use for one nobody took.
+         let _ = phoenix_runtime::wasm_message_click(&message, Some(decorator));
       },
-      Some(Owned::Decorator(_) | Owned::Tab(_)) | None => return false,
+      Some(Owned::Tab(_)) | None => return false,
    }
    true
+}
+
+/// Presses wasm action `action` on `on`, or opens the sheet of its rows.
+fn press_action(action: u64, on: Option<Subject>) {
+   let Some(on) = on else {
+      return;
+   };
+   let Some(submenu) = submenus().get(&action).cloned() else {
+      on.press(action, None);
+      return;
+   };
+   queue(Job::Menu {
+      title:  Some(submenu.title),
+      body:   None,
+      items:  items(&on.children(action, submenu.rows)),
+      answer: Answer::Submenu { action, on },
+   });
 }

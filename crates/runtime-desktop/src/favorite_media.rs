@@ -41,9 +41,9 @@ use phoenix_sigs::locate::favorite_media::{
    GifLayout,
    POSTER_CONTEXT_CAP,
    POSTER_ELEMENT_CAP,
-   PosterComponent,
    PosterContext,
    PosterStar,
+   RcDrop,
    VIDEO_DIV_CAP,
    VideoContext,
 };
@@ -56,7 +56,6 @@ use crate::gpui::{
 };
 
 type BuildFn = unsafe extern "C" fn(*mut u8, usize, usize, usize, usize) -> *mut u8;
-type StringFn = unsafe extern "C" fn(*mut u8, *const u8, usize) -> *mut u8;
 type AccessoryFn =
    unsafe extern "C" fn(*mut u8, usize, *const u8, usize, u8, u8, u8, usize) -> *mut u8;
 type AnimatedFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, u8) -> bool;
@@ -80,6 +79,26 @@ type RenderFn = unsafe extern "C" fn(
    u8,
    usize,
 ) -> usize;
+type WideRenderFn = unsafe extern "C" fn(
+   usize,
+   usize,
+   *const u8,
+   f32,
+   f32,
+   f32,
+   usize,
+   u8,
+   u8,
+   u8,
+   u8,
+   u8,
+   u8,
+   usize,
+   usize,
+   u8,
+   u8,
+   usize,
+) -> usize;
 /// `(builder, clickable, captures)`, the captures holding the `MediaItem`
 /// second.
 type ClickFn = unsafe extern "C" fn(usize, u8, *const usize) -> usize;
@@ -97,9 +116,6 @@ type ComponentFn = unsafe extern "C" fn(
    *const RcFnVtbl,
    usize,
 ) -> *mut u8;
-/// `(out, &id, rc, vtable, node) -> out`, moving the id.
-type IdComponentFn =
-   unsafe extern "C" fn(*mut u8, *const u8, *mut gpui::RcInner, *const RcFnVtbl, usize) -> *mut u8;
 type PushFn = unsafe extern "C" fn(usize, *mut u8) -> usize;
 type CloneFn = unsafe extern "C" fn(*mut u8, *const u8) -> *mut u8;
 type ContextDropFn = unsafe extern "C" fn(*mut u8);
@@ -110,6 +126,7 @@ static ACCESSORY: OnceLock<AccessoryFn> = OnceLock::new();
 static ANIMATED: OnceLock<AnimatedFn> = OnceLock::new();
 static EXTENSION: OnceLock<ExtensionFn> = OnceLock::new();
 static RENDER: OnceLock<RenderFn> = OnceLock::new();
+static WIDE_RENDER: OnceLock<WideRenderFn> = OnceLock::new();
 static CLICK: OnceLock<ClickFn> = OnceLock::new();
 static CLICK_POINTER: OnceLock<ClickPointerFn> = OnceLock::new();
 static VIDEO_RENDER: OnceLock<VideoRenderFn> = OnceLock::new();
@@ -163,18 +180,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let _ = FOUND.set(found);
    // Installation runs before Discord starts its threads, and each locator
    // checks the ABI its detour below takes.
-   // SAFETY: the renderer reads exactly seventeen arguments, three of them
-   // floats, a byte flag in the thirteenth, and the MediaItem animation.
-   if let Some(orig) = unsafe {
-      crate::hook_sret(
-         image,
-         found.render,
-         render as *const () as usize,
-         "favorite media render",
-      )
-   } {
-      let _ = RENDER.set(orig);
-   }
+   install_render(image, &found);
    match found.click_flag {
       // SAFETY: the wrapper tied to the renderer's inverted playback flag
       // takes a builder, that byte, and a pointer to its captures.
@@ -261,6 +267,30 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    }
 }
 
+fn install_render(image: &Image<'static>, found: &FavoriteMedia) {
+   // SAFETY: both signatures use three floats and playback at argument 13.
+   // The locator checks the extra byte before the final context on Win64.
+   unsafe {
+      if found.render_extra_flag {
+         if let Some(orig) = crate::hook_sret(
+            image,
+            found.render,
+            render_wide as *const () as usize,
+            "favorite media render",
+         ) {
+            let _ = WIDE_RENDER.set(orig);
+         }
+      } else if let Some(orig) = crate::hook_sret(
+         image,
+         found.render,
+         render as *const () as usize,
+         "favorite media render",
+      ) {
+         let _ = RENDER.set(orig);
+      }
+   }
+}
+
 fn install_video(image: &Image<'static>, found: &FavoriteMedia) {
    let Some(video) = &found.video else {
       log::warn!("favorite video: not located on this build, inline players get no star");
@@ -317,7 +347,7 @@ pub fn ready() -> bool {
    ORIGINAL.get().is_some()
       && (ANIMATED.get().is_some() || EXTENSION.get().is_some())
       && ACCESSORY.get().is_some()
-      && RENDER.get().is_some()
+      && (RENDER.get().is_some() || WIDE_RENDER.get().is_some())
       && (CLICK.get().is_some() || CLICK_POINTER.get().is_some())
       && gpui::allocator().is_some()
 }
@@ -541,11 +571,19 @@ extern "C" fn accessory(
       _ => format,
    };
    // SAFETY: the arguments and metadata lifetime come from the original caller.
-   unsafe {
+   let out = unsafe {
       ACCESSORY.wait()(
          out, window, favorite, id, format, allowed, selected, context,
       )
+   };
+   // The star is drawn wherever it is allowed and fades in while `selected`,
+   // the pointer being over the media, and plugin buttons with it.
+   if allowed != 0 {
+      let item = RENDERING_MEDIA.get().map_or(0, |media| media.item.addr());
+      // SAFETY: the selector initialized its return slot on the UI thread.
+      unsafe { crate::media_actions::decorate(out, (item, id), selected != 0) };
    }
+   out
 }
 
 fn ours(favorite: *const u8, found: &FavoriteMedia) -> bool {
@@ -723,6 +761,57 @@ extern "C" fn render(
    a16: u8,
    context: usize,
 ) -> usize {
+   render_media(index, item, width, height, play, context, |play| {
+      // SAFETY: forwards every argument in the original seventeen-slot order.
+      unsafe {
+         RENDER.wait()(
+            message, index, item, width, height, scale, a7, a8, a9, a10, a11, a12, play, a14, a15,
+            a16, context,
+         )
+      }
+   })
+}
+
+extern "C" fn render_wide(
+   message: usize,
+   index: usize,
+   item: *const u8,
+   width: f32,
+   height: f32,
+   scale: f32,
+   a7: usize,
+   a8: u8,
+   a9: u8,
+   a10: u8,
+   a11: u8,
+   a12: u8,
+   play: u8,
+   a14: usize,
+   a15: usize,
+   a16: u8,
+   a17: u8,
+   context: usize,
+) -> usize {
+   render_media(index, item, width, height, play, context, |play| {
+      // SAFETY: forwards the Win64 byte in slot 17 and the context in slot 18.
+      unsafe {
+         WIDE_RENDER.wait()(
+            message, index, item, width, height, scale, a7, a8, a9, a10, a11, a12, play, a14, a15,
+            a16, a17, context,
+         )
+      }
+   })
+}
+
+fn render_media(
+   index: usize,
+   item: *const u8,
+   width: f32,
+   height: f32,
+   play: u8,
+   context: usize,
+   render: impl FnOnce(u8) -> usize,
+) -> usize {
    let play = if play == 0
       && !item.is_null()
       && ENABLED.load(Ordering::Acquire)
@@ -740,14 +829,7 @@ extern "C" fn render(
       height,
    };
    let outer = RENDERING_MEDIA.replace(Some(media));
-   // SAFETY: forwards Discord's arguments, with playback requested only for a
-   // still image whose animation is its own URL.
-   let result = unsafe {
-      RENDER.wait()(
-         message, index, item, width, height, scale, a7, a8, a9, a10, a11, a12, play, a14, a15,
-         a16, context,
-      )
-   };
+   let result = render(play);
    RENDERING_MEDIA.set(outer);
    result
 }
@@ -915,11 +997,32 @@ struct Star {
 impl Drop for Star {
    fn drop(&mut self) {
       if let Some(poster) = FOUND.get().and_then(|found| found.poster.as_ref()) {
-         let (PosterContext::Copied { drop, .. } | PosterContext::Shared { drop, .. }) =
-            poster.context;
-         // SAFETY: Discord's clone or provider filled the context in `new`.
-         unsafe { std::mem::transmute::<usize, ContextDropFn>(drop)(self.context.as_mut_ptr()) };
+         let drop = match poster.context {
+            PosterContext::Copied { drop, .. } => RcDrop::Full(drop),
+            PosterContext::Shared { drop, .. } => drop,
+         };
+         let context = self.context.as_mut_ptr();
+         // SAFETY: the clone or provider gave us one owned context on the UI thread.
+         unsafe {
+            if let Some(target) = release_target(context, drop) {
+               std::mem::transmute::<usize, ContextDropFn>(target)(context);
+            }
+         }
       }
+   }
+}
+
+/// # Safety
+/// For `Last`, the slot owns one strong count of a live Rc on this thread.
+unsafe fn release_target(context: *const u8, drop: RcDrop) -> Option<usize> {
+   match drop {
+      RcDrop::Full(target) => Some(target),
+      RcDrop::Last(target) => {
+         // SAFETY: the Rc's first word is its strong count.
+         let strong = unsafe { &*context.cast::<*const Cell<usize>>().read_unaligned() };
+         strong.set(strong.get() - 1);
+         (strong.get() == 0).then_some(target)
+      },
    }
 }
 
@@ -1022,56 +1125,27 @@ unsafe fn add_poster_star(node: usize, media: Media, found: &FavoriteMedia) -> O
    // Discord frees the `Rc`, and drops the Star through `STAR_VTABLE`.
    let rc = gpui::alloc_rc_u64(Box::into_raw(star) as u64)?;
    let mut element = Scratch::<POSTER_ELEMENT_CAP>::zeroed();
-   // SAFETY: the locator checked these; the component takes the Rc and node
-   // (and moves the id the key helper made, or the fallback holding the boxed
-   // node), and the push moves the `element_size`-byte component into the
-   // cover.
+   // SAFETY: the locator checked the constructors. The component takes the
+   // Rc and fallback, and the push moves the component into the cover.
    unsafe {
-      let fallback =
-         std::mem::transmute::<usize, unsafe extern "C" fn() -> usize>(poster.node_new)();
-      match poster.component {
-         PosterComponent::Str(component) => {
-            std::mem::transmute::<usize, ComponentFn>(component)(
-               element.as_mut_ptr(),
-               key.as_ptr(),
-               key.len(),
-               rc,
-               &raw const STAR_VTABLE,
-               fallback,
-            );
-         },
-         PosterComponent::Fallback { component, tag, .. } => {
-            let mut boxed = Scratch::<POSTER_ELEMENT_CAP>::zeroed();
-            let fallback = gpui::alloc_box_usize(fallback)?;
-            boxed
-               .as_mut_ptr()
-               .cast::<[u64; 2]>()
-               .write_unaligned([tag, fallback as u64]);
-            std::mem::transmute::<usize, ComponentFn>(component)(
-               element.as_mut_ptr(),
-               key.as_ptr(),
-               key.len(),
-               rc,
-               &raw const STAR_VTABLE,
-               boxed.as_mut_ptr() as usize,
-            );
-         },
-         PosterComponent::Id { key: make_id, component } => {
-            let mut id = Scratch::<64>::zeroed();
-            std::mem::transmute::<usize, StringFn>(make_id)(
-               id.as_mut_ptr(),
-               key.as_ptr(),
-               key.len(),
-            );
-            std::mem::transmute::<usize, IdComponentFn>(component)(
-               element.as_mut_ptr(),
-               id.as_ptr(),
-               rc,
-               &raw const STAR_VTABLE,
-               fallback,
-            );
-         },
-      }
+      let node_new = std::mem::transmute::<usize, unsafe extern "C" fn() -> usize>(poster.node_new);
+      let child = node_new();
+      let mut boxed = Scratch::<POSTER_ELEMENT_CAP>::zeroed();
+      let fallback = if let Some(tag) = poster.component.box_tag {
+         boxed.put(0, tag);
+         boxed.put(8, gpui::alloc_box_usize(child)?);
+         boxed.as_mut_ptr() as usize
+      } else {
+         child
+      };
+      std::mem::transmute::<usize, ComponentFn>(poster.component.build)(
+         element.as_mut_ptr(),
+         key.as_ptr(),
+         key.len(),
+         rc,
+         &raw const STAR_VTABLE,
+         fallback,
+      );
       Some(std::mem::transmute::<usize, PushFn>(poster.push)(
          node,
          element.as_mut_ptr(),
@@ -1123,10 +1197,21 @@ unsafe extern "C" fn call_star(
 mod tests {
    use phoenix_sigs::locate::favorite_media::GifLayout;
 
-   use super::{
-      Favorite,
-      still_image,
-   };
+   use super::{Cell, Favorite, RcDrop, release_target, still_image};
+
+   #[test]
+   fn only_the_last_poster_releases_the_shared_context() {
+      let strong = Cell::new(2usize);
+      let rc = &raw const strong;
+      let slot = (&raw const rc).cast();
+      // SAFETY: the slot points to the live count for both releases.
+      unsafe {
+         assert_eq!(release_target(slot, RcDrop::Full(1)), Some(1));
+         assert_eq!(release_target(slot, RcDrop::Last(2)), None);
+         assert_eq!(release_target(slot, RcDrop::Last(2)), Some(2));
+      }
+      assert_eq!(strong.get(), 0);
+   }
 
    #[test]
    fn only_still_image_paths_are_promoted() {

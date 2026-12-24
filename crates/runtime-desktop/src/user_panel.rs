@@ -55,7 +55,6 @@ use crate::{
       W_FULL,
       div_any,
       gpui_px,
-      gpui_rems,
       zoomed,
       h_row,
       image_any,
@@ -69,6 +68,7 @@ use crate::{
       text_block,
       v_stack,
    },
+   headers::chrome_px,
    js,
    mana_theme,
    modal,
@@ -212,8 +212,8 @@ static QUEST_LOGGED: AtomicU32 = AtomicU32::new(0);
 /// A body shorter than this is still animating open, or not sized.
 const QUEST_BODY_MIN_PX: f32 = 40.0;
 
-/// Buttons sit 1.25rem wide with 1.25rem between them, like the chat bar's.
-const ICON_REMS: f32 = 1.25;
+/// Button icons are as wide as the chat bar's.
+const ICON_PX: f32 = 20.0;
 /// `CursorStyle::PointingHand`.
 const CURSOR_POINTING_HAND: u8 = 5;
 /// `AlignItems::Center`.
@@ -282,6 +282,11 @@ static FOOTER_TOLD: std::sync::Once = std::sync::Once::new();
 /// in the floating user area.
 const CARD_GAP_PX: f32 = 8.0;
 const CARD_RADIUS_PX: f32 = 8.0;
+
+/// `px` at Discord's zoom, as its own account row is drawn.
+fn scaled(px: f32) -> u64 {
+   gpui_px(chrome_px(px))
+}
 
 /// How tall `panel` draws.
 fn height(panel: &Panel) -> f32 {
@@ -359,6 +364,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       );
       return;
    }
+   crate::headers::locate_chrome_scale(ix);
    let _ = ANCHOR.set(found.anchor);
    let _ = APP_ARG.set(found.args - 1);
    // SAFETY: runs from `prepare` before Discord's threads, and `wrap_detour`
@@ -1305,7 +1311,7 @@ pub fn clear_under(id: &[u8], div: *mut RawDiv) {
             } else {
                s.at.margin[2]
             };
-            s.length(field, gpui_px(room));
+            s.length(field, scaled(room));
          });
       }
    }));
@@ -1481,9 +1487,10 @@ fn heading(panel: &Panel) -> Option<RawDiv> {
    let Some(url) = &panel.image else {
       return Some(text);
    };
-   let mut row = h_row(IMAGE_GAP_PX, false)?;
+   let mut row = h_row(chrome_px(IMAGE_GAP_PX), false)?;
    style_div(&mut row, |s| s.length(s.at.size[0], W_FULL));
-   if let Some(mut image) = image_any(url, TEXT_PX, TEXT_PX, 0.0) {
+   let side = chrome_px(TEXT_PX);
+   if let Some(mut image) = image_any(url, side, side, 0.0) {
       let mut frame = raw_div()?;
       style_div(&mut frame, |s| {
          s.length(s.at.size[0], zoomed(TEXT_PX));
@@ -1559,7 +1566,7 @@ fn progress_bar(
    fill: [f32; 4],
    muted: [f32; 4],
 ) -> Option<RawDiv> {
-   let mut part = v_stack(4.0)?;
+   let mut part = v_stack(chrome_px(4.0))?;
    style_div(&mut part, |s| {
       s.length(s.at.size[0], W_FULL);
       s.length(s.at.size[1], zoomed(PROGRESS_PX));
@@ -1567,8 +1574,8 @@ fn progress_bar(
    let mut bar = raw_div()?;
    style_div(&mut bar, |s| {
       s.length(s.at.size[0], W_FULL);
-      s.length(s.at.size[1], gpui_px(BAR_PX));
-      s.lengths(&s.at.corner_radii, gpui_px(BAR_PX / 2.0));
+      s.length(s.at.size[1], scaled(BAR_PX));
+      s.lengths(&s.at.corner_radii, scaled(BAR_PX / 2.0));
       s.solid_background(track);
    });
    let mut filled = raw_div()?;
@@ -1577,8 +1584,8 @@ fn progress_bar(
          s.at.size[0],
          crate::gpui::fraction(progress.value.clamp(0.0, 1.0)),
       );
-      s.length(s.at.size[1], gpui_px(BAR_PX));
-      s.lengths(&s.at.corner_radii, gpui_px(BAR_PX / 2.0));
+      s.length(s.at.size[1], scaled(BAR_PX));
+      s.lengths(&s.at.corner_radii, scaled(BAR_PX / 2.0));
       s.solid_background(fill);
    });
    bar = push_div(bar, filled);
@@ -1609,7 +1616,7 @@ fn button_cell(button: &Button, color: [f32; 4]) -> Option<RawDiv> {
    });
    if let Some(mut icon) = button
       .icon
-      .and_then(|path| svg_any(path, gpui_rems(ICON_REMS), color))
+      .and_then(|path| svg_any(path, scaled(ICON_PX), color))
    {
       push_any(&mut cell, &mut icon);
    } else {
