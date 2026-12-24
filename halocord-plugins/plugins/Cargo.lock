@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "hc-voice-quality-readout"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "sunbird-sdk",
 ]

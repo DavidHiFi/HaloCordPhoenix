@@ -15,14 +15,18 @@ use sunbird_sdk::Event;
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
-    #[setting(key = "ping", title = "Show the ping", description = "Your call's ping in milliseconds", default = true)]
+    #[setting(key = "ping", title = "Show the ping", description = "Your call's ping in milliseconds", default = false)]
     ping: bool,
     #[setting(key = "level", title = "Show the mic level", description = "A bar filling with your microphone's loudness", default = true)]
     level: bool,
-    #[setting(key = "speaking", title = "Count who is speaking", description = "How many people are talking right now", default = true)]
+    #[setting(key = "speaking", title = "Count who is speaking", description = "How many people are talking right now", default = false)]
     speaking: bool,
     #[setting(key = "fps", title = "Readings a second", description = "How often the levels are read, 1 to 30", default = 5.0)]
     fps: f64,
+}
+
+const fn any_shown(options: &Options) -> bool {
+    options.ping || options.level || options.speaking
 }
 
 const WATCH: u32 = 1;
@@ -62,6 +66,10 @@ fn panel(ping: Option<u32>, speaking: usize, mine: f32, options: &Options) -> Pa
 
 fn draw(ping: Option<u32>, speaking: usize, mine: f32) {
     let options = Options::load();
+    if !any_shown(&options) {
+        stop();
+        return;
+    }
     SHOWN.with_borrow(|shown| {
         if let Some(shown) = shown {
             shown.panel.update(Some(&panel(ping, speaking, mine, &options)));
@@ -88,6 +96,9 @@ fn start() {
         return;
     }
     let options = Options::load();
+    if !any_shown(&options) {
+        return;
+    }
     let watch = match voice::watch_levels(WATCH, fps(options.fps), false) {
         Ok(watch) => watch,
         Err(err) => {
@@ -146,8 +157,12 @@ impl Plugin for VoiceQualityReadout {
         Ok(())
     }
 
-    async fn setting_changed(key: OptionsKey, _options: Options) {
-        if matches!(key, OptionsKey::Fps) {
+    async fn setting_changed(key: OptionsKey, options: Options) {
+        if !any_shown(&options) {
+            stop();
+            return;
+        }
+        if matches!(key, OptionsKey::Fps) || SHOWN.with_borrow(Option::is_none) {
             stop();
             start_if_in_call().await;
             return;

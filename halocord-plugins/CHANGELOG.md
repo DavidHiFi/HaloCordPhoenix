@@ -9,6 +9,7 @@
 - **Mute All Servers:** now also unmutes every server and mutes or unmutes private chats, from the server menu or with `/muteall`, `/unmuteall`, `/muteprivate` and `/unmuteprivate`.
 - **Webcam Start Notifier:** now has a banner switch and the chime from Camera Sounds, with its own volume.
 - **Message Tags:** its command is now `/messagetags`, because Custom Commands already uses `/tags`. A name you chose yourself stays.
+- **Voice Quality Readout:** ping and the speaking count are now off by default, and the panel goes away when all its parts are off. Settings you changed yourself stay.
 - **Fewer duplicates:** 27 plugins that did the same job as another one are no longer offered. Copies you already installed keep working.
    - Time Alog and Time Delete: use Self Destruct.
    - Music Link: use Song Link.
