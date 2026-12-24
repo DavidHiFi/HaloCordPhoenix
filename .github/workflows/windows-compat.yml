@@ -1,0 +1,64 @@
+name: Windows Discord compatibility
+on:
+  schedule:
+    - cron: '17 18 * * *'
+  push:
+    branches: ['qa/windows-compat/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-discord-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.repository == 'DavidHiFi/HaloCordPhoenix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Check the official Windows update feed
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I tests/windows-compat/test_windows.py
+          git -C candidate rev-parse HEAD | tee source.txt
+          if [[ "$GITHUB_REF_NAME" == qa/windows-compat/pinned-* ]]; then
+            cp candidate/web/discord.json windows.json
+            jq -r '.distros["windows-x86_64"].version' windows.json | tee manifest.txt
+          else
+            python3 -I scripts/check-windows.py candidate/web/discord.json --output windows.json | tee manifest.txt
+          fi
+          cat manifest.txt source.txt >> "$GITHUB_STEP_SUMMARY"
+          cp windows.json candidate/web/discord.json
+      - name: Check regular Discord separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          url=$(curl -fsSIL --proto '=https' --proto-redir '=https' --max-time 45 --retry 2 -o /dev/null -w '%{url_effective}' 'https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64')
+          [[ "$url" =~ ^https://stable\.dl2\.discordapp\.net/distro/app/stable/win/x64/([0-9]+\.[0-9]+\.[0-9]+)/DiscordSetup\.exe$ ]] || exit 1
+          echo "Regular Discord x64 ${BASH_REMATCH[1]}" | tee -a manifest.txt "$GITHUB_STEP_SUMMARY"
+      - name: Verify the candidate and previous Windows package
+        if: ${{ !cancelled() && hashFiles('windows.json') != '' }}
+        working-directory: candidate
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y brotli
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release -p sigscan
+          sh scripts/check-discord.sh windows-x86_64 target/release/sigscan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: checked-windows-candidate
+          path: |
+            windows.json
+            manifest.txt
+            source.txt
+          retention-days: 7
