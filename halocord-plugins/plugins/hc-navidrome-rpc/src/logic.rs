@@ -215,14 +215,14 @@ pub fn activity(look: &Look) -> String {
    out
 }
 
-/// Seconds between asks, kept between 1 and 300.
+/// Seconds between asks, kept between half a second and 300, as ms.
 #[must_use]
 pub fn poll_ms(seconds: f64) -> u32 {
    if !seconds.is_finite() {
-      return 5000;
+      return 1000;
    }
    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped first")]
-   let ms = (seconds.clamp(1.0, 300.0) * 1000.0) as u32;
+   let ms = (seconds.clamp(0.5, 300.0) * 1000.0) as u32;
    ms
 }
 
@@ -304,7 +304,8 @@ mod tests {
          r#"{"type":2,"status_display_type":1,"name":"Navidrome","details":"Song \"1\"","state":"A","assets":{"large_text":"Record"},"timestamps":{"start":1000,"end":2000}}"#
       );
       assert_eq!(activity(&Look::default()), r#"{"type":2,"status_display_type":0}"#);
-      assert_eq!(poll_ms(0.2), 1000);
-      assert_eq!(poll_ms(f64::NAN), 5000);
+      assert_eq!(poll_ms(0.2), 500);
+      assert_eq!(poll_ms(1.0), 1000);
+      assert_eq!(poll_ms(f64::NAN), 1000);
    }
 }

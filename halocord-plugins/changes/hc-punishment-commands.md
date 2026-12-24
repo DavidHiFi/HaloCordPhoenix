@@ -1,0 +1,1 @@
+- **Punishment Commands 0.2.0:** the menu now opens a window that asks for a reason before anything is sent, and has a "Mute (custom duration)" row.

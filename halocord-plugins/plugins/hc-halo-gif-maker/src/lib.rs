@@ -1,8 +1,11 @@
+mod captions;
+mod editor;
 mod logic;
 mod making;
 
 use std::cell::RefCell;
 
+use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
    commands::{
       Branch,
@@ -21,6 +24,7 @@ use sunbird::plugin::{
       WriteMethod,
       send,
    },
+   entities::Message,
    host::{
       current_user,
       now,
@@ -36,9 +40,15 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   types::Place,
+   types::{
+      Icon,
+      Place,
+   },
    ui::{
+      Action,
       Choice,
+      MessageAction,
+      add_message_action,
       choose,
       current_place,
       toast,
@@ -85,7 +95,7 @@ struct Options {
    #[setting(
       key = "askFirst",
       title = "Ask before sending",
-      description = "Show a yes or no box with the GIF's size before it is sent here",
+      description = "Show a yes or no box with the GIF's size before /gifmaker sends it here",
       default = true
    )]
    ask_first:  bool,
@@ -95,6 +105,7 @@ const FILENAME: &str = "gif-maker.gif";
 
 thread_local! {
    static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
+   static ROW: RefCell<Option<Action>> = const { RefCell::new(None) };
    static BUSY: RefCell<bool> = const { RefCell::new(false) };
 }
 
@@ -149,7 +160,7 @@ fn declare() -> Result<(), String> {
       })
       .collect();
    let command = declare_command(
-      0,
+      Hook::Command.into(),
       "gifmaker",
       "Turn pictures into one looping GIF and send it here",
       None,
@@ -287,18 +298,29 @@ async fn make(invocation: Invocation, place: Place) -> Result<String, String> {
          return Ok("You left the chat, so nothing was sent.".to_owned());
       }
    }
-   let stored = upload(channel, &gif).await?;
-   if !still_here() {
+   deliver(channel, &gif, &text, still_here).await?;
+   Ok("Sent the GIF.".to_owned())
+}
+
+/// Uploads `gif` and sends it to `channel` with `text`, unless `here` stops being so on the way.
+async fn deliver(
+   channel: u64,
+   gif: &[u8],
+   text: &str,
+   here: impl Fn() -> bool,
+) -> Result<(), String> {
+   let stored = upload(channel, gif).await?;
+   if !here() {
       discard(&stored).await;
-      return Ok("You left the chat while the GIF uploaded, so nothing was sent.".to_owned());
+      return Err("you left the chat while the GIF uploaded, so nothing was sent".to_owned());
    }
    let message = Write {
       method: WriteMethod::Post,
       path:   format!("/channels/{channel}/messages"),
-      body:   Some(logic::message_body(&text, FILENAME, &stored, now() << 22)),
+      body:   Some(logic::message_body(text, FILENAME, &stored, now() << 22)),
    };
    match send(message).await {
-      Ok(response) if (200..300).contains(&response.status) => Ok("Sent the GIF.".to_owned()),
+      Ok(response) if (200..300).contains(&response.status) => Ok(()),
       Ok(response) => {
          discard(&stored).await;
          Err(format!("Discord refused the message ({})", response.status))
@@ -310,24 +332,129 @@ async fn make(invocation: Invocation, place: Place) -> Result<String, String> {
    }
 }
 
+/// `width` by `height` shrunk to fit the size settings, its shape kept.
+fn fitted(width: u32, height: u32) -> (u32, u32) {
+   let options = Options::load();
+   let (width, height) =
+      making::fit(width, height, pixels(options.max_width, 1024), pixels(options.max_height, 576));
+   let side = |value: u32| value.clamp(logic::LEAST_SIDE, logic::MOST_SIDE);
+   (side(width), side(height))
+}
+
+/// The picture of `message` the editor opens, and its size when Discord says: the first picture
+/// attached, a linked GIF, or the first embed's, as GifMaker looked.
+fn picture(message: &Message) -> Option<(String, Option<(u32, u32)>)> {
+   let json = message.json();
+   let size = |value: &Value| {
+      let side = |key| value.get(key).and_then(|side| side.unsigned());
+      let side = |key| side(key).and_then(|side| u32::try_from(side).ok()).filter(|side| *side > 0);
+      Some((side("width")?, side("height")?))
+   };
+   let text = |value: &Value, key: &str| {
+      value.get(key).and_then(|text| text.text()).filter(|text| !text.is_empty())
+   };
+   let list = |key: &str| json.get(key).map(|list| list.items()).unwrap_or_default();
+   for file in list("attachments") {
+      if text(&file, "content_type").is_some_and(|kind| logic::takes(&kind))
+         && let Some(url) = text(&file, "proxy_url").or_else(|| text(&file, "url"))
+      {
+         return Some((logic::source(&url)?, size(&file)));
+      }
+   }
+   if let Some(link) = message.content().as_deref().and_then(logic::linked_gif) {
+      return Some((logic::source(&link)?, None));
+   }
+   let address = |media: &Value| text(media, "proxy_url").or_else(|| text(media, "url"));
+   for embed in list("embeds") {
+      let still = embed.get("image").or_else(|| embed.get("thumbnail"));
+      let still_url = still.as_ref().and_then(address);
+      let still_size = still.as_ref().and_then(size);
+      if let Some(gif) = [text(&embed, "url"), still_url.clone()]
+         .into_iter()
+         .flatten()
+         .find(|url| logic::is_gif(url))
+      {
+         return Some((logic::source(&gif)?, still_size));
+      }
+      let video = embed.get("video");
+      if let Some(url) = video.as_ref().and_then(address) {
+         return Some((logic::source(&url)?, video.as_ref().and_then(size)));
+      }
+      if let Some(url) = still_url {
+         return Some((logic::source(&url)?, still_size));
+      }
+   }
+   None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
+enum Hook {
+   Command,
+   Row,
+   /// The editor's window.
+   Window,
+   ModeNone,
+   ModeCaption,
+   ModeBubble,
+   Caption,
+   Font,
+   Size,
+   Base,
+   Across,
+   Down,
+   Width,
+   Height,
+   Send,
+   Export,
+}
+
 struct GifMaker;
 
 #[sunbird_sdk::plugin(
    platform: "desktop",
    settings: Options,
+   tags: Hook,
    grants: [discord_write, http],
    enabled: false,
-   warning: "/gifmaker sends the GIF it makes to the open chat as you, after asking",
-   description: "GIF maker: /gifmaker turns pictures you pick into one looping GIF and sends it here",
-   version: "0.1.2",
+   warning: "/gifmaker and the editor's Send button post the GIF to the open chat as you",
+   description: "GIF maker: put a caption or a speech bubble on any picture or GIF in chat, and /gifmaker joins pictures into one looping GIF",
+   version: "0.2.0",
    author: "Halo",
 )]
 impl Plugin for GifMaker {
    async fn init() -> Result<(), String> {
-      declare()
+      declare()?;
+      let row = MessageAction {
+         row:         Choice {
+            label:  "Make GIF".to_owned(),
+            icon:   Some(Icon::Mana("gif".to_owned())),
+            danger: false,
+         },
+         priority:    0,
+         conditional: true,
+         children:    Vec::new(),
+      };
+      let row = add_message_action(Hook::Row.into(), &row)
+         .map_err(|err| format!("message row: {}", err.name()))?;
+      ROW.set(Some(row));
+      Ok(())
    }
 
-   async fn invoked(_tag: u32, invocation: Invocation, place: Place) -> Outcome {
+   fn action_visible(tag: Hook, message: &Message) -> bool {
+      tag == Hook::Row && picture(message).is_some()
+   }
+
+   async fn message_action(_tag: Hook, _child: Option<u32>, message: &Message) {
+      if let Some((url, size)) = picture(message) {
+         editor::open(url, size.map(|(width, height)| fitted(width, height))).await;
+      }
+   }
+
+   async fn ui_event(tag: Hook, event: Event, place: Place) {
+      editor::ui_event(tag, event, place).await;
+   }
+
+   async fn invoked(_tag: Hook, invocation: Invocation, place: Place) -> Outcome {
       if BUSY.replace(true) {
          return Outcome::Reply("Still making the last GIF; try again in a moment.".to_owned());
       }

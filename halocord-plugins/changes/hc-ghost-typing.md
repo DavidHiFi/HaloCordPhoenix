@@ -1,0 +1,1 @@
+- **Ghost Typing 0.2.0:** rebuilt to match the original. It can run in many channels at once, by server or category, with pause, a list of active channels, right-click menus, `/ghosttyping` actions, and a list that survives restarts. It also comes back after you send a message and backs off when Discord asks.

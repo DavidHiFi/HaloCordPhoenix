@@ -1,0 +1,4 @@
+# Project	Address	Commit the ports are compared with
+Vencord	https://github.com/Vendicated/Vencord.git	69557744dcd57933f60172bb725d8967eb2b1b9f
+Equicord	https://github.com/Equicord/Equicord.git	3da8577e4f10acaf1a170c0e4b2bcac9771b7f47
+TestCord	https://git.testcord.dev/testcord-devs/testcord.git	99e932e2d4f4e5a96aebd11311d7f14e2f651146

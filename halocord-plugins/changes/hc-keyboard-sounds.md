@@ -1,0 +1,1 @@
+- **Keyboard Sounds 0.2.0:** the osu! sound pack is here beside OperaGX, with its own sounds for deleting and sending.

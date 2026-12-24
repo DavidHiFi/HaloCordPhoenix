@@ -283,7 +283,7 @@ struct JellyfinRpc;
    tags: Hook,
    grants: [http, discord_write],
    description: "Shows what you are playing on Jellyfin as your status",
-   version: "0.1.1",
+   version: "0.2.0",
    author: "vmohammad",
    enabled: false,
    warning: "Shows what you play on Jellyfin to everyone who can see your activity",

@@ -1,0 +1,1 @@
+- **Voice Channel Logs 0.2.0:** a soundboard sound plays inside Discord, at the volume you set, instead of opening the browser.

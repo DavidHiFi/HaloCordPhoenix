@@ -130,7 +130,7 @@ pub fn server_wants(muted: bool, level: Level, mentioned: bool) -> bool {
    !muted && (level == Level::All || (level == Level::Mentions && mentioned))
 }
 
-/// Used when a payload has no structured mentions list.
+/// Whether the text itself names you, which is what counts as a mention here.
 pub fn mentions_user(content: &str, me: u64) -> bool {
    content.contains(&format!("<@{me}>")) || content.contains(&format!("<@!{me}>"))
 }

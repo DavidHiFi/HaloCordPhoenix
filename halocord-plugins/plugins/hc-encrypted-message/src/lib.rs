@@ -1,4 +1,6 @@
 mod logic;
+#[path = "../../shared/title_bar.rs"]
+mod title_bar;
 
 use std::{
    cell::RefCell,
@@ -80,6 +82,8 @@ enum ButtonPlace {
    ChatBar,
    #[choice(value = "headerbar", label = "In the title bar")]
    HeaderBar,
+   #[choice(value = "channeltoolbar", label = "In the channel header")]
+   ChannelToolbar,
    #[choice(value = "disabled", label = "Nowhere")]
    Hidden,
 }
@@ -148,8 +152,8 @@ thread_local! {
 fn look(on: bool) -> Component {
    Component::Button(Button {
       label:    if on { "Scramble messages (on)" } else { "Scramble messages (off)" }.to_owned(),
-      icon:     Some(if matches!(Options::load().location, ButtonPlace::HeaderBar) {
-         // The header bar draws only Discord's own icons.
+      icon:     Some(if !matches!(Options::load().location, ButtonPlace::ChatBar) {
+         // The title bar and channel header draw only Discord's own icons.
          Icon::Mana(if on { "Lock" } else { "LockUnlocked" }.to_owned())
       } else {
          Icon::Svg(if on { LOCKED } else { OPEN }.to_owned())
@@ -160,13 +164,12 @@ fn look(on: bool) -> Component {
    })
 }
 
-/// The title bar is where HaloCord put header buttons. A Sunbird without that row has the channel
-/// header.
-fn attach(slot: Slot, title_bar: bool, node: &Node) -> Result<Mounted, sunbird::plugin::ui::UiError> {
-   if title_bar && let Ok(mounted) = mount("title-bar", node) {
-      return Ok(mounted);
+fn place(location: ButtonPlace, node: &Node) -> Result<Mounted, sunbird::plugin::ui::UiError> {
+   match location {
+      ButtonPlace::HeaderBar => title_bar::attach(node),
+      ButtonPlace::ChannelToolbar => mount(Slot::HeaderActions.name(), node),
+      ButtonPlace::ChatBar | ButtonPlace::Hidden => mount(Slot::ComposerActions.name(), node),
    }
-   mount(slot.name(), node)
 }
 
 impl State {
@@ -184,13 +187,11 @@ impl State {
 
    fn place_button(&mut self, location: ButtonPlace) {
       self.button = None;
-      let slot = match location {
-         ButtonPlace::ChatBar => Slot::ComposerActions,
-         ButtonPlace::HeaderBar => Slot::HeaderActions,
-         ButtonPlace::Hidden => return,
-      };
+      if matches!(location, ButtonPlace::Hidden) {
+         return;
+      }
       match Node::create(BUTTON, &look(self.on)) {
-         Ok(node) => match attach(slot, matches!(location, ButtonPlace::HeaderBar), &node) {
+         Ok(node) => match place(location, &node) {
             Ok(mounted) => self.button = Some((node, mounted)),
             Err(err) => write(Level::Info, &format!("no lock button: {}", err.name())),
          },
@@ -270,7 +271,7 @@ struct EncryptedMessage;
    settings: Options,
    grants: [messages, rewrite, discord_write],
    description: "Scramble your messages so only people with this plugin can read them, and unscramble theirs",
-   version: "0.1.2",
+   version: "0.2.0",
    author: "HaloCord (from TestCord's EncryptedMessage by Nightcord and x2b)",
    enabled: false,
 )]

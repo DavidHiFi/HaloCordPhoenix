@@ -4,19 +4,28 @@
 
 use std::{
    cell::RefCell,
-   io::Write,
+   io::{
+      Cursor,
+      Write,
+   },
    rc::Rc,
 };
 
 use image::{
+   AnimationDecoder,
    Delay,
    Frame,
+   Frames,
    ImageBuffer,
    Rgba,
    RgbaImage,
-   codecs::gif::{
-      GifEncoder,
-      Repeat,
+   codecs::{
+      gif::{
+         GifDecoder,
+         GifEncoder,
+         Repeat,
+      },
+      webp::WebPDecoder,
    },
    imageops::{
       self,
@@ -92,6 +101,71 @@ pub fn decode(bytes: &[u8], at: usize) -> Result<RgbaImage, String> {
       .map_err(|err| format!("picture {} isn't one I can read ({err})", at + 1))
 }
 
+/// The most frames taken from a moving picture.
+pub const MOST_FRAMES: usize = 200;
+
+/// A file's frames, read one at a time.
+pub struct Moving {
+   frames: Frames<'static>,
+}
+
+impl Moving {
+   /// Opens a GIF, WebP, PNG or JPEG. A still picture has one frame.
+   pub fn open(bytes: Vec<u8>) -> Result<Self, String> {
+      let unreadable = |err: image::ImageError| format!("the picture isn't one I can read ({err})");
+      if bytes.starts_with(b"GIF8") {
+         let decoder = GifDecoder::new(Cursor::new(bytes)).map_err(unreadable)?;
+         return Ok(Self { frames: decoder.into_frames() });
+      }
+      if bytes.get(4..8) == Some(b"ftyp") || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+         return Err("that's a video, and a plugin can't read videos".to_owned());
+      }
+      if bytes.starts_with(b"RIFF") {
+         let decoder = WebPDecoder::new(Cursor::new(bytes.as_slice())).map_err(unreadable)?;
+         if decoder.has_animation() {
+            drop(decoder);
+            let decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(unreadable)?;
+            return Ok(Self { frames: decoder.into_frames() });
+         }
+      }
+      let picture = image::load_from_memory(&bytes).map_err(unreadable)?.to_rgba8();
+      let still = Frame::from_parts(picture, 0, 0, Delay::from_numer_denom_ms(33, 1));
+      Ok(Self { frames: Frames::new(Box::new(std::iter::once(Ok(still)))) })
+   }
+
+   /// The size of the picture in `bytes`.
+   pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
+      image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+   }
+
+   /// The next frame stretched to `width` by `height`, and how long it shows.
+   pub fn next(&mut self, width: u32, height: u32) -> Option<Result<(RgbaImage, Delay), String>> {
+      let frame = match self.frames.next()? {
+         Ok(frame) => frame,
+         Err(err) => return Some(Err(format!("a frame couldn't be read ({err})"))),
+      };
+      let (numerator, denominator) = frame.delay().numer_denom_ms();
+      // Browsers and Discord show a frame with next to no delay for a tenth of a second.
+      let delay = if numerator / denominator.max(1) < 11 {
+         Delay::from_numer_denom_ms(100, 1)
+      } else {
+         frame.delay()
+      };
+      Some(Ok((stretched(frame.into_buffer(), width, height), delay)))
+   }
+}
+
+/// `picture` at exactly `width` by `height`.
+fn stretched(picture: RgbaImage, width: u32, height: u32) -> RgbaImage {
+   if picture.dimensions() == (width, height) {
+      picture
+   } else if width <= picture.width() && height <= picture.height() {
+      imageops::thumbnail(&picture, width, height)
+   } else {
+      imageops::resize(&picture, width, height, FilterType::Triangle)
+   }
+}
+
 /// A looping GIF being made, a picture at a time.
 pub struct Maker {
    bytes:   Rc<RefCell<Vec<u8>>>,
@@ -129,6 +203,12 @@ impl Maker {
       encoder
          .encode_frame(Frame::from_parts(frame, 0, 0, self.delay))
          .map_err(|err| format!("making the GIF failed ({err})"))
+   }
+
+   /// Adds `picture` as the next frame, shown for `delay`. Every picture must be the first's size.
+   pub fn push_for(&mut self, picture: &RgbaImage, delay: Delay) -> Result<(), String> {
+      self.delay = delay;
+      self.push(picture)
    }
 
    /// The finished GIF: its bytes, width and height.

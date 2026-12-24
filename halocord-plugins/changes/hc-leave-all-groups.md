@@ -1,0 +1,1 @@
+- **Leave All Groups 0.4.0:** One switch turns its menu rows and command off together.

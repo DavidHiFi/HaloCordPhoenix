@@ -1,0 +1,1 @@
+- **Local Message Edit 0.2.0:** the menu rows and the window read like the original, with "Edit Again" on a message you already changed.

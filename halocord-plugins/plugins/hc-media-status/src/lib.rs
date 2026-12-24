@@ -2,11 +2,10 @@
 //! server is playing as your Discord activity.
 //!
 //! It asks the server what is playing on the update interval and shows it
-//! through the local activity call, like Navidrome RPC. Two original settings
-//! are not ported: cover art and the server-name caption need uploaded app
-//! assets (the cover links carry your server key, and an activity is public, so
-//! they must never be put in it), and hiding while another activity plays
-//! cannot be read through the presence a plugin receives.
+//! through the local activity call, like Navidrome RPC. The original's cover
+//! links carry your server key, and an activity is public, so here a cover is
+//! linked without the key, and only once you ask for it: the link still shows
+//! your server's address. Plex gives no covers without a token, so it has none.
 
 mod logic;
 
@@ -17,6 +16,12 @@ use logic::{
    Media,
 };
 use sunbird::plugin::{
+   gateway::{
+      Filter,
+      Payload,
+      Subscription,
+      subscribe,
+   },
    discord_write::{
       Activity,
       show_activity,
@@ -38,10 +43,11 @@ use sunbird::plugin::{
    },
    ui::toast,
 };
+use sunbird_sdk::Event;
 
 const APP_ID: u64 = 1_333_493_119_525_720_082;
 const FAILS: u32 = 3;
-const AGENT: &str = "HaloCord-MediaStatus/0.1";
+const AGENT: &str = "HaloCord-MediaStatus/0.2";
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
 enum ServerKind {
@@ -130,11 +136,35 @@ struct Options {
       default = true
    )]
    hide_paused:    bool,
+   #[setting(
+      key = "hideWhenOtherActivity",
+      title = "Hide for other activities",
+      description = "Hide when you have another activity, like playing a game",
+      default = false
+   )]
+   hide_other:     bool,
+   #[setting(
+      key = "covers",
+      title = "Show the cover",
+      description = "Jellyfin only. Everyone who sees your activity can also see your server's address, and \
+                     the cover shows only if your server can be reached from the internet",
+      default = false
+   )]
+   covers:         bool,
+   #[setting(
+      key = "serverName",
+      title = "Server name",
+      description = "The name on the small picture beside the cover. Empty for Jellyfin or Plex",
+      default = ""
+   )]
+   server_name:    String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    Poll,
+   Ready,
+   Sessions,
 }
 
 #[derive(Default)]
@@ -144,6 +174,9 @@ struct State {
    sent:       Option<String>,
    fails:      u32,
    warned:     bool,
+   /// Whether any of your devices shows an activity that is not this one.
+   other:      bool,
+   hooks:      Vec<Subscription>,
 }
 
 thread_local! {
@@ -187,6 +220,18 @@ fn text(entry: &Value, key: &str) -> String {
    entry.get(key).and_then(|value| value.text()).unwrap_or_default()
 }
 
+/// Whether a sessions list holds an activity besides this plugin's. Your custom status is not one.
+fn other_activity(sessions: &Value) -> bool {
+   sessions.items().iter().any(|session| {
+      session.get("activities").is_some_and(|list| {
+         list.items().iter().any(|activity| {
+            let kind = activity.get("type").and_then(|kind| kind.unsigned());
+            logic::is_other(kind, &text(activity, "application_id"), APP_ID)
+         })
+      })
+   })
+}
+
 async fn get(url: String, headers: Vec<(String, String)>) -> Result<Value, String> {
    let mut headers = headers;
    headers.push(("User-Agent".to_owned(), AGENT.to_owned()));
@@ -220,7 +265,12 @@ async fn jellyfin(options: &Options, server: &str) -> Result<Option<Media>, Stri
       .get("PlayState")
       .and_then(|play| play.get("PositionTicks"))
       .and_then(|ticks| ticks.unsigned());
+   let has_cover = item
+      .get("ImageTags")
+      .and_then(|tags| tags.get("Primary")?.text())
+      .is_some_and(|tag| !tag.is_empty());
    Ok(Some(Media {
+      cover:        if has_cover { logic::cover(server, &text(&item, "Id")) } else { String::new() },
       title:        text(&item, "Name"),
       is_audio:     kind == "audio",
       is_episode:   kind == "episode",
@@ -288,6 +338,7 @@ async fn plex(options: &Options, server: &str) -> Result<Option<Media>, String> 
       photographer: text(&metadata, "originalTitle"),
       duration_ms: duration,
       position_ms: position,
+      ..Default::default()
    }))
 }
 
@@ -322,10 +373,22 @@ async fn tick(options: &Options) {
    match found {
       Ok(Some(media)) if !media.title.is_empty() => {
          STATE.with_borrow_mut(|state| state.fails = 0);
-         if media.is_paused && options.hide_paused {
+         let other = options.hide_other && STATE.with_borrow(|state| state.other);
+         if other || (media.is_paused && options.hide_paused) {
             clear();
          } else {
-            let json = logic::activity(&media, options.episode_format.format(), options.prefer_series, options.show_times, now());
+            let name = match (options.server_name.trim(), options.kind) {
+               ("", ServerKind::Jellyfin) => "Jellyfin",
+               ("", ServerKind::Plex) => "Plex",
+               (name, _) => name,
+            };
+            let look = logic::Look {
+               format:        options.episode_format.format(),
+               prefer_series: options.prefer_series,
+               show_times:    options.show_times,
+               badge:         options.covers.then(|| logic::Badge { server: &server, name }),
+            };
+            let json = logic::activity(&media, &look, now());
             show(json).await;
          }
       },
@@ -365,17 +428,35 @@ struct MediaStatus;
    platform: "desktop",
    settings: Options,
    tags: Hook,
-   grants: [http, discord_write],
+   grants: [http, discord_write, gateway],
    enabled: false,
    warning: "Shows what your Jellyfin or Plex server is playing as your activity for everyone who can see it",
    description: "Shows what your Jellyfin or Plex server is playing as your status",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "HaloCord (from TestCord's MediaStatus by x2b and nnenaza)",
 )]
 impl Plugin for MediaStatus {
    async fn init() -> Result<(), String> {
+      let mut hooks = Vec::new();
+      for (hook, event) in [(Hook::Ready, Event::Ready.name()), (Hook::Sessions, "SESSIONS_REPLACE")] {
+         match subscribe(hook.into(), event, Filter { channel: None, guild: None, author: None }) {
+            Ok(subscription) => hooks.push(subscription),
+            Err(err) => log(&format!("{event}: {}", err.name())),
+         }
+      }
+      STATE.with_borrow_mut(|state| state.hooks = hooks);
       restart();
       Ok(())
+   }
+
+   async fn gateway_event(tag: Hook, payload: &Payload) {
+      let json = payload.json();
+      let other = if tag == Hook::Ready {
+         json.get("sessions").is_some_and(|sessions| other_activity(&sessions))
+      } else {
+         other_activity(&json)
+      };
+      STATE.with_borrow_mut(|state| state.other = other);
    }
 
    async fn deferred(_tag: Hook, id: u64) {

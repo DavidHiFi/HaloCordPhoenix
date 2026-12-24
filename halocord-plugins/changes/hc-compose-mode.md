@@ -1,0 +1,1 @@
+- **Compose Mode 0.1.3:** The title bar button uses the same code as every other plugin's.

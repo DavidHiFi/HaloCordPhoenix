@@ -1,0 +1,4 @@
+renamed	location	buttonPlace
+renamed	sillyMode	kittenMode
+choices	location	The same place is saved as off
+default	location	The same place, saved as chatBar

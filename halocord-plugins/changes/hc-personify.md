@@ -1,0 +1,1 @@
+- **Personify 0.2.0:** Rewrites your messages as you send them, like the original, and keeps the reply, files and stickers they had. "Rewrite outgoing messages" turns that off and leaves `/persona`. The starting persona and the length limits now match the original too.

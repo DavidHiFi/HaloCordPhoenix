@@ -148,7 +148,7 @@ fn rows() -> Result<(), String> {
    };
    let menu = |err: sunbird::plugin::ui::UiError| format!("menu row: {}", err.name());
    let placed = vec![
-      add_menu_action(Hook::Mimic.into(), MenuTarget::User, &row("Mimic this person (filtered)")).map_err(menu)?,
+      add_menu_action(Hook::Mimic.into(), MenuTarget::User, &row("Mimic (Filtered)")).map_err(menu)?,
       add_menu_action(Hook::Unmimic.into(), MenuTarget::User, &row("Stop mimicking this person")).map_err(menu)?,
    ];
    STATE.with_borrow_mut(|state| state.rows = placed);
@@ -201,7 +201,7 @@ struct MimicTroll;
    enabled: false,
    warning: "Sends messages as you, copying another person's messages after a delay",
    description: "Right-click a person to copy their messages into chat as you, with a content filter",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "HaloCord (from TestCord's MimicTroll by dot and x2b)",
    tags: Hook,
 )]

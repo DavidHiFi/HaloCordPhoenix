@@ -22,6 +22,12 @@ pub fn young(id: u64, now: u64, days: f64) -> Option<u64> {
    (age < limit).then_some(age)
 }
 
+/// The words for a profile, as the original's tooltip had them.
+#[must_use]
+pub fn created(age: u64) -> String {
+   format!("Account created {} days ago", age / DAY)
+}
+
 /// `5h`, `3d` or `2w`, the largest whole unit.
 #[must_use]
 pub fn short_age(age: u64) -> String {
@@ -76,6 +82,7 @@ mod tests {
 
    #[test]
    fn ages() {
+      assert_eq!(created(3 * DAY + 5), "Account created 3 days ago");
       assert_eq!(short_age(5 * 60_000), "5m");
       assert_eq!(short_age(3 * 3_600_000), "3h");
       assert_eq!(short_age(3 * DAY), "3d");

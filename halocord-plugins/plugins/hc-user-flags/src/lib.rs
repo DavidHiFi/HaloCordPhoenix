@@ -11,13 +11,18 @@ use std::{
 use logic::Kind;
 use sunbird::plugin::{
    commands::{
-      Argument,
+      Branch,
+      Choice,
+      ChoiceValue,
       Command,
+      CommandOption,
+      CommandShape,
+      Invocation,
+      OptionKind,
+      OptionValue,
       Outcome,
-      Parameter,
-      ParameterKind,
-      Value,
-      declare,
+      Subcommand,
+      declare_command,
    },
    gateway::{
       Filter,
@@ -57,11 +62,9 @@ struct Options {
    colored: bool,
 }
 
-const SET: u32 = 0;
-const REMOVE: u32 = 1;
-const LIST: u32 = 2;
-const DRAW: u32 = 3;
-const SEEN: u32 = 4;
+const FLAG: u32 = 0;
+const DRAW: u32 = 1;
+const SEEN: u32 = 2;
 
 const KEY: &str = "flags";
 
@@ -73,7 +76,7 @@ struct State {
    /// Messages already looked up in the cache, found or not.
    asked:    HashSet<u64>,
    decor:    Option<Decorator>,
-   commands: Vec<Command>,
+   command:  Option<Command>,
    watch:    Option<Subscription>,
 }
 
@@ -109,10 +112,6 @@ fn save() {
    });
 }
 
-fn parameter(name: &str, description: &str, kind: ParameterKind, required: bool) -> Parameter {
-   Parameter { name: name.to_owned(), description: description.to_owned(), kind, required }
-}
-
 /// Reads message `id`'s author from the client's cache, then redraws it.
 async fn look_up(id: u64) {
    let query = "SELECT CAST(v AS TEXT) FROM messages WHERE k LIKE ? LIMIT 1".to_owned();
@@ -137,52 +136,78 @@ async fn look_up(id: u64) {
    }
 }
 
-fn run(tag: u32, arguments: Vec<Argument>) -> String {
-   let (mut user, mut kind, mut text) = (None, None, None);
-   for argument in arguments {
-      match (argument.name.as_str(), argument.value) {
-         ("user", Value::User(id)) => user = Some(id),
-         ("type", Value::Text(value)) => kind = Some(value),
-         ("message", Value::Text(value)) => text = Some(value),
-         _ => {},
-      }
+fn set(user: Option<u64>, kind: Option<&str>, text: Option<&str>) -> String {
+   let Some(user) = user else {
+      return "Pick someone to label.".to_owned();
+   };
+   let kind = kind.and_then(Kind::parse).unwrap_or(Kind::Info);
+   let text = text.unwrap_or_default().trim().to_owned();
+   if text.is_empty() {
+      return "The label cannot be empty.".to_owned();
    }
-   match tag {
-      SET => {
-         let Some(user) = user else {
-            return "Pick someone to label.".to_owned();
-         };
-         let Some(kind) = kind.as_deref().and_then(Kind::parse) else {
-            return "The type is danger, warning, info or positive.".to_owned();
-         };
-         let text = text.unwrap_or_default().trim().to_owned();
-         if text.is_empty() {
-            return "Write what the label should say.".to_owned();
-         }
-         STATE.with_borrow_mut(|state| state.flags.insert(user, (kind, text.clone())));
-         save();
-         format!("<@{user}> now shows {}", logic::label(kind, &text))
-      },
-      REMOVE => {
-         let Some(user) = user else {
-            return "Pick someone.".to_owned();
-         };
-         let had = STATE.with_borrow_mut(|state| state.flags.remove(&user)).is_some();
-         save();
-         if had { format!("Took <@{user}>'s label off.") } else { "They had no label.".to_owned() }
-      },
-      _ => {
-         let mut rows: Vec<String> = STATE.with_borrow(|state| {
-            state
-               .flags
-               .iter()
-               .map(|(id, (kind, text))| format!("- <@{id}>: {}", logic::label(*kind, text)))
-               .collect()
-         });
-         rows.sort();
-         if rows.is_empty() { "Nobody has a label.".to_owned() } else { rows.join("\n") }
-      },
+   let said = format!("Labelled <@{user}> as {text}.");
+   STATE.with_borrow_mut(|state| state.flags.insert(user, (kind, text)));
+   save();
+   said
+}
+
+fn remove(user: Option<u64>) -> String {
+   let Some(user) = user else {
+      return "Pick someone to unlabel.".to_owned();
+   };
+   if STATE.with_borrow_mut(|state| state.flags.remove(&user)).is_none() {
+      return format!("<@{user}> has no label.");
    }
+   save();
+   format!("Removed the label from <@{user}>.")
+}
+
+fn list() -> String {
+   let mut rows: Vec<String> = STATE.with_borrow(|state| {
+      state
+         .flags
+         .iter()
+         .map(|(id, (kind, text))| format!("- <@{id}>: {}", logic::label(*kind, text)))
+         .collect()
+   });
+   rows.sort();
+   if rows.is_empty() { "Nobody has a label.".to_owned() } else { rows.join("\n") }
+}
+
+/// `/flag set`, `/flag delete` and `/flag list`.
+fn shape() -> CommandShape {
+   let option = |name: &str, description: &str, kind: OptionKind, choices: Vec<Choice>| CommandOption {
+      name: name.to_owned(),
+      description: description.to_owned(),
+      kind,
+      required: true,
+      choices,
+      ..Default::default()
+   };
+   let branch = |name: &str, description: &str, options: Vec<CommandOption>| {
+      Branch::Subcommand(Subcommand { name: name.to_owned(), description: description.to_owned(), options })
+   };
+   let kinds = Kind::ALL
+      .into_iter()
+      .map(|kind| Choice {
+         name:  kind.title().to_owned(),
+         value: ChoiceValue::Text(kind.name().to_owned()),
+      })
+      .collect();
+   CommandShape::Subcommands(vec![
+      branch("set", "Attach a label to a user", vec![
+         option("user", "Who to label", OptionKind::User, Vec::new()),
+         option("type", "How the label should look", OptionKind::Text, kinds),
+         option("message", "What the label should say", OptionKind::Text, Vec::new()),
+      ]),
+      branch("delete", "Remove the label from a user", vec![option(
+         "user",
+         "Who to unlabel",
+         OptionKind::User,
+         Vec::new(),
+      )]),
+      branch("list", "Show everyone with a label", Vec::new()),
+   ])
 }
 
 struct UserFlags;
@@ -191,39 +216,23 @@ struct UserFlags;
    platform: "desktop",
    settings: Options,
    grants: [gateway],
-   description: "Attach a label under a person's messages with /flag",
-   version: "0.1.0",
+   description: "Attach a label under a person's messages with /flag set",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]
 impl Plugin for UserFlags {
    async fn init() -> Result<(), String> {
       let flags = load();
-      let kind = "danger, warning, info or positive";
-      let commands = vec![
-         declare(SET, "flag", "Attach a label to someone", None, &[
-            parameter("user", "Who to label", ParameterKind::User, true),
-            parameter("type", kind, ParameterKind::Text, true),
-            parameter("message", "What the label should say", ParameterKind::Text, true),
-         ]),
-         declare(REMOVE, "unflag", "Take someone's label off", None, &[parameter(
-            "user",
-            "Whose label to take off",
-            ParameterKind::User,
-            true,
-         )]),
-         declare(LIST, "flags", "List everyone with a label", None, &[]),
-      ]
-      .into_iter()
-      .collect::<Result<Vec<_>, _>>()
-      .map_err(|err| format!("{err:?}"))?;
+      let command = declare_command(FLAG, "flag", "Label someone's messages", None, &shape())
+         .map_err(|err| format!("{err:?}"))?;
       let decor = decorate(DRAW, Decoration::MessageContent.name(), 4)
          .map_err(|err| format!("{err:?}"))?;
       let all = Filter { channel: None, guild: None, author: None };
       let watch = subscribe(SEEN, "MESSAGE_CREATE", all).map_err(|err| format!("{err:?}"))?;
       STATE.with_borrow_mut(|state| {
          state.flags = flags;
-         state.commands = commands;
+         state.command = Some(command);
          state.decor = Some(decor);
          state.watch = Some(watch);
       });
@@ -238,8 +247,21 @@ impl Plugin for UserFlags {
       });
    }
 
-   async fn command_with(tag: u32, arguments: Vec<Argument>, _place: Place) -> Outcome {
-      Outcome::Reply(run(tag, arguments))
+   async fn invoked(_tag: u32, invocation: Invocation, _place: Place) -> Outcome {
+      let (mut user, mut kind, mut text) = (None, None, None);
+      for argument in invocation.arguments {
+         match (argument.name.as_str(), argument.value) {
+            ("user", OptionValue::User(id)) => user = Some(id),
+            ("type", OptionValue::Text(value)) => kind = Some(value),
+            ("message", OptionValue::Text(value)) => text = Some(value),
+            _ => {},
+         }
+      }
+      Outcome::Reply(match invocation.path.last().map(String::as_str) {
+         Some("set") => set(user, kind.as_deref(), text.as_deref()),
+         Some("delete") => remove(user),
+         _ => list(),
+      })
    }
 
    async fn gateway_event(_tag: u32, payload: &Payload) {

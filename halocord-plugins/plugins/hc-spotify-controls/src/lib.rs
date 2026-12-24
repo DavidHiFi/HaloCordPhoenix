@@ -1,4 +1,6 @@
 mod logic;
+#[path = "../../shared/window.rs"]
+mod window;
 
 use std::cell::RefCell;
 
@@ -42,6 +44,12 @@ use sunbird::plugin::{
       Panel,
       PanelButton,
       PanelProgress,
+      Slider,
+      SliderMark,
+      Space,
+      Text,
+      TextStyle,
+      UiError,
       UserPanel,
       add_user_panel,
       choose,
@@ -62,13 +70,19 @@ const SESSIONS: u32 = 10;
 const READY: u32 = 11;
 const TICK: u32 = 20;
 const REFRESH: u32 = 21;
+const VOLUME_SEND: u32 = 22;
 const COVER: u32 = 30;
+const VOLUME: u32 = 31;
+const SLIDER: u32 = 32;
 const PLAYER: &str = "https://api.spotify.com/v1/me/player";
 /// Discord's Spotify tokens last an hour; this one is fetched again a little
 /// before.
 const TOKEN_LIFE: u64 = 50 * 60 * 1000;
 /// Spotify takes a moment to show a press in what it reports.
 const SETTLE: u32 = 700;
+/// How long the volume slider rests before Spotify is told, so a drag is one
+/// change.
+const VOLUME_WAIT: u32 = 250;
 const COVER_SIZE: u32 = 512;
 
 // Material Symbols Rounded, the same shapes the original player draws.
@@ -200,6 +214,15 @@ struct State {
    /// next wake.
    turn:        u64,
    cover:       Option<Mounted>,
+   volume:      Option<VolumeWindow>,
+   /// Bumped on every move of the slider, so only the last one is sent.
+   volume_turn: u64,
+}
+
+struct VolumeWindow {
+   label:   Node,
+   _slider: Node,
+   _dialog: Mounted,
 }
 
 thread_local! {
@@ -595,32 +618,64 @@ async fn more() {
       Some(Pick::CopyName(text) | Pick::CopyLink(text)) => copied(&text),
       Some(Pick::Open(path)) => open(&path),
       Some(Pick::Cover(url)) => show_cover(url),
-      Some(Pick::Volume) => volume(player.volume).await,
+      Some(Pick::Volume) => volume(player.volume),
       None => {},
    }
 }
 
-async fn volume(current: u32) {
-   let levels: Vec<u32> = (0..=10).map(|step| step * 10).collect();
-   let rows = levels
-      .iter()
-      .map(|level| {
-         let mark = if current.abs_diff(*level) < 5 {
-            " (now)"
-         } else {
-            ""
-         };
-         row(format!("{level}%{mark}"))
-      })
-      .collect();
-   let Some(picked) = choose(Some("Volume".to_owned()), None, rows).await else {
-      return;
+/// The volume slider, as a small window: a menu cannot hold one.
+fn volume(current: u32) {
+   match volume_window(current) {
+      Ok(opened) => STATE.with_borrow_mut(|state| state.volume = Some(opened)),
+      Err(err) => toast(&format!("Couldn't open the volume: {}", err.name())),
+   }
+}
+
+fn volume_text(level: u32) -> Component {
+   Component::Text(Text {
+      value: format!("Volume {level}%"),
+      style: TextStyle::Label,
+      color: None,
+   })
+}
+
+fn volume_window(current: u32) -> Result<VolumeWindow, UiError> {
+   let label = Node::create(0, &volume_text(current))?;
+   #[expect(clippy::cast_precision_loss, reason = "a volume is 0 to 100")]
+   let mark = |level: u32| {
+      SliderMark {
+         value: level as f32,
+         label: Some(format!("{level}%")),
+      }
    };
-   let Some(level) = levels.get(picked as usize).copied() else {
-      return;
-   };
+   let slider = Node::create_slider(SLIDER, &Slider {
+      min:   0.0,
+      max:   100.0,
+      step:  1.0,
+      value: mark(current.min(100)).value,
+      marks: vec![mark(0), mark(50), mark(100)],
+   })?;
+   let root = window::tagged_column(VOLUME, Space::Md, Vec::new())?;
+   root.insert(&label, None);
+   root.insert(&slider, None);
+   let dialog = window::open("Volume", DialogSize::Small, &root, None)?;
+   Ok(VolumeWindow {
+      label,
+      _slider: slider,
+      _dialog: dialog,
+   })
+}
+
+fn volume_moved(level: u32) {
    guess(|player| player.volume = level);
-   control(Method::Put, &format!("/volume?volume_percent={level}")).await;
+   let turn = STATE.with_borrow_mut(|state| {
+      if let Some(open) = &state.volume {
+         let _ = open.label.update(&volume_text(level));
+      }
+      state.volume_turn += 1;
+      state.volume_turn
+   });
+   defer(VOLUME_SEND, turn);
 }
 
 /// What the Spotify activity Discord shows for you looks like now, across your
@@ -668,7 +723,7 @@ struct SpotifyControls;
    warning: "Controls Spotify through the Spotify account linked to your Discord, with the \
              token Discord keeps for it",
    description: "Adds a Spotify player above the account panel",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for SpotifyControls {
@@ -747,6 +802,17 @@ impl Plugin for SpotifyControls {
             sleep(SETTLE).await;
             refresh().await;
          },
+         VOLUME_SEND => {
+            sleep(VOLUME_WAIT).await;
+            let level = STATE.with_borrow(|state| {
+               (state.volume_turn == id)
+                  .then(|| state.player.as_ref().map(|player| player.volume))
+                  .flatten()
+            });
+            if let Some(level) = level {
+               control(Method::Put, &format!("/volume?volume_percent={level}")).await;
+            }
+         },
          _ => {},
       }
    }
@@ -755,6 +821,18 @@ impl Plugin for SpotifyControls {
       if tag == COVER {
          if matches!(event, UiEvent::Dismissed) {
             STATE.with_borrow_mut(|state| state.cover = None);
+         }
+         return;
+      }
+      if tag == VOLUME {
+         if matches!(event, UiEvent::Dismissed) {
+            STATE.with_borrow_mut(|state| state.volume = None);
+         }
+         return;
+      }
+      if let (SLIDER, UiEvent::Input(value)) = (tag, &event) {
+         if let Some(level) = logic::volume(value) {
+            volume_moved(level);
          }
          return;
       }

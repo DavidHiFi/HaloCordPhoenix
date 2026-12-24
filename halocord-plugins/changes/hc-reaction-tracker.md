@@ -1,0 +1,1 @@
+- **Reaction Tracker 0.2.0:** Notifies you when someone reacts to one of your messages, grouping the ones that arrive together.

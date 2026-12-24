@@ -5,10 +5,13 @@
 //! messages, adds the people in your DMs, and shows the list on a page from `/remembered`.
 
 mod logic;
+#[path = "../../shared/window.rs"]
+mod window;
 
 use std::cell::RefCell;
 
 use exports::sunbird::plugin::ui_handler::Event;
+use hcs_logic::links;
 use logic::{
    Group,
    Person,
@@ -40,21 +43,31 @@ use sunbird::plugin::{
    storage,
    types::Place,
    ui::{
-      Align,
-      Button,
       ButtonStyle,
       Component,
       Mounted,
       Node,
       Scroll,
       Space,
-      Stack,
-      Text,
       TextStyle,
+      UiError,
       copy,
       open_page,
+      open_url,
       toast,
    },
+};
+use window::{
+   Area,
+   Made,
+   QUIET,
+   button,
+   column,
+   divider,
+   image,
+   input,
+   row,
+   text,
 };
 
 #[derive(sunbird_sdk::Settings)]
@@ -112,31 +125,36 @@ struct Options {
 
 const COMMAND: u32 = 1;
 const PAGE: u32 = 2;
-const STATIC: u32 = 3;
 const COPY_ALL: u32 = 4;
 const REFRESH: u32 = 5;
 const READY: u32 = 6;
 const MESSAGE: u32 = 7;
-/// Copy-ID buttons, one tag per shown person from here.
-const ROWS: u32 = 1000;
+const FILTER: u32 = 8;
+/// The buttons of the saved list, one tag for each of `Page::list` from here.
+const LIST: u32 = 1000;
+/// The buttons under the filter box, one tag for each of `Page::found` from here.
+const FOUND: u32 = 1_000_000;
 
 /// Every server with its name, its owner's id, and the owner's names when cached.
 const OWNERS: &str = "SELECT ltrim(g.k, '0'), json_extract(CAST(g.v AS TEXT), '$.properties.name'),
    json_extract(CAST(g.v AS TEXT), '$.properties.owner_id'),
-   json_extract(CAST(u.v AS TEXT), '$.global_name'), json_extract(CAST(u.v AS TEXT), '$.username')
+   json_extract(CAST(u.v AS TEXT), '$.global_name'), json_extract(CAST(u.v AS TEXT), '$.username'),
+   json_extract(CAST(u.v AS TEXT), '$.avatar')
    FROM guilds g LEFT JOIN users u
    ON u.k = printf('%020d', json_extract(CAST(g.v AS TEXT), '$.properties.owner_id'))";
 
 /// Up to ?2 loaded members of server ?1. Member keys are `guild:user`, zero-padded to 20 digits.
 const MEMBERS: &str = "SELECT ltrim(substr(m.k, 22), '0'),
    json_extract(CAST(u.v AS TEXT), '$.global_name'), json_extract(CAST(u.v AS TEXT), '$.username'),
-   json_extract(CAST(u.v AS TEXT), '$.bot')
+   json_extract(CAST(u.v AS TEXT), '$.bot'),
+   json_extract(CAST(u.v AS TEXT), '$.avatar')
    FROM members m LEFT JOIN users u ON u.k = substr(m.k, 22)
    WHERE m.k >= printf('%020d:', ?1) AND m.k < printf('%020d;', ?1) LIMIT CAST(?2 AS INTEGER)";
 
 /// Everyone in your direct and group messages, which sit under server 0.
 const DMS: &str = "SELECT r.value, json_extract(CAST(u.v AS TEXT), '$.global_name'),
-   json_extract(CAST(u.v AS TEXT), '$.username'), json_extract(CAST(u.v AS TEXT), '$.bot')
+   json_extract(CAST(u.v AS TEXT), '$.username'), json_extract(CAST(u.v AS TEXT), '$.bot'),
+   json_extract(CAST(u.v AS TEXT), '$.avatar')
    FROM channels c, json_each(CAST(c.v AS TEXT), '$.recipient_ids') r
    LEFT JOIN users u ON u.k = printf('%020d', r.value)
    WHERE c.k >= '00000000000000000000:' AND c.k < '00000000000000000000;'
@@ -151,8 +169,23 @@ const DMS_NAME: &str = "Direct messages";
 struct State {
    hooks:   Vec<Subscription>,
    command: Option<Command>,
-   page:    Option<Mounted>,
-   ids:     Vec<u64>,
+   page:    Option<Page>,
+}
+
+/// What a button in the page does.
+#[derive(Clone, Copy)]
+enum Act {
+   CopyServer(u64),
+   CopyUser(u64),
+   Profile(u64),
+}
+
+struct Page {
+   _mounted: Mounted,
+   groups:   Vec<Group>,
+   results:  Area,
+   list:     Vec<Act>,
+   found:    Vec<Act>,
 }
 
 thread_local! {
@@ -197,6 +230,8 @@ fn load(id: u64, name: &str) -> Group {
          name: items.get(1).and_then(Value::text).unwrap_or_default(),
          owner: items.get(2).and_then(Value::unsigned).unwrap_or(0) != 0,
          seen: items.get(3).and_then(Value::unsigned).unwrap_or(0),
+         username: items.get(4).and_then(Value::text).unwrap_or_default(),
+         avatar: items.get(5).and_then(Value::text).unwrap_or_default(),
       });
    }
    group
@@ -229,11 +264,16 @@ async fn scan() -> Result<usize, String> {
    let me = current_user();
    let time = now();
    let mut saved = 0;
-   let person = |id: u64, global: Option<String>, user: Option<String>, owner: bool| Person {
-      id,
-      name: logic::label(global.as_deref(), user.as_deref(), id),
-      owner,
-      seen: time,
+   let person = |id: u64, global: Option<&Cell>, user: Option<&Cell>, avatar: Option<&Cell>| {
+      let user = cell_text(user);
+      Person {
+         id,
+         name: logic::label(cell_text(global).as_deref(), user.as_deref(), id),
+         owner: false,
+         seen: time,
+         username: user.unwrap_or_default(),
+         avatar: cell_text(avatar).unwrap_or_default(),
+      }
    };
    let servers = sql(OWNERS.to_owned(), Vec::new()).await?.rows;
    for row in &servers {
@@ -244,7 +284,7 @@ async fn scan() -> Result<usize, String> {
       if options.owners
          && let Some(owner) = owner
       {
-         people.push(person(owner, cell_text(row.get(3)), cell_text(row.get(4)), true));
+         people.push(Person { owner: true, ..person(owner, row.get(3), row.get(4), row.get(5)) });
       }
       if options.members && owner.is_some() && owner == me {
          #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
@@ -253,7 +293,7 @@ async fn scan() -> Result<usize, String> {
          for member in &rows {
             let Some(id) = cell_id(member.first()) else { continue };
             if !is_bot(member.get(3)) && Some(id) != me {
-               people.push(person(id, cell_text(member.get(1)), cell_text(member.get(2)), false));
+               people.push(person(id, member.get(1), member.get(2), member.get(4)));
             }
          }
       }
@@ -267,8 +307,7 @@ async fn scan() -> Result<usize, String> {
          .filter(|row| !is_bot(row.get(3)))
          .filter_map(|row| {
             let id = cell_id(row.first())?;
-            let (global, user) = (cell_text(row.get(1)), cell_text(row.get(2)));
-            (Some(id) != me).then(|| person(id, global, user, false))
+            (Some(id) != me).then(|| person(id, row.get(1), row.get(2), row.get(4)))
          })
          .collect();
       saved += people.len();
@@ -301,6 +340,8 @@ async fn sent(json: &Value) {
             name: logic::label(global.as_deref(), name.as_deref(), id),
             owner: false,
             seen: time,
+            username: name.unwrap_or_default(),
+            avatar: user.get("avatar").and_then(|v| v.text()).unwrap_or_default(),
          })
       })
       .collect();
@@ -331,86 +372,130 @@ fn saved_groups() -> Vec<Group> {
    groups
 }
 
-fn node(tag: u32, component: &Component) -> Result<Node, String> {
-   Node::create(tag, component).map_err(|err| format!("{err:?}"))
+/// Keeps what a button does and gives the button its tag.
+fn act(acts: &mut Vec<Act>, first: u32, act: Act, label: &str) -> Made {
+   let tag = first + u32::try_from(acts.len()).unwrap_or(0);
+   acts.push(act);
+   button(tag, label, ButtonStyle::Secondary)
 }
 
-fn stack(gap: Space, align: Align) -> Stack {
-   Stack {
-      gap,
-      align,
-      wrap: false,
+/// One person: picture, tag, when they were last updated, and what can be done with them.
+fn person_row(person: &Person, mark_owner: bool, acts: &mut Vec<Act>, first: u32) -> Made {
+   let owner = if mark_owner && person.owner { " (owner)" } else { "" };
+   let picture = links::avatar(person.id, Some(&person.avatar), 64);
+   row(Space::Sm, vec![
+      image(&picture, 24, 24)?,
+      text(&format!("{}{owner}", person.tag()), TextStyle::Body)?,
+      text(&person.details(), TextStyle::Muted)?,
+      act(acts, first, Act::Profile(person.id), "View Profile")?,
+      act(acts, first, Act::CopyUser(person.id), "Copy User ID")?,
+   ])
+}
+
+/// The people under the filter box, or nothing while it is empty.
+fn results(people: &[Person], typed: &str, shown: usize, acts: &mut Vec<Act>) -> Made {
+   let mut rows = Vec::new();
+   for person in people.iter().take(shown) {
+      rows.push(person_row(person, false, acts, FOUND)?);
    }
+   if !typed.trim().is_empty() {
+      if people.is_empty() {
+         rows.push(text("Nobody saved has that in their name", TextStyle::Muted)?);
+      } else if people.len() > shown {
+         let more = format!("And {} more. Type more of the name.", people.len() - shown);
+         rows.push(text(&more, TextStyle::Muted)?);
+      }
+      rows.push(divider()?);
+   }
+   column(Space::Sm, rows)
 }
 
-fn label(value: String, style: TextStyle) -> Result<Node, String> {
-   node(STATIC, &Component::Text(Text {
-      value,
-      style,
-      color: None,
-   }))
+/// A server's heading and its people.
+fn group_section(group: &Group, shown: usize, acts: &mut Vec<Act>) -> Made {
+   let count = group.people.len();
+   let title = if count > shown {
+      format!("{} ({count}, first {shown} shown)", group.name)
+   } else {
+      format!("{} ({count})", group.name)
+   };
+   let mut heading = vec![text(&title, TextStyle::Heading)?];
+   if group.id != 0 {
+      heading.push(act(acts, LIST, Act::CopyServer(group.id), "Copy Server ID")?);
+   }
+   let mut rows = vec![row(Space::Sm, heading)?];
+   for person in group.people.iter().take(shown) {
+      rows.push(person_row(person, true, acts, LIST)?);
+   }
+   column(Space::Sm, rows)
 }
 
-fn button(tag: u32, text: &str) -> Result<Node, String> {
-   node(tag, &Component::Button(Button {
-      label:    text.to_owned(),
-      icon:     None,
-      style:    ButtonStyle::Secondary,
-      active:   false,
-      disabled: false,
-   }))
+/// How many people are drawn for each place.
+fn shown() -> usize {
+   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
+   let shown = Options::load().shown.clamp(1.0, 500.0) as usize;
+   shown
 }
 
 /// Opens the page with everyone saved.
-fn show() -> Result<(), String> {
-   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
-   let shown = Options::load().shown.clamp(1.0, 500.0) as usize;
+fn show() -> Result<(), UiError> {
+   let shown = shown();
    let groups = saved_groups();
-   let root = node(PAGE, &Component::Column(stack(Space::Md, Align::Stretch)))?;
-   root.insert(&label(logic::heading(&groups), TextStyle::Heading)?, None);
-   root.insert(
-      &label(
-         "Saved on this computer only. Copy all keeps a text copy somewhere safe.".to_owned(),
-         TextStyle::Muted,
-      )?,
-      None,
-   );
-   let tools = node(STATIC, &Component::Row(stack(Space::Sm, Align::Center)))?;
-   tools.insert(&button(COPY_ALL, "Copy all")?, None);
-   tools.insert(&button(REFRESH, "Save from cache now")?, None);
-   root.insert(&tools, None);
-   let list = node(STATIC, &Component::Scroll(Scroll {
-      max_height: None,
-      columns:    1,
-   }))?;
-   let mut ids = Vec::new();
+   let mut list = Vec::new();
+   let results = Area::new(column(Space::None, Vec::new())?)?;
+   let about = "Provides a list of users you have mentioned or replied to, or those who own the \
+                servers you belong to (owner), or are members of your guild. Saved on this \
+                computer only.";
+   let root = window::tagged_column(PAGE, Space::Md, vec![
+      text(about, TextStyle::Muted)?,
+      row(Space::Sm, vec![
+         button(COPY_ALL, "Copy all", ButtonStyle::Secondary)?,
+         button(REFRESH, "Save from cache now", ButtonStyle::Secondary)?,
+         text(&logic::heading(&groups), TextStyle::Muted)?,
+      ])?,
+      input(FILTER, "", "Filter by tag, username", false)?,
+   ])?;
+   root.insert(results.node(), None);
+   let body = Node::create(QUIET, &Component::Scroll(Scroll { max_height: None, columns: 1 }))?;
    for group in &groups {
-      let extra = group.people.len().saturating_sub(shown);
-      let title = if extra > 0 {
-         format!("{} ({}, first {shown} shown)", group.name, group.people.len())
-      } else {
-         format!("{} ({})", group.name, group.people.len())
-      };
-      list.insert(&label(title, TextStyle::Heading)?, None);
-      for person in group.people.iter().take(shown) {
-         let row = node(STATIC, &Component::Row(stack(Space::Sm, Align::Center)))?;
-         let owner = if person.owner { ", owner" } else { "" };
-         let seen = if person.seen > 0 { logic::date(person.seen) } else { String::new() };
-         row.insert(&label(person.name.clone(), TextStyle::Body)?, None);
-         row.insert(&label(format!("{seen}{owner}"), TextStyle::Muted)?, None);
-         let tag = ROWS + u32::try_from(ids.len()).unwrap_or(u32::MAX - ROWS);
-         row.insert(&button(tag, "Copy ID")?, None);
-         ids.push(person.id);
-         list.insert(&row, None);
-      }
+      body.insert(&group_section(group, shown, &mut list)?, None);
    }
-   root.insert(&list, None);
-   let mounted = open_page("I Remember You", &root).map_err(|err| format!("{err:?}"))?;
-   STATE.with_borrow_mut(|state| {
-      state.page = Some(mounted);
-      state.ids = ids;
-   });
+   root.insert(&body, None);
+   let mounted = open_page("I Remember You", &root)?;
+   let page = Page { _mounted: mounted, groups, results, list, found: Vec::new() };
+   STATE.with_borrow_mut(|state| state.page = Some(page));
    Ok(())
+}
+
+/// Draws who the filter finds, leaving the list below where it was.
+fn filter(typed: &str) {
+   let shown = shown();
+   STATE.with_borrow_mut(|state| {
+      let Some(page) = &mut state.page else { return };
+      let mut acts = Vec::new();
+      let people = logic::found(&page.groups, typed);
+      if let Ok(body) = results(&people, typed, shown, &mut acts) {
+         page.results.swap(body);
+         page.found = acts;
+      }
+   });
+}
+
+fn run(act: Act) {
+   match act {
+      Act::CopyServer(id) => {
+         copy(&id.to_string());
+         toast("Server ID copied to clipboard");
+      },
+      Act::CopyUser(id) => {
+         copy(&id.to_string());
+         toast("User ID copied to clipboard");
+      },
+      Act::Profile(id) => {
+         if open_url(&links::profile(id)).is_err() {
+            toast("Could not open that profile");
+         }
+      },
+   }
 }
 
 fn declare() -> Result<(), String> {
@@ -433,9 +518,9 @@ struct IRememberYou;
 #[sunbird_sdk::plugin(
    platform: "desktop",
    settings: Options,
-   grants: [gateway],
+   grants: [gateway, http],
    description: "Keeps a list of the people you talk with, per server, in case you lose access",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for IRememberYou {
@@ -479,16 +564,17 @@ impl Plugin for IRememberYou {
    async fn invoked(_tag: u32, _invocation: Invocation, _place: Place) -> Outcome {
       match show() {
          Ok(()) => Outcome::None,
-         Err(err) => Outcome::Reply(format!("Could not open the list: {err}")),
+         Err(err) => Outcome::Reply(format!("Could not open the list: {err:?}")),
       }
    }
 
    async fn ui_event(tag: u32, event: Event, _place: Place) {
       if tag == PAGE && matches!(event, Event::Dismissed) {
-         STATE.with_borrow_mut(|state| {
-            state.page = None;
-            state.ids.clear();
-         });
+         STATE.with_borrow_mut(|state| state.page = None);
+         return;
+      }
+      if let (FILTER, Event::Input(typed)) = (tag, &event) {
+         filter(typed);
          return;
       }
       if !matches!(event, Event::Press) {
@@ -503,16 +589,21 @@ impl Plugin for IRememberYou {
             Ok(count) => {
                toast(&format!("Saved {count} entries from the cache"));
                if let Err(err) = show() {
-                  toast(&format!("Could not reopen the list: {err}"));
+                  toast(&format!("Could not reopen the list: {err:?}"));
                }
             },
             Err(err) => toast(&format!("Could not read the cache: {err}")),
          },
-         tag if tag >= ROWS => {
-            let index = (tag - ROWS) as usize;
-            if let Some(id) = STATE.with_borrow(|state| state.ids.get(index).copied()) {
-               copy(&id.to_string());
-               toast("Copied the user ID");
+         tag if tag >= LIST => {
+            let act = STATE.with_borrow(|state| {
+               let page = state.page.as_ref()?;
+               match tag.checked_sub(FOUND) {
+                  Some(index) => page.found.get(index as usize).copied(),
+                  None => page.list.get((tag - LIST) as usize).copied(),
+               }
+            });
+            if let Some(act) = act {
+               run(act);
             }
          },
          _ => {},

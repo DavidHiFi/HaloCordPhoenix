@@ -4,6 +4,8 @@
 //! toggle; Sunbird menus have no such spot, so the button and the setting are the way.
 
 mod logic;
+#[path = "../../shared/title_bar.rs"]
+mod title_bar;
 
 use std::cell::RefCell;
 
@@ -149,15 +151,6 @@ fn hold(on: bool) {
    });
 }
 
-/// The title bar is where HaloCord put header buttons. A Sunbird without that row has the channel
-/// header.
-fn attach(slot: Slot, title_bar: bool, node: &Node) -> Result<Mounted, sunbird::plugin::ui::UiError> {
-   if title_bar && let Ok(mounted) = mount("title-bar", node) {
-      return Ok(mounted);
-   }
-   mount(slot.name(), node)
-}
-
 fn sync_button(options: &Options) {
    STATE.with_borrow_mut(|state| {
       state.button = None;
@@ -168,7 +161,14 @@ fn sync_button(options: &Options) {
       };
       let made = Node::create(Hook::Button.into(), &look(options.is_enabled))
          .map_err(|err| err.name().to_owned())
-         .and_then(|node| attach(slot, matches!(options.location, Location::HeaderBar), &node).map(|mounted| (node, mounted)).map_err(|err| err.name().to_owned()));
+         .and_then(|node| {
+            let mounted = if matches!(options.location, Location::HeaderBar) {
+               title_bar::attach(&node)
+            } else {
+               mount(slot.name(), &node)
+            };
+            mounted.map(|mounted| (node, mounted)).map_err(|err| err.name().to_owned())
+         });
       match made {
          Ok(button) => state.button = Some(button),
          Err(err) => write(Level::Info, &format!("hc-compose-mode: no button: {err}")),
@@ -191,7 +191,7 @@ struct ComposeMode;
    settings: Options,
    grants: [],
    description: "Enter starts a new line instead of sending; Ctrl+Enter sends",
-   version: "0.1.2",
+   version: "0.1.3",
    author: "HaloCord (from TestCord's ComposeMode)",
 )]
 impl Plugin for ComposeMode {

@@ -109,6 +109,15 @@ fn escape(text: &str) -> String {
    out
 }
 
+/// A username with its old-style number after a `#`, when it still has one.
+#[must_use]
+pub fn tag(username: &str, discriminator: Option<&str>) -> String {
+   match discriminator {
+      Some(number) if !number.is_empty() && number != "0" => format!("{username}#{number}"),
+      _ => username.to_owned(),
+   }
+}
+
 /// The contacts lists as one JSON object, in the original's key order.
 /// Each row is (Discord relationship type, username, discriminator): 1 is a
 /// friend, 2 blocked, 3 an incoming request, 4 an outgoing one. An old-style

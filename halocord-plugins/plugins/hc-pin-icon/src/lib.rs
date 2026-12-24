@@ -41,14 +41,14 @@ struct Options {
    #[setting(
       key = "label",
       title = "Label",
-      description = "Text drawn under a pinned message. Leave empty for only the pin",
+      description = "Text drawn beside the name on a pinned message when the pin is off",
       default = "Pinned"
    )]
    label: String,
    #[setting(
       key = "icon",
       title = "Show the pin",
-      description = "Draw a small pin before the label",
+      description = "Draw a small pin beside the name. Off draws the label instead",
       default = true
    )]
    icon:  bool,
@@ -168,7 +168,7 @@ struct PinIcon;
    tags: Hook,
    grants: [gateway, discord_read],
    description: "Marks pinned messages with a pin under their text. Only watches; it never pins or sends anything",
-   version: "0.1.1",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for PinIcon {
@@ -201,7 +201,7 @@ impl Plugin for PinIcon {
          subscribe(Hook::Updated.into(), "MESSAGE_UPDATE", all()).map_err(gateway)?,
          subscribe(Hook::Deleted.into(), "MESSAGE_DELETE", all()).map_err(gateway)?,
       ];
-      let row = decorate(Hook::Row.into(), Decoration::MessageContent.name(), 0)
+      let row = decorate(Hook::Row.into(), Decoration::MessageHeader.name(), 0)
          .map_err(|err| err.name().to_owned())?;
       STATE.with_borrow_mut(|state| {
          state.hooks = hooks;

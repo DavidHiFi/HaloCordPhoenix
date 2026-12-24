@@ -1,6 +1,9 @@
 mod logic;
 
-use std::cell::RefCell;
+use std::cell::{
+   Cell,
+   RefCell,
+};
 
 use logic::Ask;
 use sunbird::plugin::{
@@ -78,25 +81,59 @@ struct Options {
    send:        bool,
    #[setting(
       key = "enableNotifications",
-      title = "Notify when the answer is ready",
-      description = "Show a banner when the answer arrives",
+      title = "Notifications",
+      description = "Show notifications for errors and successes",
       default = true
    )]
    notify:      bool,
 }
 
+const ASK: u32 = 0;
+const INFO: u32 = 1;
+
 thread_local! {
-   static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
+   static COMMANDS: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
+   /// Whether a question is out. Only one goes at a time.
+   static ASKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Holds the only place a question can take, and gives it back however the asking ends.
+struct Turn;
+
+impl Turn {
+   fn take() -> Option<Self> {
+      (!ASKING.replace(true)).then_some(Self)
+   }
+}
+
+impl Drop for Turn {
+   fn drop(&mut self) {
+      ASKING.set(false);
+   }
+}
+
+fn tell(options: &Options, title: &str, body: &str) {
+   if options.notify {
+      notify(title, Some(body), false);
+   }
+}
+
+fn info(options: &Options) -> String {
+   let usable = logic::usable(&options.key, &options.endpoint);
+   format!(
+      "**ChatGPT Configuration**\n\n**API Key**: {}\n**Model**: {}\n**Max Tokens**: {}\n**Temperature**: \
+       {}\n**Status**: {}{}",
+      if usable { "Configured" } else { "Not configured or invalid" },
+      options.model.trim(),
+      options.max_tokens,
+      options.temperature,
+      if ASKING.get() { "Processing" } else { "Ready" },
+      if usable { "" } else { "\n\nConfigure your API key in the plugin settings." }
+   )
 }
 
 async fn ask(prompt: &str, options: &Options) -> Result<String, String> {
-   if options.key.trim().is_empty() {
-      return Err("add your API key in this plugin's settings first".to_owned());
-   }
-   if prompt.trim().is_empty() {
-      return Err("type a question after /chatgpt".to_owned());
-   }
-   let url = logic::endpoint(&options.endpoint).ok_or("the service address must start with https://")?;
+   let url = logic::endpoint(&options.endpoint).ok_or("The service address must start with https:// or http://")?;
    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 1..=16384")]
    let max_tokens = options.max_tokens.clamp(1.0, 16_384.0) as u32;
    let body = logic::body(&Ask {
@@ -115,22 +152,20 @@ async fn ask(prompt: &str, options: &Options) -> Result<String, String> {
       ],
       body: Some(body.into_bytes()),
    };
-   let reply = fetch(request).await.map_err(|err| format!("could not reach the service ({err:?})"))?;
+   let reply = fetch(request).await.map_err(|err| format!("Could not reach the service ({err:?})"))?;
    let json = Value::parse(&String::from_utf8_lossy(&reply.body));
    if reply.status != 200 {
-      let why = json
-         .as_ref()
-         .and_then(|json| json.get("error")?.get("message")?.text())
-         .unwrap_or_else(|| format!("HTTP {}", reply.status));
-      return Err(why);
+      let why = json.as_ref().and_then(|json| json.get("error")?.get("message")?.text());
+      return Err(logic::refusal(reply.status, why.as_deref()));
    }
    json
       .and_then(|json| {
          let first = json.get("choices")?.items().into_iter().next()?;
          first.get("message")?.get("content")?.text()
       })
-      .filter(|answer| !answer.trim().is_empty())
-      .ok_or_else(|| "the service sent an empty answer".to_owned())
+      .map(|answer| answer.trim().to_owned())
+      .filter(|answer| !answer.is_empty())
+      .ok_or_else(|| "The service sent an empty answer".to_owned())
 }
 
 struct ChatGpt;
@@ -139,42 +174,70 @@ struct ChatGpt;
    platform: "desktop",
    settings: Options,
    grants: [http],
-   description: "Adds /chatgpt, which asks an OpenAI-style chat service with your own key. The key starts empty",
-   version: "0.1.1",
+   description: "Adds /chatgpt, which asks an OpenAI-style chat service with your own key, and /chatgpt-info",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for ChatGpt {
    async fn init() -> Result<(), String> {
-      let prompt = Parameter {
-         name:        "prompt".to_owned(),
-         description: "What to ask".to_owned(),
+      let question = Parameter {
+         name:        "question".to_owned(),
+         description: "Your question for ChatGPT".to_owned(),
          kind:        ParameterKind::Text,
          required:    true,
       };
-      let command = declare(0, "chatgpt", "Ask ChatGPT, or another chat model, a question", None, &[prompt])
-         .map_err(|err| format!("/chatgpt: {err:?}"))?;
-      COMMAND.set(Some(command));
+      let commands = [
+         declare(ASK, "chatgpt", "Ask ChatGPT a question", None, &[question]),
+         declare(INFO, "chatgpt-info", "Display information about ChatGPT configuration", None, &[]),
+      ];
+      for command in commands {
+         let command = command.map_err(|err| format!("/chatgpt: {err:?}"))?;
+         COMMANDS.with_borrow_mut(|held| held.push(command));
+      }
+      let options = Options::load();
+      let state = if logic::usable(&options.key, &options.endpoint) {
+         "Plugin enabled successfully!"
+      } else {
+         "API key not configured. Configure your key in the plugin settings."
+      };
+      tell(&options, "ChatGPT Plugin", state);
       Ok(())
    }
 
-   async fn command_with(_tag: u32, arguments: Vec<Argument>, _place: Place) -> Outcome {
+   async fn command_with(tag: u32, arguments: Vec<Argument>, _place: Place) -> Outcome {
       let options = Options::load();
-      let prompt = arguments
+      if tag == INFO {
+         return Outcome::Reply(info(&options));
+      }
+      let question = arguments
          .into_iter()
          .find_map(|argument| match argument.value {
             CommandValue::Text(text) => Some(text),
             _ => None,
          })
-         .unwrap_or_default();
-      match ask(&prompt, &options).await {
+         .filter(|text| !text.trim().is_empty());
+      let Some(question) = question else {
+         return Outcome::Reply("No question provided!".to_owned());
+      };
+      if !logic::usable(&options.key, &options.endpoint) {
+         let why = "API key not configured or invalid. Configure your key in the ChatGPT plugin settings.";
+         return Outcome::Reply(why.to_owned());
+      }
+      let Some(_turn) = Turn::take() else {
+         return Outcome::Reply("A ChatGPT request is already in progress. Please wait...".to_owned());
+      };
+      match ask(&question, &options).await {
          Ok(answer) => {
-            if options.notify {
-               notify("ChatGPT answered", None, false);
+            tell(&options, "ChatGPT", "Response generated successfully");
+            if options.send {
+               return Outcome::Send(logic::fit(&answer));
             }
-            let answer = logic::fit(&answer);
-            if options.send { Outcome::Send(answer) } else { Outcome::Reply(answer) }
+            Outcome::Reply(format!("**ChatGPT** ({}):\n\n{answer}", options.model.trim()))
          },
-         Err(why) => Outcome::Reply(format!("ChatGPT: {why}.")),
+         Err(why) => {
+            tell(&options, "ChatGPT Error", &why);
+            Outcome::Reply(format!("**ChatGPT Error**: {why}"))
+         },
       }
    }
 }

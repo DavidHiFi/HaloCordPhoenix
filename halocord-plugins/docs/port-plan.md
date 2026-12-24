@@ -139,7 +139,7 @@ Left out for now:
 | PreviewMessage | hc-preview-message | Ported as a script plugin. An eye button by the message box turns preview on; the next send shows the message only to you and is not sent. `/preview` does the same for one message. |
 | RichMagnetLinks | hc-rich-magnet-links | Partial. Each magnet link's file name, size and (optionally) hash show on a line under the message, and a menu row copies the links. Sunbird only opens web and discord links, so there is no open button; paste the link into your torrent app. |
 | IgnoreCalls | hc-ignore-calls | Ported as a script plugin. Right click a person or group chat (or a call message) to stop their calls ringing; the call arrives with nobody marked as rung, so Phoenix shows no popup and plays no ring. Phoenix gives plugins no button on the call popup, so the one-off Ignore button became the list. Not tried on a live call yet. |
-| IrcColors | hc-irc-colors | Partial, script plugin. Same colour per person as Vencord (xxHash64 of the id as the hue, checked against the library Vencord uses). Phoenix cannot recolour only a name, so the colour is a dot after the name (default) or tints the name and message text together. Member list gets a dot beside the role colour. Not ported: the "only people without a role colour" switch. |
+| IrcColors | hc-irc-colors | Same colour per person as Vencord (xxHash64 of the id as the hue, checked against the library Vencord uses). Names in chat take the colour; the member list gets a dot beside the role colour, since names there cannot be recoloured. "Only people without a role colour" is there too. |
 | QuietHours | hc-quiet-hours | Ported, ships off. Same Start and End hours (23 and 8). Holds Discord's sound volume at zero inside the window, waking once an hour instead of checking every minute; pop-up notifications still show. |
 | SilentCall | hc-silent-call | Ported, ships off. Drops `POST /channels/{id}/call/ring` for DMs and group DMs, with the same four settings, chat bar phone button, person menu row and `/silentcall`. A chat seen for the first time is looked up and its ring sent again if it should ring. Differences: the button shows in every chat (no event says when the open chat changes), the menu row has no tick (no checkbox rows) and group DM menus get no row (no group DM menu target). |
 | ServerPinner | hc-server-pinner | Ported, ships off. Same three settings and defaults. A server's right-click menu shows "📌 Pin this server" or "📌 Unpin this server"; pinning puts it first in the saved JSON list, with the original's notifications. The original never drew a pinned category either, so the list is only kept. |
@@ -150,7 +150,7 @@ Left out for now:
 
 Needs-fork rows from S to Z that Sunbird's script plugins can already do, as JavaScript.
 
-- Sticker Blocker: `hc-sticker-blocker` (script). Block from the message menu; the sticker is taken out of new messages and history, with a placeholder line. No picker menu and no gif.
+- Sticker Blocker: `hc-sticker-blocker`. Block from the message menu; the sticker is taken out of new messages, history, pins and search, with the cat gif and a line in its place. No picker menu.
 - Show Badges In Chat: `hc-show-badges-in-chat` (script). Discord profile badges and Nitro beside names in chat. Vencord and Equicord donor and contributor badges come from their public lists, with the original's switch and position for each kind. Nitro after a profile is opened.
 - Show Roles In Chat: `hc-show-roles-in-chat` (script). Highest role in its colour on each message, after the time. Hide and unhide from the message menu; no menu on role mentions or the server's role list.
 
@@ -243,7 +243,7 @@ From the p10 list (statuscommand to ZIPplus). Quest Completer (`plugins/hc-quest
 - Silent Typing (switched off, `plugins/hc-silent-typing`): typing requests are dropped while on, a button by the message box or in the header, `/silenttype`, and per-chat exceptions by server or user id. This is the never-send-typing rule, where Shy Typing only quiets places you have not spoken in lately.
 - Anti Rickroll (`plugins/hc-anti-rickroll`): a warning under messages with known rickroll links (the original's lists) or your own custom links and video ids.
 - Super Reactions (partial, switched off, `plugins/hc-super-reaction-tweaks`): every reaction you add is a super reaction, through the `super-reactions` switch. The cap on super reactions playing at once needs a fork hook in Discord's burst-effect code.
-- Surface Translate (partial, switched off, `plugins/hc-surface-translate`): server channel and thread names translated through the keyless Google endpoint and shown through local renames, queued as names are drawn, with a 60 second pause on 429. Topics and search-result messages need fork hooks.
+- Surface Translate (switched off, `plugins/hc-surface-translate`): server channel and thread names, the opened channel's topic and search results translated through the keyless Google endpoint, for you alone, with a 60 second pause on 429.
 ## Swarm 40 p07 ports (13 December 2026)
 
 - Disable Cameras (`plugins/hc-disable-cameras`, switched off): a voice frame joining a new channel has `self_video` forced off, through the outgoing frame hook. Turning the camera on inside the same channel afterwards still works.

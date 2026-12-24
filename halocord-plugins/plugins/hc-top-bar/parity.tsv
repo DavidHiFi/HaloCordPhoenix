@@ -1,0 +1,2 @@
+choices	timeFormat	The same two clocks, saved as 12h and 24h
+default	timeFormat	The same 12 hour clock, saved as 12h

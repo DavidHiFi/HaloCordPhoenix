@@ -1,4 +1,10 @@
+#[path = "../../shared/cache.rs"]
+mod cache;
+#[path = "../../shared/hold.rs"]
+mod hold;
 mod logic;
+#[path = "../../shared/window.rs"]
+mod window;
 
 use std::{
    cell::{
@@ -9,8 +15,13 @@ use std::{
 };
 
 use exports::sunbird::plugin::{
-   messages_handler,
-   ui_handler,
+   discord_write_handler::RequestVerdict,
+   ui_handler::Event as Press,
+};
+use hcs_logic::local::{
+   self,
+   Author,
+   Local,
 };
 use logic::{
    Clock,
@@ -27,13 +38,23 @@ use sunbird::plugin::{
       Value,
       declare,
    },
-   discord::get,
+   discord::{
+      Interceptor,
+      Method,
+      Request,
+      Route,
+      get,
+   },
    discord_write::{
       Write,
       WriteMethod,
+      intercept_requests,
       send,
    },
+   entities::Body,
+   gateway::Payload,
    host::{
+      current_user,
       defer,
       local_offset,
       now,
@@ -45,9 +66,10 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   messages::{
-      SendHook,
-      hook_send,
+   rewrite::{
+      enqueue,
+      mark_local,
+      unmark_local,
    },
    storage,
    types::{
@@ -60,20 +82,34 @@ use sunbird::plugin::{
       ButtonStyle,
       Choice as Row,
       Component,
+      Decorator,
+      DialogSize,
       Mounted,
       Node,
+      Piece,
+      Rendered,
       Shortcut,
+      Space,
+      TextStyle,
+      UiError,
       add_shortcut,
       choose,
       copy,
       current_place,
+      decorate,
       insert_composer,
       mount,
       notify,
       toast,
    },
 };
-use sunbird_sdk::Slot;
+use sunbird_sdk::{
+   Api,
+   Decoration,
+   Event,
+   Slot,
+};
+use window::Area;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
 enum Missed {
@@ -171,6 +207,13 @@ struct Options {
    )]
    show_notifications: bool,
    #[setting(
+      key = "showPhantomMessages",
+      title = "Show them in the chat",
+      description = "Show each scheduled message in its channel, only to you, with the time it goes out",
+      default = true
+   )]
+   show_phantoms:   bool,
+   #[setting(
       key = "commands",
       title = "Add the commands",
       description = "/schedule, /scheduled, /unschedule, /reschedule and /schedule-now",
@@ -207,19 +250,35 @@ impl Options {
    }
 }
 
-#[derive(Clone, Copy, sunbird_sdk::Tag)]
-enum Hook {
-   Button,
-   Send,
-   Pick,
-   Tick,
-   Schedule,
-   List,
-   Remove,
-   Reschedule,
-   SendNow,
-   Shortcut,
-}
+const BUTTON: u32 = 0;
+const SENDS: u32 = 1;
+const PICK: u32 = 2;
+const TICK_LOOP: u32 = 3;
+const SCHEDULE: u32 = 4;
+const LIST: u32 = 5;
+const REMOVE: u32 = 6;
+const RESCHEDULE: u32 = 7;
+const SEND_NOW: u32 = 8;
+const SHORTCUT: u32 = 9;
+const CREATED: u32 = 10;
+const REACTIONS: u32 = 11;
+const PHANTOMS: u32 = 12;
+const LINE: u32 = 13;
+const WINDOW: u32 = 14;
+const BY_DELAY: u32 = 15;
+const BY_TIME: u32 = 16;
+const DELAY: u32 = 17;
+const TIME: u32 = 18;
+const PRESET: u32 = 19;
+const CONFIRM: u32 = 20;
+const CANCEL: u32 = 21;
+const VIEW: u32 = 22;
+const CLEAR: u32 = 23;
+const CLOSE: u32 = 24;
+/// Tags from here are the list's Delete buttons, one per row.
+const DELETE_ROW: u32 = 10_000;
+/// Tags from here are the list's Send Now buttons, one per row.
+const SEND_ROW: u32 = 20_000;
 
 const SAVED: &str = "queue";
 const RETRIES: u32 = 3;
@@ -227,6 +286,11 @@ const RETRY_MS: u64 = 30 * logic::SECOND;
 /// A message this late when Discord opens was missed while it was closed.
 const GRACE_MS: u64 = logic::MINUTE;
 const LABELS_KEPT: usize = 200;
+const RED: u32 = 0xFFF3_8BA8;
+/// The colour of a message that has not been sent yet.
+const FADED: u32 = 0xFF7F_849C;
+/// How long to wait for Discord to sign in before the copies in chat are drawn.
+const SIGN_IN_TRIES: u32 = 60;
 
 const CLOCK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm1-13h-2v6l5.2 3.1 1-1.6-4.2-2.5V7Z"/></svg>"##;
 
@@ -241,6 +305,14 @@ struct Stored {
    held:    bool,
    #[json(default)]
    tries:   u32,
+   #[json(default)]
+   guild:   String,
+   #[json(default)]
+   body:    String,
+   #[json(default)]
+   phantom: String,
+   #[json(default)]
+   reactions: Vec<String>,
 }
 
 #[derive(sunbird_sdk::FromJson, sunbird_sdk::ToJson)]
@@ -248,9 +320,32 @@ struct Queue {
    items: Vec<Stored>,
 }
 
+#[derive(Clone)]
 struct Pending {
    channel: u64,
+   guild:   Option<u64>,
    text:    String,
+   body:    String,
+}
+
+/// The open "Schedule Message" window.
+struct Asking {
+   _window: Mounted,
+   form:    Area,
+   pending: Pending,
+   to:      String,
+   by_time: bool,
+   delay:   String,
+   time:    String,
+   error:   String,
+}
+
+/// The open "Scheduled Messages" window.
+struct Viewing {
+   _window: Mounted,
+   list:    Area,
+   /// The message each row stands for.
+   rows:    Vec<u64>,
 }
 
 #[derive(Default)]
@@ -260,7 +355,11 @@ struct State {
    button:   Option<(Node, Mounted)>,
    shortcut: Option<Mounted>,
    commands: Vec<Command>,
-   send:     Option<SendHook>,
+   hooks:    Vec<Interceptor>,
+   line:     Option<Decorator>,
+   asking:   Option<Asking>,
+   viewing:  Option<Viewing>,
+   sequence: u64,
    pending:  BTreeMap<u64, Pending>,
    labels:   BTreeMap<u64, String>,
 }
@@ -290,6 +389,10 @@ fn save() {
                at:      entry.at,
                held:    entry.held,
                tries:   entry.tries,
+               guild:   entry.guild.map(|guild| guild.to_string()).unwrap_or_default(),
+               body:    entry.body.clone(),
+               phantom: entry.phantom.to_string(),
+               reactions: entry.reactions.clone(),
             }
          })
          .collect()
@@ -314,6 +417,10 @@ fn load() -> Vec<Entry> {
             at:      stored.at,
             held:    stored.held,
             tries:   stored.tries,
+            guild:   stored.guild.parse().ok(),
+            body:    stored.body,
+            phantom: stored.phantom.parse().unwrap_or(0),
+            reactions: stored.reactions,
          })
       })
       .collect();
@@ -370,17 +477,124 @@ fn name(json: &Json) -> Option<String> {
    }
 }
 
+/// How many files and stickers a held request carries.
+fn extras(body: &str) -> usize {
+   let Some(json) = Json::parse(body) else {
+      return 0;
+   };
+   ["attachments", "sticker_ids"]
+      .iter()
+      .filter_map(|key| json.get(key))
+      .map(|list| list.items().len())
+      .sum()
+}
+
+/// The message a held request answers.
+fn answers(body: &str) -> Option<u64> {
+   Json::parse(body)?.get("message_reference")?.get("message_id")?.text()?.parse().ok()
+}
+
+/// Shows entry `id` in its channel, on this device only, in place of any earlier copy.
+async fn show_phantom(id: u64) {
+   let Some(entry) = find(id) else {
+      return;
+   };
+   take_phantom(&entry);
+   if !Options::load().show_phantoms {
+      return;
+   }
+   let Some(me) = current_user() else {
+      return;
+   };
+   let account = cache::account(me).await;
+   let field = |key: &str| account.as_ref().and_then(|json| json.get(key)?.text());
+   let at = now();
+   let phantom = STATE.with_borrow_mut(|state| {
+      state.sequence += 1;
+      local::snowflake(at, state.sequence)
+   });
+   // Sent or removed while the account was being read.
+   if find(id).is_none() || !mark_local(entry.channel, phantom) {
+      return;
+   }
+   let username = field("username").unwrap_or_else(|| "You".to_owned());
+   let json = local::message_create(&Local {
+      id:       phantom,
+      channel:  entry.channel,
+      guild:    entry.guild,
+      author:   Author {
+         id:          me,
+         username:    &username,
+         global_name: field("global_name").as_deref(),
+         avatar:      field("avatar").as_deref(),
+         bot:         false,
+      },
+      content:  &entry.content,
+      flags:    0,
+      now_ms:   at,
+      reply_to: answers(&entry.body),
+   });
+   if let Err(err) = enqueue(Event::MessageCreate.name(), &json) {
+      write(Level::Info, &format!("a scheduled message can't show in chat: {}", err.name()));
+      unmark_local(phantom);
+      return;
+   }
+   change(id, |entry| entry.phantom = phantom);
+   save();
+}
+
+/// Takes the copy of `entry` out of the chat.
+fn take_phantom(entry: &Entry) {
+   if entry.phantom == 0 {
+      return;
+   }
+   hold::take_off(entry.channel, entry.phantom);
+   unmark_local(entry.phantom);
+   change(entry.id, |entry| entry.phantom = 0);
+}
+
+fn find(id: u64) -> Option<Entry> {
+   STATE.with_borrow(|state| state.entries.iter().find(|entry| entry.id == id).cloned())
+}
+
+fn change(id: u64, edit: impl FnOnce(&mut Entry)) {
+   STATE.with_borrow_mut(|state| {
+      if let Some(entry) = state.entries.iter_mut().find(|entry| entry.id == id) {
+         edit(entry);
+      }
+   });
+}
+
+/// Draws every copy anew, or takes them all away when the setting is off.
+async fn sync_phantoms() {
+   let ids: Vec<u64> =
+      STATE.with_borrow(|state| state.entries.iter().map(|entry| entry.id).collect());
+   for id in ids {
+      show_phantom(id).await;
+   }
+   save();
+}
+
+fn redraw_lines() {
+   STATE.with_borrow(|state| {
+      if let Some(line) = &state.line {
+         line.invalidate(None);
+      }
+   });
+}
+
 /// Puts a message in the queue and returns what to tell the user.
-fn schedule(channel: u64, content: String, at: u64) -> Result<String, String> {
+fn schedule(pending: &Pending, at: u64) -> Result<String, String> {
    let options = Options::load();
-   let content = content.trim().to_owned();
-   if content.is_empty() {
+   let channel = pending.channel;
+   let content = pending.text.trim().to_owned();
+   if content.is_empty() && extras(&pending.body) == 0 {
       return Err("There's no message to schedule".to_owned());
    }
    if logic::length(&content) > logic::LIMIT {
       return Err(format!("That message is over Discord's {} character limit", logic::LIMIT));
    }
-   STATE.with_borrow_mut(|state| {
+   let id = STATE.with_borrow_mut(|state| {
       if state.entries.len() >= options.max_queued() {
          return Err(format!(
             "{} messages are already waiting. Send or remove some with /scheduled first",
@@ -389,15 +603,24 @@ fn schedule(channel: u64, content: String, at: u64) -> Result<String, String> {
       }
       if logic::crowded(&state.entries, channel, at, options.per_minute(), None) {
          return Err(format!(
-            "That channel already has {} messages set for that minute. Pick another time",
+            "Maximum of {} messages per channel per minute reached",
             options.per_minute()
          ));
       }
       let id = logic::next_id(&state.entries, now());
-      logic::add(&mut state.entries, Entry { id, channel, content, at, held: false, tries: 0 });
-      Ok(())
+      logic::add(&mut state.entries, Entry {
+         id,
+         channel,
+         guild: pending.guild,
+         content,
+         at,
+         body: pending.body.clone(),
+         ..Entry::default()
+      });
+      Ok(id)
    })?;
    save();
+   defer(PHANTOMS, id);
    start_ticking();
    Ok(format!("Scheduled for {}", when_text(at)))
 }
@@ -409,7 +632,7 @@ fn start_ticking() {
    TICKING.set(true);
    let generation = TICK.get() + 1;
    TICK.set(generation);
-   defer(Hook::Tick.into(), generation);
+   defer(TICK_LOOP, generation);
 }
 
 fn stop_ticking() {
@@ -444,32 +667,82 @@ async fn tick(generation: u64) {
       let _ = deliver(id, &options).await;
    }
    if TICK.get() == generation {
-      defer(Hook::Tick.into(), generation);
+      redraw_lines();
+      defer(TICK_LOOP, generation);
+   }
+}
+
+/// The request for `entry`, with the reply, files and stickers it was written with.
+fn outgoing(entry: &Entry, silent: bool) -> String {
+   let plain = logic::body(&entry.content, now(), silent);
+   let (Some(json), Some(fresh)) = (Json::parse(&entry.body), Json::parse(&plain)) else {
+      return plain;
+   };
+   for key in ["nonce", "flags"] {
+      if let Some(value) = fresh.get(key) {
+         json.set(key, &value.to_text());
+      }
+   }
+   json.to_text()
+}
+
+/// Puts the reactions the copy in chat was given on the message that was sent.
+async fn react(channel: u64, message: u64, reactions: &[String]) {
+   for emoji in reactions {
+      let request = || Write {
+         method: WriteMethod::Put,
+         path:   format!("/channels/{channel}/messages/{message}/reactions/{emoji}/@me"),
+         body:   None,
+      };
+      for attempt in 1..=5 {
+         match send(request()).await {
+            Ok(response) if response.status == 429 => {
+               let wait = Json::parse(&response.body)
+                  .and_then(|json| json.get("retry_after")?.number())
+                  .unwrap_or(1.0);
+               sleep((wait.clamp(0.0, 60.0) * 1000.0) as u32 + 100).await;
+            },
+            Ok(response) if response.status == 404 => sleep(1000 * attempt).await,
+            _ => break,
+         }
+      }
+      sleep(350).await;
    }
 }
 
 /// Sends one queued message. A failure retries a few times, then holds the message so its text
 /// is never lost.
 async fn deliver(id: u64, options: &Options) -> Result<(), String> {
-   let Some(entry) = STATE.with_borrow(|state| state.entries.iter().find(|entry| entry.id == id).cloned())
-   else {
+   let Some(entry) = find(id) else {
       return Err("That message is no longer waiting".to_owned());
    };
    let request = Write {
       method: WriteMethod::Post,
       path:   format!("/channels/{}/messages", entry.channel),
-      body:   Some(logic::body(&entry.content, now(), options.silent)),
+      body:   Some(outgoing(&entry, options.silent)),
    };
+   let mut sent = None;
    let failure = match send(request).await {
-      Ok(response) if (200..300).contains(&response.status) => None,
+      Ok(response) if (200..300).contains(&response.status) => {
+         sent = Json::parse(&response.body)
+            .and_then(|json| json.get("id")?.text()?.parse::<u64>().ok());
+         None
+      },
       Ok(response) => Some(format!("Discord refused it ({})", response.status)),
       Err(err) => Some(err.name().to_owned()),
    };
    let Some(why) = failure else {
+      // The copy may have changed while the message was on its way.
+      let entry = find(id).unwrap_or(entry);
+      take_phantom(&entry);
       STATE.with_borrow_mut(|state| state.entries.retain(|entry| entry.id != id));
       save();
       if options.show_notifications {
          toast(&format!("Scheduled message sent to {}", label(entry.channel).await));
+      }
+      redraw_view().await;
+      if let Some(sent) = sent {
+         react(entry.channel, sent, &entry.reactions).await;
       }
       return Ok(());
    };
@@ -486,6 +759,7 @@ async fn deliver(id: u64, options: &Options) -> Result<(), String> {
    });
    state_sorted();
    save();
+   redraw_lines();
    if held == Some(true) {
       let body = format!(
          "To {}: {}. It's kept in /scheduled to send or remove",
@@ -504,7 +778,8 @@ fn state_sorted() {
 fn look(on: bool) -> Component {
    let desktop = matches!(running_on(), Platform::Windows | Platform::Linux | Platform::Macos);
    Component::Button(Button {
-      label:    if on { "Schedule mode (on)" } else { "Schedule mode (off)" }.to_owned(),
+      label:    if on { "Schedule Mode ON (click to disable)" } else { "Schedule Mode OFF (click to enable)" }
+         .to_owned(),
       icon:     Some(if desktop { Icon::Svg(CLOCK_SVG.to_owned()) } else { Icon::Mana("Clock".to_owned()) }),
       style:    ButtonStyle::Icon,
       active:   on,
@@ -537,7 +812,7 @@ fn sync_button(wanted: bool) {
       if state.button.is_some() {
          return;
       }
-      let made = Node::create(Hook::Button.into(), &look(state.mode)).and_then(|node| {
+      let made = Node::create(BUTTON, &look(state.mode)).and_then(|node| {
          mount(Slot::ComposerActions.name(), &node)
             .map(|mounted| (node, mounted))
       });
@@ -556,7 +831,7 @@ fn sync_shortcut(key: &str) {
          return;
       }
       let shortcut = Shortcut { key: key.to_owned(), ctrl: true, shift: true, alt: false };
-      match add_shortcut(Hook::Shortcut.into(), &shortcut) {
+      match add_shortcut(SHORTCUT, &shortcut) {
          Ok(mounted) => state.shortcut = Some(mounted),
          Err(err) => write(Level::Info, &format!("no shortcut for {key}: {}", err.name())),
       }
@@ -581,23 +856,23 @@ fn sync_commands(wanted: bool) {
       let when = || text_parameter("when", "Like 10m, 1h30m, 9:30pm, tomorrow@9am or 2026-12-25@8am");
       let which = || text_parameter("which", "The number /scheduled shows");
       let rows = [
-         (Hook::Schedule, "schedule", "Send a message here later", vec![
+         (SCHEDULE, "schedule", "Send a message here later", vec![
             when(),
             text_parameter("message", "What to send"),
          ]),
-         (Hook::List, "scheduled", "List the messages waiting to be sent", vec![]),
-         (Hook::Remove, "unschedule", "Stop a scheduled message from being sent", vec![text_parameter(
+         (LIST, "scheduled", "View the scheduled messages", vec![]),
+         (REMOVE, "unschedule", "Stop a scheduled message from being sent", vec![text_parameter(
             "which",
             "The number /scheduled shows, or all",
          )]),
-         (Hook::Reschedule, "reschedule", "Change when a scheduled message is sent", vec![
+         (RESCHEDULE, "reschedule", "Change when a scheduled message is sent", vec![
             which(),
             when(),
          ]),
-         (Hook::SendNow, "schedule-now", "Send a scheduled message straight away", vec![which()]),
+         (SEND_NOW, "schedule-now", "Send a scheduled message straight away", vec![which()]),
       ];
       for (hook, name, description, parameters) in rows {
-         match declare(hook.into(), name, description, None, &parameters) {
+         match declare(hook, name, description, None, &parameters) {
             Ok(command) => state.commands.push(command),
             Err(err) => write(Level::Info, &format!("no /{name}: {err:?}")),
          }
@@ -631,23 +906,100 @@ fn pick(which: &str) -> Result<u64, String> {
    })
 }
 
-async fn listing() -> String {
+/// The rows of the "Scheduled Messages" window, and the messages they stand for.
+async fn view_rows() -> Result<(Node, Vec<u64>), UiError> {
    let entries = STATE.with_borrow(|state| state.entries.clone());
    if entries.is_empty() {
-      return "No messages are waiting. Use /schedule or the clock button to add one".to_owned();
+      let empty = window::text("No scheduled messages", TextStyle::Muted)?;
+      return Ok((empty, Vec::new()));
    }
-   let mut out = format!("{} waiting:", entries.len());
-   for (at, entry) in entries.iter().enumerate() {
-      let held = if entry.held { " (held, send it with /schedule-now)" } else { "" };
-      out.push_str(&format!(
-         "\n{}. {} to {}{held}: {}",
-         at + 1,
-         when_text(entry.at),
-         label(entry.channel).await,
-         logic::preview(&entry.content, 80)
-      ));
+   let mut rows = Vec::new();
+   for (index, entry) in (0u32..).zip(&entries) {
+      let mut time = when_text(entry.at);
+      if entry.held {
+         time = format!("Held, it was due {}", logic::describe(entry.at, now(), offset));
+      }
+      let mut about = vec![
+         window::text(&label(entry.channel).await, TextStyle::Label)?,
+         window::text(&time, TextStyle::Muted)?,
+      ];
+      if !entry.content.is_empty() {
+         about.push(window::text(&logic::shown(&entry.content), TextStyle::Body)?);
+      }
+      let extras = extras(&entry.body);
+      if extras > 0 {
+         about.push(window::text(&with_files(extras), TextStyle::Muted)?);
+      }
+      about.push(window::row(Space::Sm, vec![
+         window::button(DELETE_ROW + index, "Delete", ButtonStyle::Danger)?,
+         window::button(SEND_ROW + index, "Send Now", ButtonStyle::Secondary)?,
+      ])?);
+      if index > 0 {
+         rows.push(window::divider()?);
+      }
+      rows.push(window::column(Space::Xs, about)?);
    }
-   out
+   let ids = entries.iter().map(|entry| entry.id).collect();
+   Ok((window::scroll(420, rows)?, ids))
+}
+
+fn with_files(count: usize) -> String {
+   if count == 1 { "With 1 file or sticker".to_owned() } else { format!("With {count} files or stickers") }
+}
+
+async fn open_view() -> Result<(), UiError> {
+   let (body, rows) = view_rows().await?;
+   let list = Area::new(body)?;
+   let root = window::tagged_column(VIEW, Space::Md, Vec::new())?;
+   root.insert(list.node(), None);
+   let mut buttons = vec![window::button(CLOSE, "Close", ButtonStyle::Secondary)?];
+   if !rows.is_empty() {
+      buttons.push(window::button(CLEAR, "Clear All", ButtonStyle::Danger)?);
+   }
+   let footer = window::row(Space::Sm, buttons)?;
+   let window = window::open("Scheduled Messages", DialogSize::Medium, &root, Some(&footer))?;
+   STATE.with_borrow_mut(|state| {
+      state.viewing = Some(Viewing { _window: window, list, rows });
+   });
+   Ok(())
+}
+
+/// Draws the list again when its window is open.
+async fn redraw_view() {
+   if STATE.with_borrow(|state| state.viewing.is_none()) {
+      return;
+   }
+   let Ok((body, rows)) = view_rows().await else {
+      return;
+   };
+   STATE.with_borrow_mut(|state| {
+      if let Some(viewing) = &mut state.viewing {
+         viewing.list.swap(body);
+         viewing.rows = rows;
+      }
+   });
+}
+
+/// The message on row `index` of the open list.
+fn viewed(index: u32) -> Option<u64> {
+   STATE.with_borrow(|state| state.viewing.as_ref()?.rows.get(index as usize).copied())
+}
+
+fn drop_entry(id: u64) -> Option<Entry> {
+   let gone = find(id)?;
+   take_phantom(&gone);
+   STATE.with_borrow_mut(|state| state.entries.retain(|entry| entry.id != id));
+   save();
+   Some(gone)
+}
+
+fn clear_all() {
+   let gone = STATE.with_borrow(|state| state.entries.clone());
+   for entry in &gone {
+      take_phantom(entry);
+   }
+   STATE.with_borrow_mut(|state| state.entries.clear());
+   save();
 }
 
 async fn remove(which: &str) -> String {
@@ -664,19 +1016,14 @@ async fn remove(which: &str) -> String {
       if choose(Some("Remove every scheduled message?".to_owned()), Some(asked), rows).await != Some(0) {
          return "Kept them all".to_owned();
       }
-      STATE.with_borrow_mut(|state| state.entries.clear());
-      save();
+      clear_all();
       return format!("Removed all {count}");
    }
    let id = match pick(which) {
       Ok(id) => id,
       Err(why) => return why,
    };
-   let gone = STATE.with_borrow_mut(|state| {
-      let at = state.entries.iter().position(|entry| entry.id == id)?;
-      Some(state.entries.remove(at))
-   });
-   save();
+   let gone = drop_entry(id);
    match gone {
       Some(entry) => format!("Removed. It said: {}", logic::preview(&entry.content, 200)),
       None => "That message is no longer waiting".to_owned(),
@@ -711,6 +1058,7 @@ fn reschedule(which: &str, when: &str) -> String {
       Some(Ok(())) => {
          state_sorted();
          save();
+         redraw_lines();
          start_ticking();
          format!("Moved to {}", when_text(at))
       },
@@ -730,53 +1078,168 @@ async fn send_now(which: &str) -> String {
    }
 }
 
-/// Offers the preset times for a message held back by schedule mode.
-async fn offer(pending_id: u64) {
-   let Some(pending) = STATE.with_borrow_mut(|state| state.pending.remove(&pending_id)) else {
-      return;
-   };
-   let options = Options::load();
+/// The preset times that can be read, with when each one is.
+fn quick_times(options: &Options) -> Vec<(String, u64)> {
    let now = now();
-   let times: Vec<(String, u64)> = logic::presets(&options.presets)
+   logic::presets(&options.presets)
       .into_iter()
       .filter_map(|preset| {
          let at = logic::when(&preset, now, &options.rules(), offset).ok()?;
          Some((preset, at))
       })
-      .collect();
-   let mut rows: Vec<Row> = times
-      .iter()
-      .map(|(preset, at)| {
-         Row {
-            label:  format!("{preset} ({})", logic::describe(*at, now, offset)),
-            icon:   None,
-            danger: false,
-         }
+      .collect()
+}
+
+fn draw_form(asking: &FormState<'_>) -> Result<Node, UiError> {
+   let mut parts = vec![
+      window::text(&format!("Scheduling for: {}", asking.to), TextStyle::Body)?,
+      window::text("Schedule Type", TextStyle::Label)?,
+      window::row(Space::Sm, vec![
+         window::pick(BY_DELAY, "Delay", !asking.by_time)?,
+         window::pick(BY_TIME, "Specific Time", asking.by_time)?,
+      ])?,
+   ];
+   if asking.by_time {
+      parts.push(window::text("Date & Time", TextStyle::Label)?);
+      parts.push(window::input(TIME, asking.time, "tomorrow 9am, or 2026-12-25 18:30", false)?);
+   } else {
+      parts.push(window::text("Delay (minutes)", TextStyle::Label)?);
+      parts.push(window::input(DELAY, asking.delay, "5", false)?);
+   }
+   let times = quick_times(&Options::load());
+   if !times.is_empty() {
+      let now = now();
+      let labels: Vec<(String, String)> = times
+         .into_iter()
+         .map(|(preset, at)| {
+            let label = format!("{preset} ({})", logic::describe(at, now, offset));
+            (preset, label)
+         })
+         .collect();
+      let mut entries = vec![("", "Use the time above")];
+      entries.extend(labels.iter().map(|(preset, label)| (preset.as_str(), label.as_str())));
+      parts.push(window::text("Or a time you use often", TextStyle::Label)?);
+      parts.push(window::select(PRESET, &entries, "")?);
+   }
+   if !asking.error.is_empty() {
+      parts.push(window::coloured(asking.error, TextStyle::Body, RED)?);
+   }
+   window::column(Space::Sm, parts)
+}
+
+/// What the window's form is drawn from.
+struct FormState<'a> {
+   to:      &'a str,
+   by_time: bool,
+   delay:   &'a str,
+   time:    &'a str,
+   error:   &'a str,
+}
+
+/// Asks when to send a message held back by schedule mode.
+async fn offer(pending: Pending) -> Result<(), UiError> {
+   let to = label(pending.channel).await;
+   let delay = "5".to_owned();
+   let form = Area::new(draw_form(&FormState {
+      to:      &to,
+      by_time: false,
+      delay:   &delay,
+      time:    "",
+      error:   "",
+   })?)?;
+   let root = window::tagged_column(WINDOW, Space::Md, Vec::new())?;
+   root.insert(form.node(), None);
+   let footer = window::row(Space::Sm, vec![
+      window::button(CANCEL, "Cancel", ButtonStyle::Secondary)?,
+      window::button(CONFIRM, "Schedule", ButtonStyle::Primary)?,
+   ])?;
+   let window = window::open("Schedule Message", DialogSize::Small, &root, Some(&footer))?;
+   let earlier = STATE.with_borrow_mut(|state| {
+      state.asking.replace(Asking {
+         _window: window,
+         form,
+         pending,
+         to,
+         by_time: false,
+         delay,
+         time: String::new(),
+         error: String::new(),
       })
-      .collect();
-   rows.push(Row { label: "Don't schedule it".to_owned(), icon: None, danger: false });
-   let picked = choose(Some("Send this message when?".to_owned()), None, rows).await;
-   let chosen = picked.and_then(|index| times.get(index as usize));
-   let Some((_, at)) = chosen else {
-      put_back(&pending);
+   });
+   if let Some(earlier) = earlier {
+      put_back(&earlier.pending);
+   }
+   Ok(())
+}
+
+/// Changes the open window, then draws its form again.
+fn edit_form(edit: impl FnOnce(&mut Asking)) {
+   STATE.with_borrow_mut(|state| {
+      let Some(asking) = &mut state.asking else {
+         return;
+      };
+      edit(asking);
+      let drawn = draw_form(&FormState {
+         to:      &asking.to,
+         by_time: asking.by_time,
+         delay:   &asking.delay,
+         time:    &asking.time,
+         error:   &asking.error,
+      });
+      match drawn {
+         Ok(body) => asking.form.swap(body),
+         Err(err) => write(Level::Warn, &format!("drawing the window: {}", err.name())),
+      }
+   });
+}
+
+/// Keeps what is typed without drawing the form again, so the typing cursor stays put.
+fn typed(edit: impl FnOnce(&mut Asking)) {
+   STATE.with_borrow_mut(|state| {
+      if let Some(asking) = &mut state.asking {
+         edit(asking);
+      }
+   });
+}
+
+/// Schedules the window's message for `preset`, or for what its boxes say.
+fn confirm(preset: Option<&str>) {
+   let Some((pending, by_time, delay, time)) = STATE.with_borrow(|state| {
+      let asking = state.asking.as_ref()?;
+      Some((asking.pending.clone(), asking.by_time, asking.delay.clone(), asking.time.clone()))
+   }) else {
       return;
    };
-   match schedule(pending.channel, pending.text.clone(), *at) {
-      Ok(note) => {
-         toast(&note);
-         if !options.stay_on {
-            set_mode(false, false);
-         }
+   let rules = Options::load().rules();
+   let now = now();
+   let at = match preset {
+      Some(preset) => logic::when(preset, now, &rules, offset),
+      None if by_time => logic::when(&time, now, &rules, offset),
+      None => logic::delay(&delay)
+         .map(|ms| now.saturating_add(ms))
+         .ok_or_else(|| "Please enter a valid delay (minimum 1 minute)".to_owned()),
+   };
+   match at.and_then(|at| schedule(&pending, at)) {
+      Ok(_) => {
+         drop(STATE.with_borrow_mut(|state| state.asking.take()));
+         toast("Message scheduled!");
       },
-      Err(why) => {
-         toast(&why);
-         put_back(&pending);
-      },
+      Err(why) => edit_form(|asking| asking.error = why),
+   }
+}
+
+/// Closes the window without scheduling.
+fn cancel() {
+   if let Some(asking) = STATE.with_borrow_mut(|state| state.asking.take()) {
+      put_back(&asking.pending);
    }
 }
 
 /// Hands back a message that was not scheduled, so its text is never lost.
 fn put_back(pending: &Pending) {
+   if pending.text.is_empty() {
+      return;
+   }
    let here = current_place().channel == Some(pending.channel);
    if here && insert_composer(&pending.text).is_ok() {
       return;
@@ -822,11 +1285,10 @@ fn catch_up(options: &Options) {
 struct ScheduledMessages;
 
 #[sunbird_sdk::plugin(
-   tags: Hook,
    settings: Options,
-   grants: [messages, discord_read, discord_write],
+   grants: [messages, discord_read, discord_write, gateway, rewrite],
    description: "Write a message now and have it sent later, from the clock button or /schedule",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "HaloCord (from Equicord's ScheduledMessages by mmeta and prism)",
    enabled: false,
 )]
@@ -835,8 +1297,17 @@ impl Plugin for ScheduledMessages {
       let options = Options::load();
       STATE.with_borrow_mut(|state| {
          state.entries = load();
-         state.send = Some(hook_send(Hook::Send.into()));
+         let reactions = Route {
+            method:   None,
+            endpoint: Api::Reaction.into(),
+         };
+         state.hooks = vec![intercept_requests(REACTIONS, &reactions)];
+         state.line = decorate(LINE, Decoration::MessageContent.name(), 0)
+            .inspect_err(|err| write(Level::Info, &format!("no line in chat: {}", err.name())))
+            .ok();
       });
+      hold::start(SENDS, CREATED)?;
+      defer(PHANTOMS, 0);
       catch_up(&options);
       sync_button(options.show_button);
       sync_shortcut(&options.shortcut_key);
@@ -845,56 +1316,179 @@ impl Plugin for ScheduledMessages {
       Ok(())
    }
 
-   fn send(_tag: Hook, text: String, place: Place) -> messages_handler::Verdict {
-      let Some(channel) = place.channel else {
-         return messages_handler::Verdict::Keep;
+   fn discord_request(tag: u32, request: Request, body: &Body) -> RequestVerdict {
+      if tag == REACTIONS {
+         let (Some(message), Some(emoji)) = (request.message, logic::reaction(&request.path)) else {
+            return RequestVerdict::Keep;
+         };
+         let ours = STATE.with_borrow_mut(|state| {
+            let Some(entry) = state.entries.iter_mut().find(|entry| entry.phantom == message)
+            else {
+               return false;
+            };
+            entry.reactions.retain(|had| had != emoji);
+            if request.method == Method::Put {
+               entry.reactions.push(emoji.to_owned());
+            }
+            true
+         });
+         if ours {
+            save();
+         }
+         // Discord never gets it: the copy is marked as being on this device only.
+         return RequestVerdict::Keep;
+      }
+      if tag != SENDS || !STATE.with_borrow(|state| state.mode) {
+         return RequestVerdict::Keep;
+      }
+      let (Some(channel), Some(json)) = (request.channel, body.json()) else {
+         return RequestVerdict::Keep;
       };
-      if text.trim().is_empty() || !STATE.with_borrow(|state| state.mode) {
-         return messages_handler::Verdict::Keep;
+      let text = json.get("content").and_then(|text| text.text()).unwrap_or_default();
+      let body = json.to_text();
+      if text.trim().is_empty() && extras(&body) == 0 {
+         return RequestVerdict::Keep;
       }
       let id = NEXT_PENDING.get() + 1;
       NEXT_PENDING.set(id);
-      STATE.with_borrow_mut(|state| state.pending.insert(id, Pending { channel, text }));
-      defer(Hook::Pick.into(), id);
-      messages_handler::Verdict::Drop
+      STATE.with_borrow_mut(|state| {
+         state.pending.insert(id, Pending { channel, guild: request.guild, text, body });
+      });
+      if !Options::load().stay_on {
+         set_mode(false, false);
+      }
+      hold::swallow(channel, &json);
+      defer(PICK, id);
+      RequestVerdict::Drop
    }
 
-   async fn deferred(tag: Hook, id: u64) {
+   async fn gateway_event(tag: u32, payload: &Payload) {
+      if tag == CREATED {
+         hold::created(payload);
+      }
+   }
+
+   fn render(_tag: u32, id: u64) -> Option<Rendered> {
+      STATE.with_borrow(|state| {
+         let entry = state.entries.iter().find(|entry| entry.phantom == id)?;
+         let now = now();
+         let mut text = if entry.held {
+            "Held. Send or remove it from /scheduled".to_owned()
+         } else {
+            format!(
+               "Scheduled for {}{}",
+               logic::describe(entry.at, now, offset),
+               logic::remaining(entry.at, now)
+            )
+         };
+         let extras = extras(&entry.body);
+         if extras > 0 {
+            text.push_str(&format!(". {}", with_files(extras)));
+         }
+         Some(Rendered {
+            pieces: vec![Piece { text, color: None, icons: Vec::new() }],
+            tint:   Some(FADED),
+         })
+      })
+   }
+
+   async fn deferred(tag: u32, id: u64) {
       match tag {
-         Hook::Pick => offer(id).await,
-         Hook::Tick => tick(id).await,
+         PICK => {
+            let pending = STATE.with_borrow_mut(|state| state.pending.remove(&id));
+            if let Some(pending) = pending
+               && let Err(err) = offer(pending.clone()).await
+            {
+               write(Level::Warn, &format!("opening the window: {}", err.name()));
+               put_back(&pending);
+            }
+         },
+         PHANTOMS if id == 0 => {
+            for _ in 0..SIGN_IN_TRIES {
+               if current_user().is_some() {
+                  break;
+               }
+               sleep(logic::SECOND as u32).await;
+            }
+            sync_phantoms().await;
+         },
+         PHANTOMS => show_phantom(id).await,
+         TICK_LOOP => tick(id).await,
          _ => {},
       }
    }
 
-   async fn command_with(tag: Hook, arguments: Vec<Argument>, place: Place) -> Outcome {
+   async fn command_with(tag: u32, arguments: Vec<Argument>, place: Place) -> Outcome {
       let reply = match tag {
-         Hook::Schedule => {
+         SCHEDULE => {
             let Some(channel) = place.channel else {
                return Outcome::Reply("Open a channel first".to_owned());
             };
             let options = Options::load();
             match logic::when(&argument(&arguments, "when"), now(), &options.rules(), offset) {
-               Ok(at) => schedule(channel, argument(&arguments, "message"), at).unwrap_or_else(|why| why),
+               Ok(at) => {
+                  let pending = Pending {
+                     channel,
+                     guild: place.guild,
+                     text: argument(&arguments, "message"),
+                     body: String::new(),
+                  };
+                  schedule(&pending, at).unwrap_or_else(|why| why)
+               },
                Err(why) => why,
             }
          },
-         Hook::List => listing().await,
-         Hook::Remove => remove(&argument(&arguments, "which")).await,
-         Hook::Reschedule => reschedule(&argument(&arguments, "which"), &argument(&arguments, "when")),
-         Hook::SendNow => send_now(&argument(&arguments, "which")).await,
+         LIST => match open_view().await {
+            Ok(()) => return Outcome::None,
+            Err(err) => format!("Could not open the list: {}", err.name()),
+         },
+         REMOVE => remove(&argument(&arguments, "which")).await,
+         RESCHEDULE => reschedule(&argument(&arguments, "which"), &argument(&arguments, "when")),
+         SEND_NOW => send_now(&argument(&arguments, "which")).await,
          _ => return Outcome::None,
       };
       Outcome::Reply(reply)
    }
 
-   async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
-      if !matches!(event, ui_handler::Event::Press) {
-         return;
-      }
-      if matches!(tag, Hook::Button | Hook::Shortcut) {
-         let on = !STATE.with_borrow(|state| state.mode);
-         set_mode(on, true);
+   async fn ui_event(tag: u32, event: Press, _place: Place) {
+      match (tag, event) {
+         (BUTTON | SHORTCUT, Press::Press) => {
+            let on = !STATE.with_borrow(|state| state.mode);
+            set_mode(on, tag == SHORTCUT);
+         },
+         (BY_DELAY | BY_TIME, Press::Press) => edit_form(|asking| {
+            asking.by_time = tag == BY_TIME;
+            asking.error.clear();
+         }),
+         (DELAY, Press::Input(text)) => typed(|asking| asking.delay = text),
+         (TIME, Press::Input(text)) => typed(|asking| asking.time = text),
+         (PRESET, Press::Input(preset)) if !preset.is_empty() => confirm(Some(&preset)),
+         (CONFIRM, Press::Press) | (DELAY | TIME, Press::Submit(_)) => confirm(None),
+         (CANCEL, Press::Press) | (WINDOW, Press::Dismissed) => cancel(),
+         (CLOSE, Press::Press) | (VIEW, Press::Dismissed) => {
+            drop(STATE.with_borrow_mut(|state| state.viewing.take()));
+         },
+         (CLEAR, Press::Press) => {
+            clear_all();
+            redraw_view().await;
+            toast("All scheduled messages cleared");
+         },
+         (SEND_ROW.., Press::Press) => {
+            if let Some(id) = viewed(tag - SEND_ROW)
+               && let Err(why) = deliver(id, &Options::load()).await
+            {
+               toast(&format!("Failed to send scheduled message: {why}"));
+               redraw_view().await;
+            }
+         },
+         (DELETE_ROW.., Press::Press) => {
+            if let Some(id) = viewed(tag - DELETE_ROW) {
+               drop_entry(id);
+               redraw_view().await;
+               toast("Scheduled message removed");
+            }
+         },
+         _ => {},
       }
    }
 
@@ -903,6 +1497,7 @@ impl Plugin for ScheduledMessages {
          OptionsKey::ShowButton => sync_button(options.show_button),
          OptionsKey::ShortcutKey => sync_shortcut(&options.shortcut_key),
          OptionsKey::Commands => sync_commands(options.commands),
+         OptionsKey::ShowPhantoms => sync_phantoms().await,
          OptionsKey::CheckSeconds => {
             stop_ticking();
             start_ticking();

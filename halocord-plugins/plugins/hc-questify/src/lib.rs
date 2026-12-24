@@ -62,6 +62,7 @@ use sunbird::plugin::{
       Button,
       ButtonStyle,
       Checkbox,
+      Choice as Row,
       Component,
       Dialog,
       DialogSize,
@@ -73,6 +74,8 @@ use sunbird::plugin::{
       Text,
       TextStyle,
       UiError,
+      choose,
+      copy,
       open_dialog,
       toast,
    },
@@ -228,6 +231,18 @@ fn page() -> Vec<Spec> {
          "resetIgnored",
          "Reset Ignored List",
          "Stops ignoring every quest",
+         SettingKind::Button(None),
+      ),
+      spec(
+         "fetchQuests",
+         "Fetch Quests",
+         "Asks Discord for your quests now and says how many you have not claimed",
+         SettingKind::Button(None),
+      ),
+      spec(
+         "copyQuestId",
+         "Copy Quest ID",
+         "Pick a quest to copy its id",
          SettingKind::Button(None),
       ),
    ]
@@ -415,13 +430,64 @@ fn sync_row() {
    }
 }
 
+/// Asks Discord for the quests again. False when it gave no list.
+async fn fetch_quests() -> bool {
+   let reply = get("/quests/@me".to_owned()).await.ok();
+   let answer = reply
+      .filter(|reply| (200..300).contains(&reply.status))
+      .and_then(|reply| Value::parse(&reply.body));
+   let Some(list) = answer.and_then(|answer| answer.get("quests")) else {
+      return false;
+   };
+   SEEN.set(list.items().iter().filter_map(read).collect());
+   true
+}
+
+/// Says how many quests wait to be claimed, leaving out the ignored ones.
+async fn fetch_and_tell() {
+   if !fetch_quests().await {
+      toast("Couldn't fetch your quests");
+      return;
+   }
+   let (ignored, time) = (ignored(), iso_time(now()));
+   let open = SEEN.with_borrow(|seen| {
+      seen
+         .iter()
+         .filter(|quest| {
+            matches!(logic::status(&quest.card, &ignored, &time), Status::Unclaimed)
+         })
+         .count()
+   });
+   toast(&match open {
+      0 => "You have no unclaimed quests".to_owned(),
+      1 => "You have 1 unclaimed quest".to_owned(),
+      _ => format!("You have {open} unclaimed quests"),
+   });
+}
+
+async fn copy_quest_id() {
+   let quests: Vec<(u64, String)> = SEEN
+      .with_borrow(|seen| seen.iter().map(|quest| (quest.card.id, quest.name.clone())).collect());
+   let rows = quests
+      .iter()
+      .map(|(_, name)| Row {
+         label:  name.clone(),
+         icon:   None,
+         danger: false,
+      })
+      .collect();
+   let picked = choose(Some("Copy Quest ID".to_owned()), None, rows).await;
+   let quest = picked.and_then(|at| usize::try_from(at).ok()).and_then(|at| quests.get(at));
+   if let Some((id, _)) = quest {
+      copy(&id.to_string());
+      toast("Quest ID copied");
+   }
+}
+
 /// The quests last seen, asked for once if the page has not loaded yet.
 async fn known() -> bool {
    if SEEN.with_borrow(Vec::is_empty) {
-      let answer = get("/quests/@me".to_owned()).await.ok().and_then(|reply| Value::parse(&reply.body));
-      if let Some(list) = answer.and_then(|answer| answer.get("quests")) {
-         SEEN.set(list.items().iter().filter_map(read).collect());
-      }
+      fetch_quests().await;
    }
    let any = SEEN.with_borrow(|seen| !seen.is_empty());
    if !any {
@@ -508,7 +574,7 @@ struct Questify;
    grants: [discord_read, discord_write],
    enabled: false,
    description: "Sort, colour and hide quests on the Quests page, and hide quest promos",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for Questify {
@@ -563,6 +629,8 @@ impl Plugin for Questify {
             save_ignored(&all);
             toast(RELOAD);
          },
+         "fetchQuests" => fetch_and_tell().await,
+         "copyQuestId" if known().await => copy_quest_id().await,
          "resetIgnored" => {
             save_ignored(&[]);
             toast(RELOAD);

@@ -271,7 +271,7 @@ struct AudiobookShelfRpc;
    tags: Hook,
    grants: [http, discord_write],
    description: "Shows the book you are listening to on AudioBookShelf as a listening activity",
-   version: "0.1.1",
+   version: "0.2.0",
    author: "vmohammad",
    enabled: false,
    warning: "Shows the book you are listening to, to everyone who can see your activity",

@@ -1,0 +1,21 @@
+# Open gaps per port, written by `cargo hcs parity --write`. A number may only go down.
+hc-declutter	8
+hc-equitweaks	17
+hc-fast-delete-channels	4
+hc-halo-pin-dms	5
+hc-halo-stream-proof	11
+hc-hide-soap	2
+hc-ignore-activities	1
+hc-message-click-actions	4
+hc-message-link-embeds	3
+hc-more-commands	8
+hc-native-translate	3
+hc-panel-layout	26
+hc-profile-sets	6
+hc-search-utility	18
+hc-server-diff	22
+hc-silent-typing	6
+hc-typing-friends	4
+hc-user-notes	12
+hc-v-analyzer	41
+hc-who-reacted	4

@@ -8,6 +8,7 @@ use std::{
 use exports::sunbird::plugin::ui_handler::Event as UiEvent;
 use logic::{
    Activity,
+   Bridge,
    Line,
    Pacer,
    Source,
@@ -65,7 +66,7 @@ use sunbird_sdk::Slot;
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
 enum Player {
-   #[choice(value = "auto", label = "Whichever is playing (Dopamine, Spotify, TIDAL)")]
+   #[choice(value = "auto", label = "Whichever is playing (Dopamine, TIDAL, Spotify)")]
    Auto,
    #[choice(value = "dopamine", label = "Dopamine")]
    Dopamine,
@@ -100,6 +101,13 @@ struct Options {
       default = "826521040275636325"
    )]
    dopamine_app_id:        String,
+   #[setting(
+      key = "dopamineBridgePort",
+      title = "Dopamine bridge port",
+      description = "The local port a patched Dopamine answers on (its DOPAMINE_DISCORD_PORT)",
+      default = 35499.0
+   )]
+   dopamine_bridge_port:   f64,
    #[setting(
       key = "dopamineCovers",
       title = "Album covers",
@@ -179,6 +187,7 @@ enum Hook {
    Run,
    Save,
    Cover,
+   Bridge,
    Toggle,
    Earlier,
    Later,
@@ -203,6 +212,11 @@ const TRIES: u32 = 3;
 const PAUSE_KEEP_MS: u64 = 30 * 60_000;
 /// The farthest a timing nudge goes either way.
 const DELAY_LIMIT: i64 = 60_000;
+/// How often the Dopamine bridge is asked what plays, and how long its last answer counts.
+const BRIDGE_MS: u32 = 3000;
+const BRIDGE_KEEP_MS: u64 = 5000;
+/// A song start that moved less than this is the same start read twice.
+const SEEK_MS: u64 = 500;
 /// Sent to LrcLib and iTunes, which ask clients to name themselves.
 const AGENT: &str = "lyrics-status-plugin/0.1";
 
@@ -226,6 +240,10 @@ struct State {
    /// Bumped on every song change or stop; a timer for an older one ends itself.
    generation: u64,
    track:      Option<Track>,
+   /// What Discord last said the account is doing.
+   activities: Vec<Activity>,
+   /// What the Dopamine bridge last said, and when.
+   bridge:     Option<(Bridge, u64)>,
    /// The song that stopped, and how far it had played, so a resume carries on.
    paused:     Option<(String, u64, u64)>,
    lyrics:     HashMap<String, Vec<Line>>,
@@ -458,7 +476,7 @@ fn follow(found: Option<Activity>) {
       if let Some(track) = state.track.as_mut().filter(|t| t.key == key) {
          // The same song: a seek moves its start.
          if let Some(start) = found.start
-            && start != track.started
+            && start.abs_diff(track.started) > SEEK_MS
          {
             track.started = start;
             track.end = found.end;
@@ -507,6 +525,61 @@ fn follow(found: Option<Activity>) {
       defer(Hook::Run.into(), generation);
    }
    STATE.with_borrow_mut(draw);
+}
+
+/// Picks the song to follow out of the bridge and Discord's own activities.
+fn choose_song() {
+   let options = Options::load();
+   let dopamine = options.dopamine_app_id.trim().parse().ok();
+   let found = STATE.with_borrow(|state| {
+      let bridge = state.bridge.as_ref().map(|(bridge, _)| bridge);
+      logic::choose(&state.activities, bridge, source(options.source), dopamine)
+   });
+   follow(found);
+}
+
+/// What a patched Dopamine says it plays, or none when nothing answers.
+async fn ask_bridge() -> Option<Option<Bridge>> {
+   let port = logic::port(Options::load().dopamine_bridge_port);
+   let request = Request {
+      method:  Method::Get,
+      url:     format!("http://127.0.0.1:{port}/current"),
+      headers: Vec::new(),
+      body:    None,
+   };
+   let response = fetch(request).await.ok().filter(|response| response.status == 200)?;
+   let json = Value::parse(&String::from_utf8_lossy(&response.body))?;
+   let text = |key: &str| json.get(key).and_then(|v| v.text()).unwrap_or_default();
+   let bridge = Bridge {
+      title:   text("title"),
+      artists: text("artists"),
+      playing: json.get("playing").and_then(|v| v.boolean()).unwrap_or(false),
+      start:   json.get("startTime").and_then(|v| v.number()).map_or(0, logic::millis),
+   };
+   Some((!bridge.title.is_empty() && !bridge.artists.is_empty()).then_some(bridge))
+}
+
+/// Keeps asking the bridge, and picks again when its answer changed.
+async fn watch_bridge() {
+   loop {
+      if matches!(Options::load().source, Player::Auto | Player::Dopamine) {
+         let answer = ask_bridge().await;
+         let now = now();
+         let changed = STATE.with_borrow_mut(|state| {
+            let before = state.bridge.as_ref().map(|(bridge, _)| bridge.clone());
+            let fresh = |(_, at): &(Bridge, u64)| now.saturating_sub(*at) < BRIDGE_KEEP_MS;
+            state.bridge = match answer {
+               Some(bridge) => bridge.map(|bridge| (bridge, now)),
+               None => state.bridge.take().filter(fresh),
+            };
+            state.bridge.as_ref().map(|(bridge, _)| bridge) != before.as_ref()
+         });
+         if changed {
+            choose_song();
+         }
+      }
+      sleep(BRIDGE_MS).await;
+   }
 }
 
 async fn get_text(url: String) -> Result<(u16, String), String> {
@@ -845,8 +918,8 @@ struct LyricsStatus;
    grants: [gateway, http, discord_read, discord_write],
    enabled: false,
    warning: "Changes your custom status every few seconds while music plays",
-   description: "Shows the line of the song you are playing in Dopamine, Spotify or TIDAL as your custom status, with synced lyrics from LrcLib",
-   version: "0.1.1",
+   description: "Shows the line of the song you are playing in Dopamine, TIDAL or Spotify as your custom status, with synced lyrics from LrcLib",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for LyricsStatus {
@@ -869,14 +942,14 @@ impl Plugin for LyricsStatus {
          state.wrote = storage::get("wrote").is_some();
          place_button(state);
       });
+      defer(Hook::Bridge.into(), 0);
       Ok(())
    }
 
    async fn gateway_event(_tag: Hook, payload: &Payload) {
-      let options = Options::load();
-      let dopamine = options.dopamine_app_id.trim().parse().ok();
-      let found = logic::pick(&activities(&payload.json()), source(options.source), dopamine).cloned();
-      follow(found);
+      let list = activities(&payload.json());
+      STATE.with_borrow_mut(|state| state.activities = list);
+      choose_song();
    }
 
    async fn deferred(tag: Hook, id: u64) {
@@ -885,6 +958,7 @@ impl Plugin for LyricsStatus {
          Hook::Run => run(id).await,
          Hook::Save => save().await,
          Hook::Cover => find_cover().await,
+         Hook::Bridge => watch_bridge().await,
          Hook::Sessions | Hook::Toggle | Hook::Earlier | Hook::Later | Hook::Switch => {},
       }
    }
@@ -912,12 +986,15 @@ impl Plugin for LyricsStatus {
          place_button(state);
          draw(state);
       });
+      choose_song();
    }
 
    async fn account_switched(_user: u64) {
       STATE.with_borrow_mut(|state| {
          state.generation += 1;
          state.track = None;
+         state.activities.clear();
+         state.bridge = None;
          state.paused = None;
          state.want = None;
          state.sent = None;

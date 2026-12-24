@@ -1,0 +1,1 @@
+- **Fake Perm 0.3.0:** has the original's Roles, Add a role and Move to menus with the server's real roles and voice channels. Its boxes name the person, and use a proper pick list, length bar and drop-down.

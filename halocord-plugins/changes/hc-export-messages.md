@@ -1,0 +1,1 @@
+- **Export Messages 0.2.0:** the row has its icon, and a notification says where the message was saved.

@@ -1,0 +1,3 @@
+renamed	delay	pollSeconds
+renamed	shouldCalculateTimestamps	timestamps
+renamed	showArtwork	artwork

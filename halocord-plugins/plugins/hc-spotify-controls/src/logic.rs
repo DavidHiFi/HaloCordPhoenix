@@ -115,9 +115,28 @@ pub fn progress(position: u64, length: u64) -> f32 {
    }
 }
 
+/// Where the volume slider was dragged to.
+#[expect(
+   clippy::cast_possible_truncation,
+   clippy::cast_sign_loss,
+   reason = "clamped"
+)]
+pub fn volume(value: &str) -> Option<u32> {
+   let level: f32 = value.trim().parse().ok()?;
+   level.is_finite().then(|| level.round().clamp(0.0, 100.0) as u32)
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn reads_the_volume_slider() {
+      assert_eq!(volume("49.6"), Some(50));
+      assert_eq!(volume("140"), Some(100));
+      assert_eq!(volume("NaN"), None);
+      assert_eq!(volume("loud"), None);
+   }
 
    #[test]
    fn repeat_cycles() {

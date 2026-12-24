@@ -1,219 +1,126 @@
-//! Role Colour Everywhere: colour whole messages by the author's top role.
-//!
-//! Ported from Vencord's RoleColorEverywhere, the colour-whole-messages half
-//! (its `colorChatMessages` and `messageSaturation` settings). The plugin
-//! remembers each message's author colour from the member roles Discord sends
-//! with it and the guild's role list in the client cache, then tints the
-//! message text at the chosen strength. Recolouring names and mentions needs
-//! a host hook Sunbird does not have yet (new:name-recolor), so those settings
-//! are not offered here.
+//! Role Colour Everywhere (Vencord's RoleColorEverywhere): people's top role colour in more
+//! places. Message text takes it at the strength you pick, and voice channels show it as a dot.
 
-mod logic;
+#[path = "../../shared/role_colour.rs"]
+mod role_colour;
 
-use std::{
-   cell::RefCell,
-   collections::{
-      HashMap,
-      VecDeque,
-   },
+use std::cell::RefCell;
+
+use hcs_logic::roles::{
+   alpha,
+   argb,
 };
-
+use role_colour::Heard;
 use sunbird::plugin::{
-   discord::{
-      Interceptor,
-      Method,
-      Request,
-      Route,
-      observe,
-   },
-   entities::Body,
    gateway::{
-      Filter,
       Payload,
       Subscription,
-      subscribe,
    },
-   json::Value,
-   stores::{
-      Cell,
-      sql,
-   },
+   host::defer,
+   stores::drawn_message,
+   types::Place,
    ui::{
       Decorator,
+      Glyph,
+      GlyphArt,
+      Piece,
       Rendered,
       decorate,
    },
 };
 use sunbird_sdk::Decoration;
 
-/// Messages remembered, newest last.
-const KEPT: usize = 5000;
-/// Channel key suffix lookup: `guild:channel`, both padded to 20 digits.
-const CHANNEL_GUILD: &str = "SELECT k FROM channels WHERE k LIKE ?1 LIMIT 1";
-/// One guild's roles as JSON.
-const GUILD_ROLES: &str = "SELECT json_extract(CAST(v AS TEXT), '$.roles') FROM guilds WHERE k = ?1";
+const DOT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5" fill="currentColor"/></svg>"#;
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
+      key = "voiceUsers",
+      title = "Voice Users",
+      description = "Show role colors in the voice chat user list, as a dot after each name",
+      default = true
+   )]
+   voice:      bool,
+   #[setting(
       key = "colorChatMessages",
-      title = "Colour whole messages",
-      description = "Colour each message's text by its author's top role colour",
+      title = "Color Chat Messages",
+      description = "Color chat messages based on the author's role color",
       default = false
    )]
-   colour_messages: bool,
+   messages:   bool,
    #[setting(
       key = "messageSaturation",
-      title = "Colour strength (%)",
-      description = "How strong the message colour is, 0 to 100. 0 turns the colour off",
+      title = "Message Saturation",
+      description = "Intensity of message coloring, 0 to 100",
       default = 30.0
    )]
-   saturation:      f64,
+   saturation: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
-   Loaded,
-   Changed,
+   /// A message's text. The id is the message's.
    Text,
+   /// A name in a voice channel. The id is the person's.
+   Voice,
+   Roles,
 }
 
 #[derive(Default)]
 struct State {
-   /// Message id to its author's top role colour (0xRRGGBB).
-   colours:   HashMap<u64, u32>,
-   order:     VecDeque<u64>,
-   channels:  HashMap<u64, Option<u64>>,
-   roles:     HashMap<u64, Vec<(u64, u32, u64)>>,
-   decorator: Option<Decorator>,
-   hooks:     Vec<Interceptor>,
-   subs:      Vec<Subscription>,
+   text:   Option<Decorator>,
+   voice:  Option<Decorator>,
+   /// Held so the role changes keep coming.
+   _roles: Vec<Subscription>,
 }
 
 thread_local! {
    static STATE: RefCell<State> = RefCell::default();
 }
 
-fn cell_text(cell: Option<&Cell>) -> Option<String> {
-   match cell {
-      Some(Cell::Text(text)) => Some(text.clone()),
-      Some(Cell::Blob(bytes)) => String::from_utf8(bytes.clone()).ok(),
-      Some(Cell::Integer(n)) => Some(n.to_string()),
-      _ => None,
-   }
-}
-
-fn first_text(rows: &[Vec<Cell>]) -> Option<String> {
-   rows.first().and_then(|row| cell_text(row.first()))
-}
-
-/// The guild a channel belongs to, from the client cache. Cached either way.
-async fn guild_of(channel: u64) -> Option<u64> {
-   if let Some(guild) = STATE.with_borrow(|state| state.channels.get(&channel).copied()) {
-      return guild;
-   }
-   let like = format!("%:{}", logic::padded(channel));
-   let found = sql(CHANNEL_GUILD.to_owned(), vec![like]).await.ok();
-   let guild = found
-      .as_ref()
-      .and_then(|rows| first_text(&rows.rows))
-      .and_then(|key| key.split(':').next()?.trim_start_matches('0').parse::<u64>().ok())
-      .filter(|guild| *guild != 0);
-   STATE.with_borrow_mut(|state| {
-      state.channels.insert(channel, guild);
-   });
-   guild
-}
-
-/// A guild's roles as (id, colour, position), from the client cache.
-async fn roles_of(guild: u64) -> Vec<(u64, u32, u64)> {
-   if let Some(roles) = STATE.with_borrow(|state| state.roles.get(&guild).cloned()) {
-      return roles;
-   }
-   let mut roles = Vec::new();
-   if let Ok(found) = sql(GUILD_ROLES.to_owned(), vec![logic::padded(guild)]).await
-      && let Some(text) = first_text(&found.rows)
-      && let Some(list) = Value::parse(&text)
-   {
-      for role in list.items() {
-         let Some(id) = role.get("id").and_then(|id| id.unsigned()) else {
-            continue;
-         };
-         let colour = role
-            .get("colors")
-            .and_then(|colors| colors.get("primary_color").and_then(|c| c.unsigned()))
-            .or_else(|| role.get("color").and_then(|c| c.unsigned()))
-            .unwrap_or(0);
-         let colour32 = (colour & 0xFFFF_FFFF) as u32;
-         let position = role
-            .get("position")
-            .and_then(|p| p.unsigned())
-            .unwrap_or(0);
-         roles.push((id, colour32, position));
-      }
-   }
-   STATE.with_borrow_mut(|state| {
-      state.roles.insert(guild, roles.clone());
-   });
-   roles
-}
-
-/// Remembers `json`'s author colour under its message id.
-async fn record(json: &Value) {
-   let Some(id) = json.get("id").and_then(|id| id.unsigned()) else {
-      return;
-   };
-   let Some(member) = json.get("member") else { return };
-   let held: Vec<u64> = member
-      .get("roles")
-      .map(|roles| {
-         roles
-            .items()
-            .iter()
-            .filter_map(|role| role.unsigned())
-            .collect()
-      })
-      .unwrap_or_default();
-   if held.is_empty() {
-      return;
-   }
-   let guild = match json.get("guild_id").and_then(|guild| guild.unsigned()) {
-      Some(guild) => Some(guild),
-      None => match json.get("channel_id").and_then(|channel| channel.unsigned()) {
-         Some(channel) => guild_of(channel).await,
-         None => None,
-      },
-   };
-   let Some(guild) = guild else { return };
-   let roles = roles_of(guild).await;
-   let Some(colour) = logic::top_colour(&held, &roles) else {
-      return;
-   };
-   let changed = STATE.with_borrow_mut(|state| {
-      if state.colours.get(&id) == Some(&colour) {
-         return false;
-      }
-      if state.colours.insert(id, colour).is_none() {
-         state.order.push_back(id);
-         while state.order.len() > KEPT {
-            if let Some(oldest) = state.order.pop_front() {
-               state.colours.remove(&oldest);
-            }
-         }
-      }
-      true
-   });
-   if changed {
-      redraw(Some(id));
-   }
-}
-
-fn redraw(id: Option<u64>) {
+fn redraw_text(message: Option<u64>) {
    STATE.with_borrow(|state| {
-      if let Some(decorator) = &state.decorator {
-         decorator.invalidate(id);
+      if let Some(text) = &state.text {
+         text.invalidate(message);
       }
    });
+}
+
+fn redraw_voice(user: Option<u64>) {
+   STATE.with_borrow(|state| {
+      if let Some(voice) = &state.voice {
+         voice.invalidate(user);
+      }
+   });
+}
+
+/// Draws in the places the settings ask for, dropping the old drawings first.
+fn place(options: &Options) {
+   STATE.set(State::default());
+   // Discord builds without one of these places keep the other.
+   let draw = |on: bool, hook: Hook, place: Decoration| on.then(|| decorate(hook.into(), place.name(), 0).ok()).flatten();
+   let state = State {
+      text:   draw(options.messages, Hook::Text, Decoration::MessageText),
+      voice:  draw(options.voice, Hook::Voice, Decoration::VoiceUser),
+      _roles: if options.messages || options.voice { role_colour::watch(Hook::Roles.into()) } else { Vec::new() },
+   };
+   STATE.set(state);
+}
+
+/// Who wrote a message on screen and the server it is in. None in a private chat, or while the
+/// server is still being looked up.
+fn author(message: u64) -> Option<(u64, u64)> {
+   let drawn = drawn_message(message)?;
+   let guild = drawn.guild.or_else(|| role_colour::known_guild(drawn.channel).flatten())?;
+   Some((guild, drawn.author?))
+}
+
+/// The colour of `user`'s top role, asking for a look-up under `id` the first time.
+fn known(hook: Hook, id: u64, guild: u64, user: u64) -> Option<u32> {
+   role_colour::known(guild, user).unwrap_or_else(|| {
+      defer(hook.into(), id);
+      None
+   })
 }
 
 struct RoleColourEverywhere;
@@ -222,72 +129,102 @@ struct RoleColourEverywhere;
    platform: "desktop",
    settings: Options,
    tags: Hook,
-   grants: [gateway, discord_read],
-   description: "Colour whole messages by the author's top role colour, at the strength you pick",
-   version: "0.1.0",
+   grants: [gateway],
+   description: "Adds the top role color anywhere possible",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for RoleColourEverywhere {
    async fn init() -> Result<(), String> {
-      let get = |endpoint: sunbird_sdk::Api| Route {
-         method:   Some(Method::Get),
-         endpoint: endpoint.into(),
-      };
-      let hooks = vec![
-         observe(Hook::Loaded.into(), &get(sunbird_sdk::Api::Messages)),
-         observe(Hook::Loaded.into(), &get(sunbird_sdk::Api::Message)),
-      ];
-      let all = Filter {
-         channel: None,
-         guild:   None,
-         author:  None,
-      };
-      let subs = vec![
-         subscribe(Hook::Changed.into(), "MESSAGE_CREATE", all).map_err(|err| format!("{err:?}"))?,
-         subscribe(Hook::Changed.into(), "MESSAGE_UPDATE", all).map_err(|err| format!("{err:?}"))?,
-      ];
-      let decorator = decorate(Hook::Text.into(), Decoration::MessageText.name(), 0)
-         .map_err(|err| err.name().to_owned())?;
-      STATE.with_borrow_mut(|state| {
-         state.hooks = hooks;
-         state.subs = subs;
-         state.decorator = Some(decorator);
-      });
+      place(&Options::load());
+      role_colour::arrive().await;
+      redraw_voice(None);
       Ok(())
    }
 
-   async fn setting_changed(_key: OptionsKey, _options: Options) {
-      redraw(None);
-   }
-
-   async fn discord_response(_tag: Hook, _request: Request, status: u16, body: &Body) {
-      if !(200..300).contains(&status) {
-         return;
-      }
-      for message in body.messages() {
-         record(&message.json()).await;
+   async fn setting_changed(key: OptionsKey, options: Options) {
+      match key {
+         OptionsKey::Saturation => redraw_text(None),
+         OptionsKey::Voice | OptionsKey::Messages => place(&options),
       }
    }
 
-   async fn gateway_event(tag: Hook, payload: &Payload) {
-      if tag == Hook::Changed {
-         record(&payload.json()).await;
+   async fn place_changed(_place: Place) {
+      if role_colour::arrive().await {
+         redraw_voice(None);
       }
    }
 
-   fn render(_tag: Hook, id: u64) -> Option<Rendered> {
-      let options = Options::load();
-      if !options.colour_messages {
-         return None;
+   async fn gateway_event(_tag: Hook, payload: &Payload) {
+      match role_colour::heard(&payload.json()).await {
+         Heard::Nobody => {},
+         Heard::People(people) => {
+            redraw_text(None);
+            for user in people {
+               redraw_voice(Some(user));
+            }
+         },
+         Heard::Everyone => {
+            redraw_text(None);
+            redraw_voice(None);
+         },
       }
-      let strength = logic::alpha(options.saturation);
-      if strength == 0 {
-         return None;
+   }
+
+   async fn deferred(tag: Hook, id: u64) {
+      match tag {
+         Hook::Text => {
+            let Some(drawn) = drawn_message(id) else { return };
+            let guild = match drawn.guild {
+               Some(guild) => Some(guild),
+               None => role_colour::guild_of(drawn.channel).await,
+            };
+            if let (Some(guild), Some(user)) = (guild, drawn.author)
+               && role_colour::colour(guild, user).await.is_some()
+            {
+               redraw_text(Some(id));
+            }
+         },
+         Hook::Voice => {
+            if let Some(guild) = role_colour::here().and_then(|here| here.guild)
+               && role_colour::colour(guild, id).await.is_some()
+            {
+               redraw_voice(Some(id));
+            }
+         },
+         Hook::Roles => {},
       }
-      let rgb = STATE.with_borrow(|state| state.colours.get(&id).copied())?;
-      Some(Rendered {
-         pieces: Vec::new(),
-         tint:   Some(logic::argb(rgb, strength)),
-      })
+   }
+
+   fn render(tag: Hook, id: u64) -> Option<Rendered> {
+      match tag {
+         Hook::Text => {
+            let strength = alpha(Options::load().saturation);
+            if strength == 0 {
+               return None;
+            }
+            let Some((guild, user)) = author(id) else {
+               if drawn_message(id).is_some_and(|drawn| drawn.guild.is_none() && role_colour::known_guild(drawn.channel).is_none()) {
+                  defer(Hook::Text.into(), id);
+               }
+               return None;
+            };
+            let rgb = known(Hook::Text, id, guild, user)?;
+            Some(Rendered { pieces: Vec::new(), tint: Some(argb(rgb, strength)) })
+         },
+         Hook::Voice => {
+            let guild = role_colour::here()?.guild?;
+            let color = Some(argb(known(Hook::Voice, id, guild, id)?, 0xFF));
+            Some(Rendered {
+               pieces: vec![Piece {
+                  text: "●".to_owned(),
+                  color,
+                  icons: vec![Glyph { art: GlyphArt::Svg(DOT.to_owned()), color, uri: None }],
+               }],
+               tint:   None,
+            })
+         },
+         Hook::Roles => None,
+      }
    }
 }

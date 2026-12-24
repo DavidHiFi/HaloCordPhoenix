@@ -1,4 +1,143 @@
-//! The tracked list and the Google Translate address, kept free of the SDK.
+//! The languages, the tracked list and the Google Translate address, kept free of the SDK.
+
+/// Every language Google Translate takes, in the order the picker lists them.
+pub const LANGUAGES: &[(&str, &str)] = &[
+   ("af", "Afrikaans"),
+   ("sq", "Albanian"),
+   ("am", "Amharic"),
+   ("ar", "Arabic"),
+   ("hy", "Armenian"),
+   ("as", "Assamese"),
+   ("ay", "Aymara"),
+   ("az", "Azerbaijani"),
+   ("bm", "Bambara"),
+   ("eu", "Basque"),
+   ("be", "Belarusian"),
+   ("bn", "Bengali"),
+   ("bho", "Bhojpuri"),
+   ("bs", "Bosnian"),
+   ("bg", "Bulgarian"),
+   ("ca", "Catalan"),
+   ("ceb", "Cebuano"),
+   ("ny", "Chichewa"),
+   ("zh-CN", "Chinese (Simplified)"),
+   ("zh-TW", "Chinese (Traditional)"),
+   ("co", "Corsican"),
+   ("hr", "Croatian"),
+   ("cs", "Czech"),
+   ("da", "Danish"),
+   ("dv", "Dhivehi"),
+   ("doi", "Dogri"),
+   ("nl", "Dutch"),
+   ("en", "English"),
+   ("eo", "Esperanto"),
+   ("et", "Estonian"),
+   ("ee", "Ewe"),
+   ("tl", "Filipino"),
+   ("fi", "Finnish"),
+   ("fr", "French"),
+   ("fy", "Frisian"),
+   ("gl", "Galician"),
+   ("ka", "Georgian"),
+   ("de", "German"),
+   ("el", "Greek"),
+   ("gn", "Guarani"),
+   ("gu", "Gujarati"),
+   ("ht", "Haitian Creole"),
+   ("ha", "Hausa"),
+   ("haw", "Hawaiian"),
+   ("iw", "Hebrew"),
+   ("hi", "Hindi"),
+   ("hmn", "Hmong"),
+   ("hu", "Hungarian"),
+   ("is", "Icelandic"),
+   ("ig", "Igbo"),
+   ("ilo", "Ilocano"),
+   ("id", "Indonesian"),
+   ("ga", "Irish"),
+   ("it", "Italian"),
+   ("ja", "Japanese"),
+   ("jw", "Javanese"),
+   ("kn", "Kannada"),
+   ("kk", "Kazakh"),
+   ("km", "Khmer"),
+   ("rw", "Kinyarwanda"),
+   ("ko", "Korean"),
+   ("kri", "Krio"),
+   ("ku", "Kurdish"),
+   ("ky", "Kyrgyz"),
+   ("lo", "Lao"),
+   ("la", "Latin"),
+   ("lv", "Latvian"),
+   ("ln", "Lingala"),
+   ("lt", "Lithuanian"),
+   ("lg", "Luganda"),
+   ("lb", "Luxembourgish"),
+   ("mk", "Macedonian"),
+   ("mai", "Maithili"),
+   ("mg", "Malagasy"),
+   ("ms", "Malay"),
+   ("ml", "Malayalam"),
+   ("mt", "Maltese"),
+   ("mi", "Maori"),
+   ("mr", "Marathi"),
+   ("mn", "Mongolian"),
+   ("my", "Myanmar"),
+   ("ne", "Nepali"),
+   ("no", "Norwegian"),
+   ("or", "Odia"),
+   ("om", "Oromo"),
+   ("ps", "Pashto"),
+   ("fa", "Persian"),
+   ("pl", "Polish"),
+   ("pt", "Portuguese"),
+   ("pa", "Punjabi"),
+   ("qu", "Quechua"),
+   ("ro", "Romanian"),
+   ("ru", "Russian"),
+   ("sm", "Samoan"),
+   ("sa", "Sanskrit"),
+   ("gd", "Scots Gaelic"),
+   ("sr", "Serbian"),
+   ("st", "Sesotho"),
+   ("sn", "Shona"),
+   ("sd", "Sindhi"),
+   ("si", "Sinhala"),
+   ("sk", "Slovak"),
+   ("sl", "Slovenian"),
+   ("so", "Somali"),
+   ("es", "Spanish"),
+   ("su", "Sundanese"),
+   ("sw", "Swahili"),
+   ("sv", "Swedish"),
+   ("tg", "Tajik"),
+   ("ta", "Tamil"),
+   ("tt", "Tatar"),
+   ("te", "Telugu"),
+   ("th", "Thai"),
+   ("ti", "Tigrinya"),
+   ("ts", "Tsonga"),
+   ("tr", "Turkish"),
+   ("tk", "Turkmen"),
+   ("uk", "Ukrainian"),
+   ("ur", "Urdu"),
+   ("ug", "Uyghur"),
+   ("uz", "Uzbek"),
+   ("vi", "Vietnamese"),
+   ("cy", "Welsh"),
+   ("xh", "Xhosa"),
+   ("yi", "Yiddish"),
+   ("yo", "Yoruba"),
+   ("zu", "Zulu"),
+];
+
+/// The name of a language, or its code when it is not one Google lists.
+pub fn language(code: &str) -> &str {
+   LANGUAGES
+      .iter()
+      .find(|(known, _)| *known == code)
+      .map_or(code, |(_, name)| *name)
+}
 
 /// The people in the comma-separated setting, in order, without repeats.
 pub fn tracked(setting: &str) -> Vec<u64> {
@@ -9,6 +148,15 @@ pub fn tracked(setting: &str) -> Vec<u64> {
       }
    }
    out
+}
+
+/// Both lists as one, without repeats: the people picked from the menu used to be kept apart.
+pub fn joined(setting: &str, older: &str) -> String {
+   let ids: Vec<String> = tracked(&format!("{setting},{older}"))
+      .iter()
+      .map(u64::to_string)
+      .collect();
+   ids.join(",")
 }
 
 /// The setting with `id` added or taken out, and whether it is now in.
@@ -46,26 +194,6 @@ pub fn google_url(target: &str, text: &str) -> String {
    )
 }
 
-/// `pt-BR` and `pt` are the same language for skipping.
-pub fn base_language(code: &str) -> String {
-   code.split(['-', '_']).next().unwrap_or(code).trim().to_ascii_lowercase()
-}
-
-/// Whether a translation is worth showing.
-pub fn worth_showing(
-   original: &str,
-   translated: &str,
-   from: &str,
-   skip: &str,
-   target: &str,
-) -> bool {
-   let from = base_language(from);
-   !translated.trim().is_empty()
-      && translated.trim() != original.trim()
-      && from != base_language(skip)
-      && from != base_language(target)
-}
-
 pub fn target_or_default(setting: &str) -> String {
    let code = setting.trim();
    if code.is_empty() { "en".to_owned() } else { code.to_owned() }
@@ -87,11 +215,10 @@ mod tests {
    fn builds_urls_and_checks() {
       assert_eq!(url_encode("a b&ü"), "a%20b%26%C3%BC");
       assert!(google_url("de", "hi there").ends_with("tl=de&dt=t&q=hi%20there"));
-      assert_eq!(base_language("pt-BR"), "pt");
-      assert!(worth_showing("hola", "hello", "es", "en", "en"));
-      assert!(!worth_showing("hello", "hello", "es", "en", "en"));
-      assert!(!worth_showing("hi", "hello", "en-GB", "fr", "en"));
-      assert!(!worth_showing("hallo", "hello", "de", "de", "en"));
+      assert_eq!(language("zh-CN"), "Chinese (Simplified)");
+      assert_eq!(language("xx"), "xx");
+      assert_eq!(joined("5,7", "7, 9"), "5,7,9");
+      assert_eq!(joined("", ""), "");
       assert_eq!(target_or_default(" "), "en");
    }
 }

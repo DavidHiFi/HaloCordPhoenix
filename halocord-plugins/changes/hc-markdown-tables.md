@@ -1,0 +1,1 @@
+- **Markdown Tables 0.2.0:** columns line up under a heading rule, and a message can switch between the table and its raw text.

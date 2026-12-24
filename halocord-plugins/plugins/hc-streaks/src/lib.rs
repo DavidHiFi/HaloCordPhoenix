@@ -43,18 +43,21 @@ use sunbird::plugin::{
       self,
       Kind as SettingKind,
       Spec,
+      SwitchSpec,
    },
    storage,
    stores::{
       Cell,
       sql,
    },
+   types::Place,
    ui::{
       Decorator,
       Glyph,
       GlyphArt,
       Piece,
       Rendered,
+      current_place,
       decorate,
       toast,
    },
@@ -66,6 +69,8 @@ use sunbird_sdk::{
 
 const ACCOUNT: &str = "account";
 const ZONE: &str = "timezone";
+const ON_SELF: &str = "showOnSelf";
+const OUTSIDE_DMS: &str = "showOutsideDMs";
 /// The colour settings, elite first and default last, as `logic::tier` reads
 /// them.
 const COLORS: [(&str, &str, &str); 7] = [
@@ -105,14 +110,22 @@ const FIRE: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 2
                     0 0 3 14Zm9.26-.84a.57.57 0 0 0-1-.23L9.6 15a3.08 3.08 0 1 0 \
                     5.12.48c-.14-.26-.5-.28-.71-.06L13 16.5l-.74-3.34Z\"/></svg>";
 
+/// What a badge needs to know of the channel it draws in.
+#[derive(Clone, Copy, Default)]
+struct Room {
+   /// A DM or a group.
+   private:   bool,
+   /// A DM's other person, or none for any other channel.
+   recipient: Option<u64>,
+}
+
 #[derive(Default)]
 struct State {
    tokens:   HashMap<String, String>,
    token:    Option<String>,
    /// Streaks by the other person's id.
    streaks:  HashMap<u64, Streak>,
-   /// A DM channel's other person, or none for any other channel.
-   channels: HashMap<u64, Option<u64>>,
+   channels: HashMap<u64, Room>,
    zones:    HashMap<String, TimeZone>,
    local:    Option<String>,
    hooks:    Vec<Subscription>,
@@ -128,6 +141,25 @@ fn text_setting(key: &str, default: &str) -> String {
    match settings::get(key) {
       settings::Value::Text(text) if !text.trim().is_empty() => text,
       _ => default.to_owned(),
+   }
+}
+
+fn switched(key: &str, default: bool) -> bool {
+   match settings::get(key) {
+      settings::Value::Switch(on) => on,
+      _ => default,
+   }
+}
+
+fn switch(key: &str, title: &str, description: &str, default: bool) -> Spec {
+   Spec {
+      key:         key.to_owned(),
+      title:       title.to_owned(),
+      description: Some(description.to_owned()),
+      kind:        SettingKind::Switch(SwitchSpec {
+         default,
+         holds: None,
+      }),
    }
 }
 
@@ -153,6 +185,18 @@ fn define() {
          ),
          kind:        SettingKind::Text(String::new()),
       },
+      switch(
+         ON_SELF,
+         "Show on yourself",
+         "Show the streak on your own messages in DMs",
+         false,
+      ),
+      switch(
+         OUTSIDE_DMS,
+         "Show outside DMs",
+         "Show streaks on messages outside DMs",
+         true,
+      ),
    ];
    specs.extend(COLORS.iter().map(|(key, title, default)| {
       Spec {
@@ -490,8 +534,8 @@ async fn refresh(recipient: u64) {
 
 // ---- DMs --------------------------------------------------------------------------------------
 
-/// The other person of DM `channel`, from the client's cache.
-async fn dm_recipient(channel: u64) -> Option<u64> {
+/// What `channel` is, from the client's cache.
+async fn room(channel: u64) -> Room {
    if let Some(known) = STATE.with_borrow(|state| state.channels.get(&channel).copied()) {
       return known;
    }
@@ -505,23 +549,30 @@ async fn dm_recipient(channel: u64) -> Option<u64> {
    .await
    .map(|rows| rows.rows)
    .unwrap_or_default();
-   let recipient = rows.first().and_then(|row| {
+   let found = rows.first().map_or_else(Room::default, |row| {
       let parts: Vec<Option<u64>> = row
          .iter()
          .map(|cell| cell_text(cell).and_then(|text| text.parse().ok()))
          .collect();
       match parts[..] {
-         [Some(1), recipient] => recipient,
-         _ => None,
+         [Some(1), recipient] => Room {
+            private: true,
+            recipient,
+         },
+         [Some(3), _] => Room {
+            private:   true,
+            recipient: None,
+         },
+         _ => Room::default(),
       }
    });
    STATE.with_borrow_mut(|state| {
       if state.channels.len() >= CHANNELS_MAX {
          state.channels.clear();
       }
-      state.channels.insert(channel, recipient);
+      state.channels.insert(channel, found);
    });
-   recipient
+   found
 }
 
 /// The DM channel with `user`, from the client's cache.
@@ -606,6 +657,9 @@ async fn backfill() {
 
 async fn start() {
    pick_token();
+   if let Some(channel) = current_place().channel {
+      room(channel).await;
+   }
    if authorized() {
       fetch_all().await;
       backfill().await;
@@ -628,7 +682,7 @@ async fn on_message(payload: &Payload) {
    let Some(channel) = payload.channel() else {
       return;
    };
-   let Some(recipient) = dm_recipient(channel).await else {
+   let Some(recipient) = room(channel).await.recipient else {
       return;
    };
    let me = current_user();
@@ -666,10 +720,34 @@ fn redraw() {
    });
 }
 
-fn badge(user: u64) -> Option<Rendered> {
+/// The room on screen, or none before it was looked up or with no channel open.
+fn open_room() -> Option<Room> {
+   let channel = current_place().channel?;
+   STATE.with_borrow(|state| state.channels.get(&channel).copied())
+}
+
+/// The badge after `user`'s name on a message.
+fn on_message_name(user: u64) -> Option<Rendered> {
+   let other = open_room().and_then(|room| room.recipient);
    if current_user() == Some(user) {
+      return badge(other.filter(|_| switched(ON_SELF, false))?);
+   }
+   if other.is_none() && !switched(OUTSIDE_DMS, true) {
       return None;
    }
+   badge(user)
+}
+
+/// The badge after `user`'s name in the DM list. Server member lists draw through the same
+/// place and have none, as in the original.
+fn in_dm_list(user: u64) -> Option<Rendered> {
+   if current_user() == Some(user) || open_room().is_some_and(|room| !room.private) {
+      return None;
+   }
+   badge(user)
+}
+
+fn badge(user: u64) -> Option<Rendered> {
    let streak = STATE.with_borrow(|state| state.streaks.get(&user).cloned())?;
    if streak.count < 1 {
       return None;
@@ -709,7 +787,7 @@ struct Streaks;
              you and the people you DM send each other messages",
    description: "Shows a streak next to a user when you exchange DMs with them on consecutive \
                  days",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for Streaks {
@@ -759,9 +837,17 @@ impl Plugin for Streaks {
 
    fn render(tag: u32, id: u64) -> Option<Rendered> {
       match tag {
-         AUTHOR | MEMBER => badge(id),
+         AUTHOR => on_message_name(id),
+         MEMBER => in_dm_list(id),
          _ => None,
       }
+   }
+
+   async fn place_changed(place: Place) {
+      if let Some(channel) = place.channel {
+         room(channel).await;
+      }
+      redraw();
    }
 
    async fn setting_changed(key: String, _value: settings::Value) {

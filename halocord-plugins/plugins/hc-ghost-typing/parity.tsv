@@ -1,0 +1,5 @@
+renamed	intervalSeconds	gapSeconds
+renamed	autoStopMinutes	stopAfterMinutes
+renamed	showChatIcon	showButton
+renamed	notifications	announce
+setting	pingMethod	Phoenix has no hook for it: plugins cannot run the client's own local typing action, so it always asks Discord directly

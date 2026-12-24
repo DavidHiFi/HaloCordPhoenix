@@ -7,6 +7,8 @@ const MONTHS: [&str; 12] =
 /// How the date is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DateStyle {
+   /// `Dec 11, 2026`
+   Short,
    /// `Fri 11 Dec`
    DayMonth,
    /// `Fri, Dec 11`
@@ -28,7 +30,7 @@ pub fn clock(ms: u64, offset: i32, twelve: bool, seconds: bool) -> String {
    if !twelve {
       return format!("{hour:02}:{minute:02}{tail}");
    }
-   let half = if hour < 12 { "am" } else { "pm" };
+   let half = if hour < 12 { "AM" } else { "PM" };
    let hour = match hour % 12 {
       0 => 12,
       other => other,
@@ -56,15 +58,16 @@ pub fn date(ms: u64, offset: i32, style: DateStyle) -> String {
    let (year, month, day) = civil(days);
    let name = MONTHS[month - 1];
    match style {
+      DateStyle::Short => format!("{name} {day}, {year}"),
       DateStyle::DayMonth => format!("{weekday} {day} {name}"),
       DateStyle::MonthDay => format!("{weekday}, {name} {day}"),
       DateStyle::Iso => format!("{year}-{month:02}-{day:02}"),
    }
 }
 
-/// How long Discord took to answer, or that it didn't.
+/// How long Discord took to answer, or nothing when it didn't.
 pub fn ping(ms: Option<u64>) -> String {
-   ms.map_or_else(|| "no answer".to_owned(), |ms| format!("{ms} ms"))
+   ms.map_or_else(String::new, |ms| format!("{ms}ms"))
 }
 
 /// The shown parts joined by `separator`, skipping empty ones.
@@ -89,13 +92,14 @@ mod tests {
    #[test]
    fn tells_the_time() {
       assert_eq!(clock(AT, 0, false, true), "21:34:05");
-      assert_eq!(clock(AT, 0, true, false), "9:34 pm");
+      assert_eq!(clock(AT, 0, true, false), "9:34 PM");
       assert_eq!(clock(AT, 10 * 3600, false, false), "07:34");
-      assert_eq!(clock(AT - 21 * 3_600_000, 0, true, true), "12:34:05 am");
+      assert_eq!(clock(AT - 21 * 3_600_000, 0, true, true), "12:34:05 AM");
    }
 
    #[test]
    fn tells_the_date() {
+      assert_eq!(date(AT, 0, DateStyle::Short), "Dec 11, 2026");
       assert_eq!(date(AT, 0, DateStyle::DayMonth), "Fri 11 Dec");
       assert_eq!(date(AT, 10 * 3600, DateStyle::MonthDay), "Sat, Dec 12");
       assert_eq!(date(AT, 0, DateStyle::Iso), "2026-12-11");
@@ -106,9 +110,9 @@ mod tests {
    #[test]
    fn joins_the_parts() {
       let parts = ["Fri 11 Dec".to_owned(), String::new(), ping(Some(84))];
-      assert_eq!(join(&parts, " | "), "Fri 11 Dec | 84 ms");
-      assert_eq!(join(&parts, ""), "Fri 11 Dec 84 ms");
-      assert_eq!(ping(None), "no answer");
+      assert_eq!(join(&parts, " | "), "Fri 11 Dec | 84ms");
+      assert_eq!(join(&parts, ""), "Fri 11 Dec 84ms");
+      assert_eq!(ping(None), "");
    }
 
    #[test]

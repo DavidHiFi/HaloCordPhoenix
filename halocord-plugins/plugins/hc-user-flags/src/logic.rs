@@ -21,6 +21,16 @@ impl Kind {
       }
    }
 
+   /// The name shown in the command's list of kinds.
+   pub fn title(self) -> &'static str {
+      match self {
+         Kind::Danger => "Danger",
+         Kind::Warning => "Warning",
+         Kind::Info => "Info",
+         Kind::Positive => "Positive",
+      }
+   }
+
    pub fn parse(text: &str) -> Option<Kind> {
       let text = text.trim().to_lowercase();
       if text.is_empty() {

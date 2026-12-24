@@ -12,8 +12,12 @@
 //! - `index [--check] [plugin...]` writes the plugin repository's `dist/index.json`
 //!   for Sunbird's catalog, with each built plugin's SHA-256; `--check` compares it
 //!   with the one already there, and naming plugins writes just those.
+//! - `parity [--check | --write] [plugin...]` compares each port with the source of the
+//!   plugin it came from; `--check` fails when one fell further behind.
 //!
 //! Every program it starts runs without a window.
+
+mod parity;
 
 use std::{
    env,
@@ -56,13 +60,14 @@ fn main() -> ExitCode {
       Some("readme") => readme(&root, args.get(1).is_some_and(|flag| flag == "--check")),
       Some("changelog") => changelog(&root),
       Some("index") => index(&root, &args[1..]),
+      Some("parity") => parity::parity(&root, &args[1..]),
       Some("list") => plugins(&root, &[]).map(|found| {
          for plugin in found {
             println!("{}", name(&plugin));
          }
       }),
       _ => {
-         eprintln!("usage: cargo hcs build [--dev] [plugin...] | install [plugin...] | status | list | readme [--check] | changelog | index [--check] [plugin...]");
+         eprintln!("usage: cargo hcs build [--dev] [plugin...] | install [plugin...] | status | list | readme [--check] | changelog | index [--check] [plugin...] | parity [--check | --write] [plugin...]");
          return ExitCode::from(2);
       },
    };

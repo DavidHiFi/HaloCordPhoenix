@@ -44,7 +44,11 @@ pub fn quote(text: &str) -> String {
 /// The replacement text, never empty, since Discord refuses an empty edit.
 #[must_use]
 pub fn replacement(setting: &str) -> &str {
-   if setting.trim().is_empty() { "\u{2093}" } else { setting }
+   if setting.trim().is_empty() {
+      "\u{2093}"
+   } else {
+      setting
+   }
 }
 
 /// The body for the ghost edit.
@@ -53,11 +57,12 @@ pub fn edit_body(replacement: &str) -> String {
    format!("{{\"content\":{}}}", quote(replacement))
 }
 
-/// The body for the nonce mode's replacement message.
+/// The body for a replacement message sent under the original's id.
 #[must_use]
-pub fn nonce_body(replacement: &str, original: u64) -> String {
+pub fn nonce_body(replacement: &str, original: u64, quiet: bool) -> String {
+   let flags = if quiet { SUPPRESS_NOTIFICATIONS } else { 0 };
    format!(
-      "{{\"content\":{},\"nonce\":\"{original}\",\"flags\":{SUPPRESS_NOTIFICATIONS},\"tts\":false}}",
+      "{{\"content\":{},\"nonce\":\"{original}\",\"flags\":{flags},\"tts\":false}}",
       quote(replacement)
    )
 }
@@ -81,7 +86,7 @@ pub fn page_path(channel: u64, before: Option<u64>) -> String {
 /// One message in a page of history: its id and its author's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Entry {
-   pub id:     u64,
+   pub id: u64,
    pub author: u64,
 }
 
@@ -139,7 +144,11 @@ pub fn purge_summary(deleted: usize, failed: usize) -> String {
 #[must_use]
 pub fn backoff_ms(retry_after_seconds: Option<f64>) -> u32 {
    let wanted = retry_after_seconds.map_or(1000.0, |seconds| seconds * 1000.0);
-   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped first")]
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "clamped first"
+   )]
    let ms = wanted.clamp(250.0, 60_000.0).ceil() as u32;
    ms
 }
@@ -150,7 +159,11 @@ pub fn whole(value: f64, min: u32, max: u32) -> u32 {
    if value.is_nan() {
       return min;
    }
-   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped first")]
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "clamped first"
+   )]
    let n = value.round().clamp(f64::from(min), f64::from(max)) as u32;
    n
 }
@@ -171,8 +184,12 @@ mod tests {
    fn writes_the_bodies() {
       assert_eq!(edit_body("\u{2093}"), "{\"content\":\"\u{2093}\"}");
       assert_eq!(
-         nonce_body("x\"", 77),
+         nonce_body("x\"", 77, true),
          "{\"content\":\"x\\\"\",\"nonce\":\"77\",\"flags\":4096,\"tts\":false}"
+      );
+      assert_eq!(
+         nonce_body("** **", 8, false),
+         "{\"content\":\"** **\",\"nonce\":\"8\",\"flags\":0,\"tts\":false}"
       );
       assert_eq!(replacement("  "), "\u{2093}");
       assert_eq!(replacement("."), ".");
@@ -189,10 +206,13 @@ mod tests {
    #[test]
    fn pages_through_history() {
       assert_eq!(page_path(9, None), "/channels/9/messages?limit=100");
-      assert_eq!(page_path(9, Some(4)), "/channels/9/messages?limit=100&before=4");
+      assert_eq!(
+         page_path(9, Some(4)),
+         "/channels/9/messages?limit=100&before=4"
+      );
       let full: Vec<Entry> = (0..100)
          .map(|n| Entry {
-            id:     1000 - n,
+            id: 1000 - n,
             author: if n % 2 == 0 { 1 } else { 2 },
          })
          .collect();
@@ -217,8 +237,14 @@ mod tests {
    #[test]
    fn sums_up() {
       assert_eq!(purge_summary(0, 0), "No messages found to delete.");
-      assert_eq!(purge_summary(3, 0), "Successfully silently deleted 3 message(s).");
-      assert_eq!(purge_summary(3, 1), "Silently deleted 3 message(s); 1 could not be deleted.");
+      assert_eq!(
+         purge_summary(3, 0),
+         "Successfully silently deleted 3 message(s)."
+      );
+      assert_eq!(
+         purge_summary(3, 1),
+         "Silently deleted 3 message(s); 1 could not be deleted."
+      );
       assert_eq!(backoff_ms(Some(7.0)), 7000);
       assert_eq!(backoff_ms(None), 1000);
    }

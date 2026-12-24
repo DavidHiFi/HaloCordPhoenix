@@ -16,13 +16,17 @@ use sunbird::plugin::{
       Level,
       write,
    },
-   types::Place,
+   types::{
+      Icon,
+      Place,
+   },
    ui::{
       Action,
       Choice,
       MessageAction,
       add_message_action,
       copy,
+      notify,
       save_file,
       toast,
    },
@@ -38,6 +42,8 @@ struct Options {
    )]
    contacts: bool,
 }
+
+const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#a6adc8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>"##;
 
 thread_local! {
    static ROW: RefCell<Option<Action>> = const { RefCell::new(None) };
@@ -78,15 +84,15 @@ struct ExportMessages;
    settings: Options,
    grants: [discord_read],
    description: "Saves one message as a text file from its menu",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi (from Equicord's ExportMessages)",
 )]
 impl Plugin for ExportMessages {
    async fn init() -> Result<(), String> {
       let row = MessageAction {
          row:         Choice {
-            label:  "Export message".to_owned(),
-            icon:   None,
+            label:  "Export Message".to_owned(),
+            icon:   Some(Icon::Svg(ICON.to_owned())),
             danger: false,
          },
          priority:    0,
@@ -109,7 +115,9 @@ impl Plugin for ExportMessages {
       let id = message.id().unwrap_or(0);
       let ms = logic::sent_ms(id);
       let offset = local_offset(ms).unwrap_or(0) / 60;
-      let username = message.author().and_then(|user| user.username()).unwrap_or_default();
+      let name = message.author().and_then(|user| user.username()).unwrap_or_default();
+      let number = message.json().get("author").and_then(|author| author.get("discriminator")?.text());
+      let username = logic::tag(&name, number.as_deref());
       let content = message.content().unwrap_or_default();
       let attachments: Vec<(String, String)> = message
          .attachments()
@@ -124,9 +132,11 @@ impl Plugin for ExportMessages {
       let name = logic::file_name(id, ms);
       let text = logic::format_message(ms, offset, &username, &content, &attachments, &embeds_of(message));
       match save_file(name.clone(), text.into_bytes()).await {
-         Ok(true) => toast(&format!("Message exported as {name}")),
+         Ok(true) => {
+            notify("Export Messages", Some(&format!("Message exported successfully as {name}")), false);
+         },
          Ok(false) => toast("Message export cancelled"),
-         Err(_) => toast("Failed to export message"),
+         Err(_) => notify("Export Messages", Some("Failed to export message"), false),
       }
    }
 

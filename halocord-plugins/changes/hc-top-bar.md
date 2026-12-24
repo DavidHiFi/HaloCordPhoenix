@@ -1,0 +1,1 @@
+- **Top Bar 0.2.0:** Starts with the original's 12 hour clock, date and dot between them. Your saved choices stay.

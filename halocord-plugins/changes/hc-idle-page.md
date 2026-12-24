@@ -1,0 +1,1 @@
+- **Idle Page 0.1.1:** Its settings use the original's words.

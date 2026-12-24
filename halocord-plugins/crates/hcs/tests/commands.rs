@@ -18,9 +18,11 @@ use std::{
 
 /// Plugins that name their commands through a helper or a table: the text that
 /// comes right before each name.
-const ELSEWHERE: [(&str, &[&str]); 4] = [
+const ELSEWHERE: [(&str, &[&str]); 6] = [
+   ("hc-ghost-typing", &["in [\n      (", "      ),\n      ("]),
    ("hc-halo-fake-dms", &["match add("]),
    ("hc-more-commands", &["   spec(", "   face("]),
+   ("hc-scheduled-messages", &["(SCHEDULE, ", "(LIST, ", "(SEND_NOW, "]),
    ("hc-spotify-share-commands", &["const NAMES: [&str; 3] = [", "\"track\", ", "\"album\", "]),
    ("hc-text-commands", &[", ANNOIL, ", ", CLAP, ", ", BOLD, "]),
 ];

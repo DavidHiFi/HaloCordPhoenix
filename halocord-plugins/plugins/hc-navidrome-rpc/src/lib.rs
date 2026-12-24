@@ -33,6 +33,13 @@ use sunbird::plugin::{
       Level,
       write,
    },
+   settings::{
+      Kind,
+      Select,
+      Spec,
+      SwitchSpec,
+      define,
+   },
    ui::toast,
 };
 
@@ -96,7 +103,7 @@ struct Options {
       default = false
    )]
    timestamps:  bool,
-   #[setting(key = "pollSeconds", title = "Seconds between checks", description = "How often to ask Navidrome what is playing", default = 5.0)]
+   #[setting(key = "pollSeconds", title = "Seconds between checks", description = "How often to ask Navidrome what is playing", default = 1.0)]
    poll_second: f64,
 }
 
@@ -107,9 +114,10 @@ enum Hook {
 
 /// The most album covers remembered; past it the list starts again.
 const COVERS_CAP: usize = 300;
-/// Checks in a row that may fail before the activity is taken down.
-const FAILS: u32 = 3;
-const AGENT: &str = "HaloCord-NavidromeRPC/0.1";
+const CONNECT: &str = "connect";
+/// How long to wait after a failed check.
+const RETRY_MS: u32 = 5_000;
+const AGENT: &str = "HaloCord-NavidromeRPC/0.3";
 
 #[derive(Default)]
 struct State {
@@ -120,8 +128,8 @@ struct State {
    /// The track id and when it started, in ms.
    started:    Option<(String, u64)>,
    covers:     HashMap<String, Option<String>>,
-   fails:      u32,
-   warned:     bool,
+   /// The last problem told, so the same one does not toast on every check.
+   warned:     Option<String>,
 }
 
 thread_local! {
@@ -132,11 +140,15 @@ fn log(text: &str) {
    write(Level::Info, &format!("hc-navidrome-rpc: {text}"));
 }
 
-/// Tells the user once per settings change, so a wrong password does not toast every few seconds.
+/// Tells the user about a problem, once until it changes or goes away.
 fn warn_once(text: &str) {
-   let first = STATE.with_borrow_mut(|state| !std::mem::replace(&mut state.warned, true));
-   log(text);
-   if first {
+   let fresh = STATE.with_borrow_mut(|state| {
+      let fresh = state.warned.as_deref() != Some(text);
+      state.warned = Some(text.to_owned());
+      fresh
+   });
+   if fresh {
+      log(text);
       toast(text);
    }
 }
@@ -144,8 +156,7 @@ fn warn_once(text: &str) {
 fn restart() {
    let generation = STATE.with_borrow_mut(|state| {
       state.generation += 1;
-      state.warned = false;
-      state.fails = 0;
+      state.warned = None;
       state.generation
    });
    defer(Hook::Poll.into(), generation);
@@ -296,56 +307,164 @@ async fn show(client: u64, json: String) {
    }
 }
 
-async fn tick(options: &Options) {
-   let Some(server) = logic::server(&options.server_url) else {
-      clear();
-      warn_once("Navidrome RPC needs your server's address, like http://localhost:4533");
-      return;
-   };
-   if options.username.trim().is_empty() || options.password.is_empty() {
-      clear();
-      warn_once("Navidrome RPC needs your Navidrome username and password");
-      return;
+/// The server and app id to use, or what is missing.
+fn sign_in(options: &Options) -> Result<(String, u64), &'static str> {
+   if options.server_url.trim().is_empty()
+      || options.username.trim().is_empty()
+      || options.password.is_empty()
+   {
+      return Err("Fill in the server, username and password first");
    }
-   let Ok(client) = options.client_id.trim().parse::<u64>() else {
-      clear();
-      warn_once("Navidrome RPC's Discord app id should be a number");
-      return;
-   };
-   match playing(options, &server).await {
-      Ok(Some(track)) if !track.title.is_empty() => {
-         STATE.with_borrow_mut(|state| state.fails = 0);
-         let image = if options.artwork { cover(&track).await } else { None };
-         show(client, logic::activity(&look(options, &track, image))).await;
-      },
-      Ok(_) => {
-         STATE.with_borrow_mut(|state| state.fails = 0);
-         clear();
+   let server = logic::server(&options.server_url)
+      .ok_or("The server address has to start with http:// or https://")?;
+   let client =
+      options.client_id.trim().parse().map_err(|_| "The Discord app id should be a number")?;
+   Ok((server, client))
+}
+
+/// One check. Says whether it worked.
+async fn tick(generation: u64, options: &Options, server: &str, client: u64) -> bool {
+   match playing(options, server).await {
+      Ok(track) => {
+         let track = track.filter(|track| !track.title.is_empty());
+         let image = match &track {
+            Some(track) if options.artwork => cover(track).await,
+            _ => None,
+         };
+         if !current(generation) {
+            return true;
+         }
+         STATE.with_borrow_mut(|state| state.warned = None);
+         match track {
+            Some(track) => show(client, logic::activity(&look(options, &track, image))).await,
+            None => clear(),
+         }
+         true
       },
       Err(err) => {
-         let give_up = STATE.with_borrow_mut(|state| {
-            state.fails += 1;
-            state.fails >= FAILS
-         });
-         if give_up {
+         if current(generation) {
             clear();
-            warn_once(&format!("Navidrome RPC can't reach your server: {err}"));
-         } else {
-            log(&err);
+            warn_once(&format!("NavidromeRPC: {err}"));
          }
+         false
       },
    }
 }
 
 async fn run(generation: u64) {
+   let options = Options::load();
+   let Ok((server, client)) = sign_in(&options) else {
+      warn_once("NavidromeRPC needs a server, username and password first");
+      return;
+   };
    while current(generation) {
-      let options = Options::load();
-      tick(&options).await;
-      if !current(generation) {
-         return;
-      }
-      sleep(logic::poll_ms(options.poll_second)).await;
+      let worked = tick(generation, &options, &server, client).await;
+      sleep(if worked { logic::poll_ms(options.poll_second) } else { RETRY_MS }).await;
    }
+}
+
+/// The Connect button: tries the sign-in and says how it went.
+async fn connect() {
+   let options = Options::load();
+   let (server, _) = match sign_in(&options) {
+      Ok(ready) => ready,
+      Err(missing) => {
+         toast(missing);
+         return;
+      },
+   };
+   match playing(&options, &server).await {
+      Ok(_) => {
+         restart();
+         toast("Connected to Navidrome");
+      },
+      Err(err) => toast(&format!("Could not reach Navidrome: {err}")),
+   }
+}
+
+fn spec(key: &str, title: &str, description: &str, kind: Kind) -> Spec {
+   Spec {
+      key: key.to_owned(),
+      title: title.to_owned(),
+      description: Some(description.to_owned()),
+      kind,
+   }
+}
+
+fn line(key: &str, title: &str, description: &str, default: &str) -> Spec {
+   spec(key, title, description, Kind::Text(default.to_owned()))
+}
+
+fn switch(key: &str, title: &str, description: &str, default: bool) -> Spec {
+   spec(key, title, description, Kind::Switch(SwitchSpec {
+      default,
+      holds: None,
+   }))
+}
+
+/// The settings page. The derived one has no buttons, so it is put up by hand.
+fn define_page() {
+   const FILLED: &str = "%TRACK%, %ARTIST%, %ARTISTS% and %ALBUM% are filled in";
+   define(&[
+      line("serverUrl", "Navidrome address", "Your server, like http://localhost:4533", ""),
+      line("username", "Username", "Your Navidrome username. Only your own playing shows", ""),
+      spec(
+         "password",
+         "Password",
+         "Your Navidrome password. Only a one-time token made from it is sent",
+         Kind::Secret(String::new()),
+      ),
+      spec(
+         CONNECT,
+         "Connect",
+         "Tries your sign-in and says whether Navidrome answered",
+         Kind::Button(None),
+      ),
+      line(
+         "clientId",
+         "Discord app id",
+         "The Discord app the activity shows under; used for the cover and the name when the name \
+          is empty",
+         "1396969056136986775",
+      ),
+      line(
+         "name",
+         "Activity name",
+         &format!("What shows after Listening to. {FILLED}"),
+         "Navidrome",
+      ),
+      line("details", "First line", FILLED, "%TRACK%"),
+      line("state", "Second line", FILLED, "%ARTISTS%"),
+      line(
+         "coverText",
+         "Cover hover text",
+         &format!("Shown when someone points at the cover. {FILLED}"),
+         "%ALBUM%",
+      ),
+      spec(
+         "display",
+         "Name in the member list",
+         "What shows after Listening to in the member list",
+         Kind::Select(Select {
+            options: Display::choices(),
+            default: Display::State.as_str().to_owned(),
+         }),
+      ),
+      switch("artwork", "Album covers", "Look the cover up on Apple's public music search", true),
+      switch(
+         "timestamps",
+         "Progress bar",
+         "Show how far into the song you are. Navidrome only gives whole minutes, so it can be up \
+          to a minute out",
+         false,
+      ),
+      spec(
+         "pollSeconds",
+         "Seconds between checks",
+         "How often to ask Navidrome what is playing",
+         Kind::Number(1.0),
+      ),
+   ]);
 }
 
 struct NavidromeRpc;
@@ -358,17 +477,24 @@ struct NavidromeRpc;
    enabled: false,
    warning: "Shows the song you play on Navidrome as your activity for everyone who can see it",
    description: "Shows the song your Navidrome server is playing as a Listening to activity",
-   version: "0.2.0",
+   version: "0.3.0",
    author: "HaloCord (from TestCord's NavidromeRPC)",
 )]
 impl Plugin for NavidromeRpc {
    async fn init() -> Result<(), String> {
+      define_page();
       restart();
       Ok(())
    }
 
    async fn deferred(_tag: Hook, id: u64) {
       run(id).await;
+   }
+
+   async fn setting_pressed(key: String) {
+      if key == CONNECT {
+         connect().await;
+      }
    }
 
    async fn setting_changed(_key: OptionsKey, _options: Options) {

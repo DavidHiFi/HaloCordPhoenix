@@ -61,6 +61,28 @@ pub fn endpoint(base: &str) -> Option<String> {
    Some(if base.ends_with("/chat/completions") { base.to_owned() } else { format!("{base}/chat/completions") })
 }
 
+/// Whether `key` can work with the service at `base`. OpenAI's own keys have a known shape; other
+/// services take whatever they like.
+#[must_use]
+pub fn usable(key: &str, base: &str) -> bool {
+   let key = key.trim();
+   if base.trim().starts_with("https://api.openai.com") {
+      return key.starts_with("sk-") && key.len() > 20;
+   }
+   !key.is_empty()
+}
+
+/// What went wrong when the service answered `status`, with its own words when it gave some.
+#[must_use]
+pub fn refusal(status: u16, why: Option<&str>) -> String {
+   let why = why.or(match status {
+      401 => Some("Invalid or expired API key"),
+      429 => Some("Rate limit reached, please try again later"),
+      _ => None,
+   });
+   why.map_or_else(|| format!("API Error ({status})"), |why| format!("API Error ({status}): {why}"))
+}
+
 /// `text` cut to fit one Discord message, with a note when it was cut.
 #[must_use]
 pub fn fit(text: &str) -> String {
@@ -112,6 +134,23 @@ mod tests {
       assert_eq!(endpoint("https://api.openai.com/v1/").as_deref(), Some("https://api.openai.com/v1/chat/completions"));
       assert_eq!(endpoint("http://localhost:11434/v1/chat/completions").as_deref(), Some("http://localhost:11434/v1/chat/completions"));
       assert_eq!(endpoint("ftp://x"), None);
+   }
+
+   #[test]
+   fn checks_the_key() {
+      let openai = "https://api.openai.com/v1";
+      assert!(usable("sk-proj-12345678901234567890", openai));
+      assert!(!usable("sk-short", openai));
+      assert!(!usable("12345678901234567890123456", openai));
+      assert!(usable("ollama", "http://localhost:11434/v1"));
+      assert!(!usable(" ", "http://localhost:11434/v1"));
+   }
+
+   #[test]
+   fn says_what_went_wrong() {
+      assert_eq!(refusal(500, None), "API Error (500)");
+      assert_eq!(refusal(401, None), "API Error (401): Invalid or expired API key");
+      assert_eq!(refusal(429, Some("Slow down")), "API Error (429): Slow down");
    }
 
    #[test]

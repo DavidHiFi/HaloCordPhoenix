@@ -127,8 +127,8 @@ struct IdlePage;
 #[sunbird_sdk::plugin(
    platform: "desktop",
    settings: Options,
-   description: "Shows a blank page when you go idle",
-   version: "0.1.0",
+   description: "Shows a blank page with your own words when you go idle",
+   version: "0.1.1",
    author: "HaloCord (from TestCord's IdlePage by x2b)",
    enabled: false,
 )]

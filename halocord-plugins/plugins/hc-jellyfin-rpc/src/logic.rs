@@ -42,8 +42,8 @@ pub fn episode_text(season: Option<u64>, episode: Option<u64>) -> String {
 }
 
 /// The cover link for an item. Episodes use the series cover when asked.
-/// The link shows in a public activity, so it must never carry the API key.
-/// Jellyfin serves item pictures without one.
+/// Jellyfin gives out covers without a sign-in, so the link never carries the API key: everyone who
+/// sees the activity can read the link.
 #[must_use]
 pub fn cover_url(base: &str, item_id: &str, series_id: &str, is_episode: bool, series_cover: bool, has_primary: bool) -> String {
    if !has_primary || item_id.is_empty() {

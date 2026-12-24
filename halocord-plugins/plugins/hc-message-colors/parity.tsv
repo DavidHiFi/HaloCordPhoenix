@@ -1,0 +1,1 @@
+setting	renderType	The client colors a whole line under the message, not words inside it, so "Color the code" and "Show swatches" stand for its text color and block; it can draw no background

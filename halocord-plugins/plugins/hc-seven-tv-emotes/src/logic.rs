@@ -9,8 +9,30 @@ pub struct Emote {
    /// Like `https://cdn.7tv.app/emote/<id>`.
    pub host:     String,
    pub animated: bool,
-   /// File names 7TV has for it, like `3x.webp`.
+   /// File names 7TV has for it, like `3x.webp` and `3x_static.webp`.
    pub files:    Vec<String>,
+   /// How large its smallest file is, in pixels.
+   pub size:     (u32, u32),
+}
+
+/// One emote set, with its owner's picture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Set {
+   pub id:     String,
+   pub name:   String,
+   pub avatar: String,
+   pub emotes: Vec<Emote>,
+}
+
+/// How an emote's file is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look<'a> {
+   /// 1 to 4.
+   pub scale:  u8,
+   pub still:  &'a str,
+   pub moving: &'a str,
+   /// Whether a moving emote moves, or shows its first frame.
+   pub moves:  bool,
 }
 
 /// The emote set ids in `text`, which may be ids or 7TV links, split by commas or spaces.
@@ -29,15 +51,87 @@ pub fn set_ids(text: &str) -> Vec<String> {
    ids
 }
 
-/// The link sent for `emote` at `scale` (1 to 4), in `still` or `moving` format when 7TV has it,
-/// else in WebP, which every emote has.
-pub fn link(emote: &Emote, scale: u8, still: &str, moving: &str) -> String {
-   let scale = scale.clamp(1, 4);
-   let wanted = format!("{scale}x.{}", if emote.animated { moving } else { still });
-   let file = if emote.files.contains(&wanted) { wanted } else { format!("{scale}x.webp") };
-   let host = emote.host.trim_end_matches('/');
-   let host = if host.starts_with("//") { format!("https:{host}") } else { host.to_owned() };
-   format!("{host}/{file}")
+/// Whether `id` is shaped like one of 7TV's: 24 or 26 letters and digits, without i, l, o and u.
+pub fn valid(id: &str) -> bool {
+   matches!(id.len(), 24 | 26)
+      && id.chars().all(|letter| {
+         letter.is_ascii_alphanumeric() && !matches!(letter.to_ascii_lowercase(), 'i' | 'l' | 'o' | 'u')
+      })
+}
+
+fn https(url: &str) -> String {
+   if url.starts_with("//") { format!("https:{url}") } else { url.to_owned() }
+}
+
+/// The address of `emote` as `look` wants it, or in WebP, which every emote has, when 7TV has no
+/// file like that.
+pub fn link(emote: &Emote, look: Look<'_>) -> String {
+   let scale = look.scale.clamp(1, 4);
+   let (part, format) = match (emote.animated, look.moves) {
+      (true, true) => ("", look.moving),
+      (true, false) => ("_static", look.still),
+      (false, _) => ("", look.still),
+   };
+   let wanted = format!("{scale}x{part}.{format}");
+   let file = if emote.files.contains(&wanted) { wanted } else { format!("{scale}x{part}.webp") };
+   format!("{}/{file}", https(emote.host.trim_end_matches('/')))
+}
+
+/// An owner's picture at `scale`. 7TV's own pictures come in sizes, others are used as they are.
+pub fn avatar(url: &str, scale: u8) -> String {
+   let url = https(url);
+   if !url.starts_with("https://cdn.7tv.app/") {
+      return url;
+   }
+   match url.rsplit_once('/') {
+      Some((folder, _)) => format!("{folder}/{}x_static.webp", scale.clamp(1, 4)),
+      None => url,
+   }
+}
+
+/// How large the picker draws `emote`: a quarter over its smallest file, cut to fit a cell.
+pub fn drawn(emote: &Emote) -> (u32, u32) {
+   const MOST: u32 = 88;
+   let (width, height) = (emote.size.0.max(1) * 5 / 4, emote.size.1.max(1) * 5 / 4);
+   if width <= MOST { (width.max(1), height.max(1)) } else { (MOST, (height * MOST / width).max(1)) }
+}
+
+/// The name an emote's file is uploaded with, like `KEKW_3x.webp`.
+pub fn file_name(name: &str, link: &str) -> String {
+   let name: String = name
+      .chars()
+      .map(|letter| if letter.is_ascii_alphanumeric() || "-_".contains(letter) { letter } else { '_' })
+      .collect();
+   match link.rsplit('/').next() {
+      Some(file) if !file.is_empty() => format!("{name}_{file}"),
+      _ => name,
+   }
+}
+
+/// A name short enough for the button under an emote.
+pub fn short(name: &str) -> String {
+   if name.chars().count() <= 11 {
+      return name.to_owned();
+   }
+   name.chars().take(10).chain(['…']).collect()
+}
+
+/// Every emote holding `typed` in its name, set by set, as set and emote numbers.
+pub fn matching(sets: &[Set], typed: &str) -> Vec<(usize, usize)> {
+   let typed = typed.trim().to_lowercase();
+   sets
+      .iter()
+      .enumerate()
+      .flat_map(|(at, set)| set.emotes.iter().enumerate().map(move |(emote, found)| (at, emote, found)))
+      .filter(|(_, _, found)| found.name.to_lowercase().contains(&typed))
+      .map(|(at, emote, _)| (at, emote))
+      .collect()
+}
+
+/// The message that carries an emote's file, without any text.
+pub fn payload(file_name: &str) -> String {
+   // `file_name` holds letters, digits, dots, dashes and underscores only.
+   format!("{{\"content\":\"\",\"attachments\":[{{\"id\":0,\"filename\":\"{file_name}\"}}]}}")
 }
 
 /// Every set's emotes as one list, the first set's name winning a clash, cut to `MAX_ROWS`.
@@ -90,6 +184,7 @@ mod tests {
          host: "//cdn.7tv.app/emote/AAA".to_owned(),
          animated,
          files: vec!["3x.webp".to_owned(), format!("3x.{kind}")],
+         size: (32, 32),
       }
    }
 
@@ -104,10 +199,39 @@ mod tests {
 
    #[test]
    fn makes_links() {
-      assert_eq!(link(&emote("a", true), 3, "png", "gif"), "https://cdn.7tv.app/emote/AAA/3x.gif");
-      let still = link(&emote("b", false), 9, "png", "gif");
-      assert_eq!(still, "https://cdn.7tv.app/emote/AAA/4x.webp");
-      assert_eq!(link(&emote("c", false), 3, "png", "gif"), "https://cdn.7tv.app/emote/AAA/3x.png");
+      let look = Look { scale: 3, still: "png", moving: "gif", moves: true };
+      assert_eq!(link(&emote("a", true), look), "https://cdn.7tv.app/emote/AAA/3x.gif");
+      assert_eq!(link(&emote("b", false), Look { scale: 9, ..look }), "https://cdn.7tv.app/emote/AAA/4x.webp");
+      assert_eq!(link(&emote("c", false), look), "https://cdn.7tv.app/emote/AAA/3x.png");
+      let frozen = link(&emote("d", true), Look { moves: false, ..look });
+      assert_eq!(frozen, "https://cdn.7tv.app/emote/AAA/3x_static.webp");
+      assert_eq!(file_name("a b", &frozen), "a_b_3x_static.webp");
+      let sent = r#"{"content":"","attachments":[{"id":0,"filename":"a.webp"}]}"#;
+      assert_eq!(payload("a.webp"), sent);
+   }
+
+   #[test]
+   fn checks_ids() {
+      assert!(valid("01FHPDFPMG000DWASEV07BSCYM"));
+      assert!(!valid("01FHPDFPMG000DWASEV07BSCYL"));
+      assert!(!valid("global"));
+   }
+
+   #[test]
+   fn sizes_pictures() {
+      let seven = "//cdn.7tv.app/user/A/profile-picture/B/4x.gif";
+      assert_eq!(avatar(seven, 2), "https://cdn.7tv.app/user/A/profile-picture/B/2x_static.webp");
+      assert_eq!(avatar("https://a.example/b.png", 2), "https://a.example/b.png");
+      assert_eq!(drawn(&emote("a", false)), (40, 40));
+      assert_eq!(drawn(&Emote { size: (128, 32), ..emote("wide", false) }), (88, 22));
+      assert_eq!(short("PogChampion12"), "PogChampio…");
+   }
+
+   #[test]
+   fn searches_every_set() {
+      let set = |emotes| Set { id: String::new(), name: String::new(), avatar: String::new(), emotes };
+      let sets = [set(vec![emote("Pog", false)]), set(vec![emote("x", false), emote("notPOG", false)])];
+      assert_eq!(matching(&sets, " pog "), [(0, 0), (1, 1)]);
    }
 
    #[test]

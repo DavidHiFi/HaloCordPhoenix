@@ -1,0 +1,1 @@
+- **Quick Msg 0.2.0:** The original's lightning button is back by the message box. It sends what you typed and deletes it straight away. Phoenix can't empty the message box for a plugin, so the text stays unless you had it all selected.

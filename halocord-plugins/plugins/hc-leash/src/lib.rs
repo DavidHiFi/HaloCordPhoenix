@@ -5,6 +5,8 @@
 //! the move only happens while they are in a voice channel themselves, as in the
 //! original. It starts switched off because it moves other people.
 
+#[path = "../../shared/cache.rs"]
+mod cache;
 mod logic;
 
 use std::cell::RefCell;
@@ -34,7 +36,6 @@ use sunbird::plugin::{
       MenuTarget,
       add_menu_action,
       notify,
-      toast,
    },
 };
 use sunbird_sdk::Event;
@@ -64,6 +65,8 @@ struct Options {
    notes:    bool,
 }
 
+const FAILED: &str = "Unable to move user (insufficient permissions)";
+
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
 enum Hook {
    Leash,
@@ -91,32 +94,35 @@ fn id(json: &Value, key: &str) -> Option<u64> {
    value.unsigned().or_else(|| value.text()?.parse().ok())
 }
 
-fn say(options: &Options, body: &str) {
+fn say(options: &Options, title: &str, body: &str) {
    if options.notes {
-      notify("Leash", Some(body), false);
+      notify(title, Some(body), false);
    }
 }
 
 /// Moves the leashed person to `channel` in `guild`, and says how it went.
 async fn move_user(guild: Option<u64>, user: u64, channel: u64, options: &Options) {
    let Some(guild) = guild else {
-      say(options, "Couldn't move them: you are not in a server voice channel");
       return;
    };
+   let name = cache::username(user).await;
+   say(options, "Leash", &format!("Attempting to move {name} to your voice channel"));
    let request = Write {
       method: WriteMethod::Patch,
       path:   format!("/guilds/{guild}/members/{user}"),
       body:   Some(logic::body(channel)),
    };
    match send(request).await {
-      Ok(reply) if (200..300).contains(&reply.status) => say(options, "Moved them to your voice channel"),
+      Ok(reply) if (200..300).contains(&reply.status) => {
+         say(options, "Leash - Success", &format!("{name} has been moved to your voice channel"));
+      },
       Ok(reply) => {
          write(Level::Warn, &format!("leash: move refused with status {}", reply.status));
-         say(options, "Couldn't move them (you may not have permission to move people)");
+         say(options, "Leash - Error", FAILED);
       },
       Err(err) => {
          write(Level::Warn, &format!("leash: move failed: {}", err.name()));
-         say(options, "Couldn't move them (you may not have permission to move people)");
+         say(options, "Leash - Error", FAILED);
       },
    }
 }
@@ -130,8 +136,8 @@ fn add_rows() -> Result<(), String> {
    };
    let menu = |err: sunbird::plugin::ui::UiError| format!("menu row: {}", err.name());
    let rows = vec![
-      add_menu_action(Hook::Leash.into(), MenuTarget::User, &row("Leash this person")).map_err(menu)?,
-      add_menu_action(Hook::Unleash.into(), MenuTarget::User, &row("Stop leashing this person")).map_err(menu)?,
+      add_menu_action(Hook::Leash.into(), MenuTarget::User, &row("Leash - Hook the user")).map_err(menu)?,
+      add_menu_action(Hook::Unleash.into(), MenuTarget::User, &row("Leash - Unhook the user")).map_err(menu)?,
    ];
    STATE.with_borrow_mut(|state| state.rows = rows);
    Ok(())
@@ -146,7 +152,7 @@ struct Leash;
    enabled: false,
    warning: "Moves another person between voice channels when you change channel",
    description: "Leashes one person to you: when you change voice channel, so do they",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "HaloCord (from TestCord's Leash by x2b)",
    tags: Hook,
 )]
@@ -185,14 +191,16 @@ impl Plugin for Leash {
                state.leashed = Some(user);
                state.leashed_seat = None;
             });
-            toast("They are hooked to you: change voice channel and they come with you");
+            let name = cache::username(user).await;
+            notify("Leash", Some(&format!("User {name} is now hooked to you")), false);
          },
          Hook::Unleash => {
             STATE.with_borrow_mut(|state| {
                state.leashed = None;
                state.leashed_seat = None;
             });
-            toast("They are no longer hooked to you");
+            let name = cache::username(user).await;
+            notify("Leash", Some(&format!("User {name} is no longer hooked")), false);
          },
          Hook::Voice => {},
       }

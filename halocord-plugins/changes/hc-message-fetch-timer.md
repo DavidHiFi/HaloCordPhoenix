@@ -1,0 +1,1 @@
+- **Message Fetch Timer 0.2.2:** The time beside a channel starts in the original's green.

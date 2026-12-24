@@ -30,6 +30,13 @@ use sunbird::plugin::{
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
+      key = "isEnabled",
+      title = "Expand abbreviations",
+      description = "Whether expanding starts on. The shortcut below pauses it until you restart",
+      default = true
+   )]
+   enabled:        bool,
+   #[setting(
       key = "abbreviations",
       title = "Abbreviations",
       description = "Pairs written short=long, one per line or split by |",
@@ -74,6 +81,13 @@ struct Options {
       default = true
    )]
    toggle_note:    bool,
+   #[setting(
+      key = "debugMode",
+      title = "Debug mode",
+      description = "Write each expansion to Sunbird's log",
+      default = false
+   )]
+   debug:          bool,
 }
 
 struct State {
@@ -110,15 +124,21 @@ struct Abbreviation;
    grants: [messages],
    enabled: false,
    description: "Writes out short forms like brb and idk in full when you send a message",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for Abbreviation {
    async fn init() -> Result<(), String> {
       let options = Options::load();
+      let table = table(&options);
+      if options.notify {
+         let keys = options.shortcut.trim();
+         let hint = if keys.is_empty() { String::new() } else { format!(" Toggle: {keys}") };
+         toast(&format!("{} abbreviations available.{hint}", table.len()));
+      }
       STATE.set(Some(State {
-         table:     table(&options),
-         active:    true,
+         table,
+         active:    options.enabled,
          _send:     hook_send(0),
          _shortcut: shortcut(&options),
       }));
@@ -131,9 +151,12 @@ impl Plugin for Abbreviation {
          let state = state.as_ref().filter(|state| state.active)?;
          logic::expand(&text, &state.table, options.case_sensitive)
       });
-      let Some((text, count)) = expanded else { return Verdict::Keep };
+      let Some((text, changed)) = expanded else { return Verdict::Keep };
       if options.notify {
-         toast(&format!("Expanded {count} abbreviation{}", if count == 1 { "" } else { "s" }));
+         toast(&format!("Expansions: {}", logic::pairs(&changed)));
+      }
+      if options.debug {
+         write(Level::Info, &format!("hc-abbreviation: expanded {}", logic::pairs(&changed)));
       }
       Verdict::Replace(text)
    }
@@ -150,7 +173,7 @@ impl Plugin for Abbreviation {
       if let Some(active) = active
          && Options::load().toggle_note
       {
-         toast(if active { "Abbreviations on" } else { "Abbreviations paused" });
+         toast(if active { "Abbreviations will be expanded" } else { "Abbreviations will no longer be expanded" });
       }
    }
 
@@ -158,6 +181,9 @@ impl Plugin for Abbreviation {
       STATE.with_borrow_mut(|state| {
          let Some(state) = state else { return };
          state.table = table(&options);
+         if matches!(key, OptionsKey::Enabled) {
+            state.active = options.enabled;
+         }
          if matches!(key, OptionsKey::Shortcut) {
             state._shortcut = None;
             state._shortcut = shortcut(&options);

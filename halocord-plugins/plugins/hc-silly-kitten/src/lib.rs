@@ -1,9 +1,8 @@
 mod logic;
+#[path = "../../shared/title_bar.rs"]
+mod title_bar;
 
-use std::cell::{
-   Cell,
-   RefCell,
-};
+use std::cell::RefCell;
 
 use exports::sunbird::plugin::messages_handler::Verdict;
 use exports::sunbird::plugin::ui_handler;
@@ -23,7 +22,14 @@ use sunbird::plugin::{
       SendHook,
       hook_send,
    },
-   types::Place,
+   settings::{
+      self,
+      Value as SettingValue,
+   },
+   types::{
+      Icon,
+      Place,
+   },
    ui::{
       Button,
       ButtonStyle,
@@ -42,17 +48,22 @@ enum ButtonPlace {
    ChatBar,
    #[choice(value = "headerBar", label = "Header bar")]
    Header,
-   #[choice(value = "off", label = "No button")]
+   #[choice(value = "channelToolbar", label = "Channel toolbar")]
+   Toolbar,
+   #[choice(value = "off", label = "Disabled")]
    Off,
 }
+
+const ICON_ON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#da373c" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/></svg>"##;
+const ICON_OFF: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"/></svg>"##;
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
       key = "kittenMode",
-      title = "Kitten talk",
-      description = "Turn what you send into kitten talk. /kitten switches it for this session",
-      default = true
+      title = "Silly Kitten mode",
+      description = "Turn what you send into kitten talk. The button and the command switch this too",
+      default = false
    )]
    on:      bool,
    #[setting(
@@ -93,7 +104,7 @@ struct Options {
    #[setting(
       key = "buttonPlace",
       title = "Kitten button",
-      description = "Where the on/off button sits. Pressing it switches kitten talk for this session, like the command does",
+      description = "Where to show the on/off button",
       default = ButtonPlace::ChatBar
    )]
    button:  ButtonPlace,
@@ -109,8 +120,6 @@ enum Hook {
 thread_local! {
    static HOOK: RefCell<Option<SendHook>> = const { RefCell::new(None) };
    static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
-   /// The /kitten switch for this session, or the setting when it is unset.
-   static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
    static DICE: RefCell<Dice> = RefCell::new(Dice::new(now()));
    static SHOWN: RefCell<Option<(Node, Mounted)>> = const { RefCell::new(None) };
 }
@@ -133,47 +142,54 @@ fn place_command(typed: &str) {
    }
 }
 
-fn on(options: &Options) -> bool {
-   FORCED.get().unwrap_or(options.on)
+fn look(place: ButtonPlace, on: bool) -> Component {
+   let icon = if place == ButtonPlace::ChatBar {
+      Icon::Svg(if on { ICON_ON } else { ICON_OFF }.to_owned())
+   } else {
+      Icon::Mana("EmojiPeople".to_owned())
+   };
+   Component::Button(Button {
+      label:    if on { "Silly Kitten: ON" } else { "Silly Kitten: OFF" }.to_owned(),
+      icon:     Some(icon),
+      style:    ButtonStyle::Icon,
+      active:   on,
+      disabled: false,
+   })
 }
 
 fn place_button(options: &Options) {
    SHOWN.set(None);
-   let slot = match options.button {
-      ButtonPlace::ChatBar => Slot::ComposerActions.name(),
-      ButtonPlace::Header => Slot::HeaderActions.name(),
-      ButtonPlace::Off => return,
-   };
-   let shown = on(options);
-   let button = Component::Button(Button {
-      label:    "Kitten".to_owned(),
-      icon:     None,
-      style:    ButtonStyle::Ghost,
-      active:   shown,
-      disabled: false,
+   if options.button == ButtonPlace::Off {
+      return;
+   }
+   let placed = Node::create(Hook::Button.into(), &look(options.button, options.on)).and_then(|node| {
+      let mounted = match options.button {
+         ButtonPlace::Header => title_bar::attach(&node),
+         ButtonPlace::Toolbar => mount(Slot::HeaderActions.name(), &node),
+         ButtonPlace::ChatBar | ButtonPlace::Off => mount(Slot::ComposerActions.name(), &node),
+      }?;
+      Ok((node, mounted))
    });
-   let placed = Node::create(Hook::Button.into(), &button).and_then(|node| mount(slot, &node).map(|mounted| (node, mounted)));
    match placed {
-      Ok(shownbutton) => SHOWN.set(Some(shownbutton)),
+      Ok(shown) => SHOWN.set(Some(shown)),
       Err(err) => write(Level::Info, &format!("silly-kitten: no kitten button: {}", err.name())),
    }
 }
 
-fn redraw_button() {
+/// Turns kitten talk over, keeps it, and gives the new state.
+fn switch() -> bool {
    let options = Options::load();
-   let shown = on(&options);
+   let on = !options.on;
+   if !settings::set("kittenMode", &SettingValue::Switch(on)) {
+      write(Level::Warn, "silly-kitten: the switch could not be saved");
+      return options.on;
+   }
    SHOWN.with_borrow(|held| {
-      if let Some((node, _)) = held.as_ref() {
-         let button = Component::Button(Button {
-            label:    "Kitten".to_owned(),
-            icon:     None,
-            style:    ButtonStyle::Ghost,
-            active:   shown,
-            disabled: false,
-         });
-         let _ = node.update(&button);
+      if let Some((node, _)) = held {
+         let _ = node.update(&look(options.button, on));
       }
    });
+   on
 }
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
@@ -189,7 +205,7 @@ struct SillyKitten;
    tags: Hook,
    grants: [messages],
    description: "Turns what you send into cute kitten talk with faces like :3 and UwU",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]
@@ -205,11 +221,7 @@ impl Plugin for SillyKitten {
    async fn setting_changed(key: OptionsKey, options: Options) {
       match key {
          OptionsKey::Name => place_command(&options.name),
-         OptionsKey::On => {
-            FORCED.set(None);
-            place_button(&options);
-         },
-         OptionsKey::Button => place_button(&options),
+         OptionsKey::On | OptionsKey::Button => place_button(&options),
          _ => {},
       }
    }
@@ -222,7 +234,7 @@ impl Plugin for SillyKitten {
       {
          return Verdict::Replace(rest.to_owned());
       }
-      if !on(&options) {
+      if !options.on {
          return Verdict::Keep;
       }
       let faces = logic::faces(&options.faces);
@@ -234,18 +246,12 @@ impl Plugin for SillyKitten {
 
    async fn ui_event(tag: Hook, event: ui_handler::Event, _place: Place) {
       if tag == Hook::Button && matches!(event, ui_handler::Event::Press) {
-         let now_on = !on(&Options::load());
-         FORCED.set(Some(now_on));
-         redraw_button();
-         toast(if now_on { "Kitten talk is on, nya~ :3" } else { "Kitten talk is off." });
+         switch();
       }
    }
 
    async fn command(_tag: Hook, _args: String, _place: Place) -> Outcome {
-      let now_on = !on(&Options::load());
-      FORCED.set(Some(now_on));
-      redraw_button();
-      let said = if now_on { "Kitten talk is on, nya~ :3" } else { "Kitten talk is off." };
+      let said = if switch() { "Kitten talk is on, nya~ :3" } else { "Kitten talk is off." };
       Outcome::Reply(said.to_owned())
    }
 }

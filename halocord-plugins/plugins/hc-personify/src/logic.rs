@@ -1,7 +1,7 @@
 //! Builds the chat request and checks the rewrite before it is sent.
 
-/// Discord's message limit, less room for safety.
-pub const MAX_SEND: usize = 2000;
+/// The longest rewrite that is sent.
+pub const MAX_SEND: usize = 1900;
 
 /// `text` as a JSON string, quotes included.
 #[must_use]
@@ -51,7 +51,7 @@ pub fn accept(original: &str, rewrite: &str, max_growth: f64) -> Option<String> 
          text = text[open.len_utf8()..text.len() - close.len_utf8()].trim();
       }
    }
-   let limit = original.chars().count() as f64 * max_growth.max(1.0) + 20.0;
+   let limit = original.chars().count() as f64 * max_growth.max(1.0);
    let count = text.chars().count();
    (count > 0 && count <= MAX_SEND && (max_growth <= 0.0 || count as f64 <= limit)).then(|| text.to_owned())
 }
