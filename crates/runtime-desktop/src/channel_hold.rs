@@ -9,6 +9,11 @@
 //! So Discord's scroll goes ahead only when a key just moved between channels,
 //! or for a short nudge when you just clicked a row cut off at the list's edge.
 //! Each key or click pays for one scroll, and an unmeasured list never moves.
+//!
+//! The same scroll routine also moves other lists, so every direct call of it is
+//! watched and anything whose element is not `channel-list-scroll` goes straight
+//! through. A held channel list is scrolled to where it already is, which settles
+//! the call, rather than skipped: a skipped call comes back through another site.
 
 use std::{
    ffi::c_void,
@@ -38,6 +43,13 @@ const ASKED: Duration = Duration::from_millis(1_500);
 const SWITCHER: Duration = Duration::from_secs(30);
 /// The furthest a click in the list may move it, in pixels: about two rows.
 const NUDGE: f64 = 80.0;
+/// The element this hold is for. Other callers of the same routine name something else.
+const LIST_NAME: &[u8] = b"channel-list-scroll";
+/// A `call rel32`.
+const CALL: u8 = 0xE8;
+const CALL_LEN: usize = 5;
+/// Past this many matches the scan is reading bytes that are not calls.
+const TOO_MANY_CALLS: usize = 16;
 
 /// What the last input in the window asked of the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,11 +112,81 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       },
    };
    let _ = REVEAL.set(found);
-   // SAFETY: the locator matched this call and its arguments, and it runs
-   // before Discord draws.
-   match unsafe { image.hook_call(found.site, &[], scroll as *const () as usize) } {
-      Ok(_) => log::info!("channel hold: installed"),
-      Err(err) => log::warn!("channel hold: {err}"),
+   let mut sites = direct_calls(image, found.scroll);
+   if sites.is_empty() {
+      log::warn!("channel hold: no other calls, or too many to trust");
+   }
+   if !sites.contains(&found.site) {
+      sites.push(found.site);
+   }
+   let mut hooked = 0;
+   for &site in &sites {
+      // SAFETY: each site is a direct call of the routine the locator named, and
+      // this runs before Discord draws. The detour forwards every call that is
+      // not the channel list.
+      match unsafe { image.hook_call(site, &[], scroll as *const () as usize) } {
+         Ok(_) => hooked += 1,
+         Err(err) => log::warn!("channel hold: {err}"),
+      }
+   }
+   log::info!("channel hold: installed at {hooked} of {} calls", sites.len());
+}
+
+/// Every direct `call rel32` of `target` in executable code. Empty when there are
+/// none, or more than [`TOO_MANY_CALLS`], which means the bytes are not calls.
+fn direct_calls(image: &Image<'_>, target: usize) -> Vec<usize> {
+   let mut sites = Vec::new();
+   for segment in image.segments.iter().filter(|segment| segment.executable) {
+      let bytes = segment.bytes.as_ref();
+      let mut at = 0;
+      while let Some(found) = bytes[at..].iter().position(|&byte| byte == CALL) {
+         at += found;
+         let Some(raw) = bytes.get(at + 1..at + CALL_LEN) else {
+            break;
+         };
+         let Ok(raw) = raw.try_into() else {
+            break;
+         };
+         let site = segment.addr + at;
+         if (site + CALL_LEN).checked_add_signed(i32::from_le_bytes(raw) as isize) == Some(target) {
+            sites.push(site);
+            if sites.len() > TOO_MANY_CALLS {
+               return Vec::new();
+            }
+         }
+         at += 1;
+      }
+   }
+   sites
+}
+
+/// Whether `len` bytes of `text` are the channel list's element name.
+fn names_the_list(len: u64, text: &[u8]) -> bool {
+   u64::try_from(LIST_NAME.len()).ok() == Some(len) && text == LIST_NAME
+}
+
+/// The element id at `id` names the channel list. Its name pointer sits at
+/// `+0x18` and its length at `+0x20`, which is what the scroll routine itself reads.
+///
+/// # Safety
+///
+/// `id` is the element struct a caller of that routine just built, or null.
+unsafe fn is_channel_list(id: *mut c_void) -> bool {
+   if id.is_null() {
+      return false;
+   }
+   // SAFETY: the caller guarantees the struct, and the length is checked before the name is read.
+   unsafe {
+      let base = id.cast::<u8>();
+      let len = base.add(0x20).cast::<u64>().read_unaligned();
+      if u64::try_from(LIST_NAME.len()).ok() != Some(len) {
+         return false;
+      }
+      let text = base.add(0x18).cast::<*const u8>().read_unaligned();
+      if text.is_null() {
+         return false;
+      }
+      names_the_list(len, std::slice::from_raw_parts(text, LIST_NAME.len()))
    }
 }
 
@@ -134,10 +216,32 @@ unsafe extern "C" fn scroll(
    app: *mut c_void,
 ) {
    let found = REVEAL.wait();
+   // SAFETY: `found.scroll` is the routine every hooked call was going to, so
+   // calling it does not come back through those calls.
+   let run = |target: f64| {
+      // SAFETY: `found.scroll` is the real routine, so this does not re-enter the hooked calls.
+      unsafe {
+         std::mem::transmute::<usize, ScrollFn>(found.scroll)(id, handle, target, window, app);
+      }
+   };
+   // SAFETY: `id` is the element struct this call was given.
+   if !unsafe { is_channel_list(id) } {
+      run(target);
+      return;
+   }
    // SAFETY: the native routine read both fields through this handle just
-   // before this call, on this thread.
+   // before this call, on this thread. A null handle is not that routine's
+   // list, so the scroll goes ahead unchanged.
+   if handle.is_null() {
+      run(target);
+      return;
+   }
+   let list = unsafe { *handle };
+   if list.is_null() {
+      run(target);
+      return;
+   }
    let (current, bounds) = unsafe {
-      let list = *handle;
       (
          list.add(found.offset).cast::<f64>().read_unaligned(),
          list.add(found.bounds).cast::<[f32; 4]>().read_unaligned(),
@@ -157,13 +261,14 @@ unsafe extern "C" fn scroll(
          bounds[3]
       );
    }
-   if held {
+   let measured =
+      bounds.iter().all(|side| side.is_finite()) && bounds[2] > 0.0 && bounds[3] > 0.0;
+   // An unmeasured list has no place to keep, and moving it is what lands it
+   // at the bottom. A measured one is sent to where it already is.
+   if held && (!measured || !current.is_finite()) {
       return;
    }
-   // SAFETY: the native call with its own arguments.
-   unsafe {
-      std::mem::transmute::<usize, ScrollFn>(found.scroll)(id, handle, target, window, app);
-   }
+   run(if held { current } else { target });
 }
 
 #[cfg(test)]
@@ -175,6 +280,7 @@ mod tests {
       Key,
       after_key,
       holds,
+      names_the_list,
    };
 
    const LIST: [f32; 4] = [72.0, 100.0, 240.0, 800.0];
@@ -182,6 +288,14 @@ mod tests {
    const LATER: Duration = Duration::from_secs(8);
    const ROW: Ask = Ask::Click(150.0, 400.0);
    const ELSEWHERE: Ask = Ask::Click(600.0, 400.0);
+
+   #[test]
+   fn only_the_channel_list_is_held() {
+      assert!(names_the_list(19, b"channel-list-scroll"));
+      assert!(!names_the_list(18, b"channel-list-scroll"));
+      assert!(!names_the_list(19, b"channel-list-scrolx"));
+      assert!(!names_the_list(13, b"rd_picker.svg"));
+   }
 
    #[test]
    fn a_server_just_opened_does_not_run_to_the_bottom() {
