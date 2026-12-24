@@ -38,8 +38,6 @@ use sunbird::plugin::{
       Action,
       Choice,
       Decorator,
-      Glyph,
-      GlyphArt,
       MessageAction,
       Piece,
       Rendered,
@@ -91,7 +89,6 @@ struct Options {
 }
 
 const MAGNET: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 3h5v8a3 3 0 0 0 6 0V3h5v8a8 8 0 0 1-16 0V3zm0 2v2h5V5H4zm11 0v2h5V5h-5z"/></svg>"#;
-const COLOR: u32 = 0xff_e0_5d_44;
 /// Messages with magnet links kept in memory, newest last.
 const KEPT: usize = 5000;
 const CACHED: &str = "SELECT json_extract(CAST(v AS TEXT), '$.id'), \
@@ -245,7 +242,7 @@ struct RichMagnetLinks;
    tags: Hook,
    grants: [gateway, discord_read],
    description: "Shows the file name and size of magnet links under the message, with a row to copy them",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "DavidHiFi",
 )]
 impl Plugin for RichMagnetLinks {
@@ -356,11 +353,7 @@ impl Plugin for RichMagnetLinks {
             Piece {
                text,
                color: None,
-               icons: vec![Glyph {
-                  art:   GlyphArt::Svg(MAGNET.to_owned()),
-                  color: Some(COLOR),
-                  uri:   None,
-               }],
+               icons: Vec::new(),
             }
          })
          .collect();

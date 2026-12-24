@@ -31,6 +31,8 @@ enum Hours {
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
 enum Dates {
+   #[choice(value = "short", label = "Dec 11, 2026")]
+   Short,
    #[choice(value = "dayMonth", label = "Fri 11 Dec")]
    DayMonth,
    #[choice(value = "monthDay", label = "Fri, Dec 11")]
@@ -54,7 +56,7 @@ struct Options {
       key = "timeFormat",
       title = "Time format",
       description = "24 or 12 hour time",
-      default = Hours::TwentyFour
+      default = Hours::Twelve
    )]
    hours:     Hours,
    #[setting(key = "showDate", title = "Date", description = "Show today's date", default = true)]
@@ -63,7 +65,7 @@ struct Options {
       key = "dateFormat",
       title = "Date format",
       description = "How the date is written",
-      default = Dates::DayMonth
+      default = Dates::Short
    )]
    dates:     Dates,
    #[setting(
@@ -84,7 +86,7 @@ struct Options {
       key = "separator",
       title = "Separator",
       description = "What goes between the date and the response time",
-      default = "  |  "
+      default = " · "
    )]
    separator: String,
 }
@@ -112,6 +114,7 @@ fn draw(options: &Options) -> Option<Panel> {
    };
    let date = if options.date {
       let style = match options.dates {
+         Dates::Short => DateStyle::Short,
          Dates::DayMonth => DateStyle::DayMonth,
          Dates::MonthDay => DateStyle::MonthDay,
          Dates::Iso => DateStyle::Iso,
@@ -163,7 +166,7 @@ struct TopBar;
    tags: Hook,
    grants: [discord_read],
    description: "A panel above your name with a live clock, the date and Discord's response time",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]

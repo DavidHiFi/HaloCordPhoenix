@@ -1,0 +1,1 @@
+- **AntiLog Premium 0.2.0:** has the original's Silent Delete button, `/silentpurge` and their four settings. A refused edit no longer stops the delete, and errors show Discord's own reason.

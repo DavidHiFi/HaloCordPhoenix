@@ -1,0 +1,1 @@
+- **Channel Gallery 0.2.0:** Its button can sit in the title bar.

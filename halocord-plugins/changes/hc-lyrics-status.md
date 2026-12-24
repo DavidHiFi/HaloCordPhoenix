@@ -1,0 +1,1 @@
+- **Lyrics Status 0.2.0:** Reads a patched Dopamine over its local port again, with the port as a setting. Automatic now picks Dopamine, then TIDAL, then Spotify, as the original does. Changing the player takes effect at once.

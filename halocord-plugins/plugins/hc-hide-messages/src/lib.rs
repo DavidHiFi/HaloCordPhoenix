@@ -18,6 +18,7 @@ use sunbird::plugin::{
       LocalOverride,
       hide_message,
    },
+   types::Icon,
    ui::{
       Action,
       Choice,
@@ -28,6 +29,7 @@ use sunbird::plugin::{
 };
 
 const ROW_HIDE: u32 = 1;
+const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#a6adc8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.7 5.1A10.7 10.7 0 0 1 21.9 11.7a1 1 0 0 1 0 .6 10.7 10.7 0 0 1-1.4 2.5M14.1 14.2a3 3 0 0 1-4.2-4.2M17.5 17.5A10.7 10.7 0 0 1 2.1 12.3a1 1 0 0 1 0-.6A10.7 10.7 0 0 1 6.5 6.5M2 2l20 20"/></svg>"##;
 
 thread_local! {
    static ROW: RefCell<Option<Action>> = const { RefCell::new(None) };
@@ -42,13 +44,13 @@ struct HideMessages;
    grants: [rewrite],
    enabled: false,
    description: "Temporarily hide messages until you restart",
-   version: "0.1.0",
+   version: "0.1.1",
    author: "HaloCord (from Equicord's HideMessages by yash)",
 )]
 impl Plugin for HideMessages {
    async fn init() -> Result<(), String> {
       let row = MessageAction {
-         row:         Choice { label: "Hide".to_owned(), icon: None, danger: false },
+         row:         Choice { label: "Hide".to_owned(), icon: Some(Icon::Svg(ICON.to_owned())), danger: false },
          priority:    0,
          conditional: false,
          children:    Vec::new(),

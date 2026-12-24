@@ -1,6 +1,6 @@
 [package]
 name              = "hc-surface-translate"
-version           = "0.1.0"
+version           = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -9,10 +9,11 @@ publish.workspace = true
 crate-type = [ "cdylib" ]
 
 [dependencies]
+hcs-logic   = { workspace = true }
 sunbird-sdk = { workspace = true }
 
 [package.metadata.hcs]
 section = "Chat"
-blurb   = '''**Surface Translate:** Channel names in your language, only you see them. Off at first.'''
+blurb   = '''**Surface Translate:** Channel names, channel topics and search results in your language, only for you. Off at first.'''
 source    = "TestCord"
 developer = "DavidHiFi"

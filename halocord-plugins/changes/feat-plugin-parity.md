@@ -1,0 +1,1 @@
+- **Port check:** `cargo hcs parity` compares every plugin with the one it was ported from and lists what is missing. The checks now stop a port from falling further behind.

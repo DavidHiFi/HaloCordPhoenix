@@ -1,0 +1,1 @@
+- **Abbreviation 0.2.0:** Its notes list each expansion, and it can start switched off.

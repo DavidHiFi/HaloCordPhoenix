@@ -1,6 +1,6 @@
 [package]
 name              = "hc-antilog-premium"
-version           = "0.1.2"
+version           = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,6 +13,6 @@ sunbird-sdk = { workspace = true }
 
 [package.metadata.hcs]
 section = "Account tools"
-blurb   = '''**AntiLog Premium:** Swaps a message for harmless text before deleting it, so loggers keep nothing. Off at first.'''
+blurb   = '''**AntiLog Premium:** Swaps a message for harmless text before deleting it, so loggers keep nothing. Has Silent Delete and both purge commands too. Off at first.'''
 source    = "TestCord"
 developer = "x2b"

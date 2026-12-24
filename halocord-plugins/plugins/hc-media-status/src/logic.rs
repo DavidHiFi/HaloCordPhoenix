@@ -27,6 +27,37 @@ pub struct Media {
    pub photographer:  String,
    pub duration_ms:   Option<u64>,
    pub position_ms:   Option<u64>,
+   /// A link to the cover without any key, or empty.
+   pub cover:         String,
+}
+
+/// The small server picture beside the cover.
+#[derive(Clone, Copy, Debug)]
+pub struct Badge<'a> {
+   pub server: &'a str,
+   pub name:   &'a str,
+}
+
+/// How the activity is written.
+#[derive(Clone, Copy, Debug)]
+pub struct Look<'a> {
+   pub format:        EpisodeFormat,
+   pub prefer_series: bool,
+   pub show_times:    bool,
+   /// Set when the cover may show.
+   pub badge:         Option<Badge<'a>>,
+}
+
+/// The link to an item's cover. Jellyfin gives covers out without a sign-in, so it holds no key.
+#[must_use]
+pub fn cover(server: &str, item: &str) -> String {
+   if item.is_empty() { String::new() } else { format!("{server}/Items/{item}/Images/Primary") }
+}
+
+/// Whether an activity is something besides this plugin's own. Type 4 is the custom status.
+#[must_use]
+pub fn is_other(kind: Option<u64>, application: &str, own: u64) -> bool {
+   kind != Some(4) && application != own.to_string()
 }
 
 /// The server's address without a trailing slash, or none when it is not a web address.
@@ -110,8 +141,6 @@ pub fn state(media: &Media) -> String {
       media.title.clone()
    } else if media.is_audio && !media.album_title.is_empty() {
       format!("from {}", media.album_title)
-   } else if media.is_audio {
-      "Listening".to_owned()
    } else {
       "Watching".to_owned()
    }
@@ -154,19 +183,32 @@ fn json_string(text: &str, out: &mut String) {
    out.push('"');
 }
 
-/// The RPC `SET_ACTIVITY` object for the media. No cover art: the cover links
-/// carry the server key, and an activity is public, so they must never be in it.
+/// The RPC `SET_ACTIVITY` object for the media. An activity is public, so nothing in it may hold the
+/// server key.
 #[must_use]
-pub fn activity(media: &Media, format: EpisodeFormat, prefer_series: bool, show_times: bool, now: u64) -> String {
+pub fn activity(media: &Media, look: &Look, now: u64) -> String {
    let mut out = String::from("{\"type\":");
    out.push_str(if media.is_audio { "2" } else { "3" });
    out.push_str(",\"name\":");
-   json_string(&clip(&name(media, prefer_series)), &mut out);
+   json_string(&clip(&name(media, look.prefer_series)), &mut out);
    out.push_str(",\"details\":");
-   json_string(&clip(&details(media, format)), &mut out);
+   json_string(&clip(&details(media, look.format)), &mut out);
    out.push_str(",\"state\":");
    json_string(&clip(&state(media)), &mut out);
-   if show_times
+   if let Some(badge) = look.badge
+      && !media.cover.is_empty()
+   {
+      out.push_str(",\"assets\":{\"large_image\":");
+      json_string(&media.cover, &mut out);
+      out.push_str(",\"large_text\":");
+      json_string(&clip(&media.title), &mut out);
+      out.push_str(",\"small_image\":");
+      json_string(&format!("{}/web/favicon.png", badge.server), &mut out);
+      out.push_str(",\"small_text\":");
+      json_string(&clip(badge.name), &mut out);
+      out.push('}');
+   }
+   if look.show_times
       && let (Some(duration), Some(position)) = (media.duration_ms, media.position_ms)
       && duration > 0
    {
@@ -217,11 +259,22 @@ mod tests {
       let mut media = episode();
       media.duration_ms = Some(3_600_000);
       media.position_ms = Some(600_000);
-      let json = activity(&media, EpisodeFormat::Short, false, true, 10_000_000);
+      let mut look = Look { format: EpisodeFormat::Short, prefer_series: false, show_times: true, badge: None };
+      media.cover = cover("https://h", "7");
+      let json = activity(&media, &look, 10_000_000);
+      assert!(!json.contains("assets"));
       assert!(json.contains("\"type\":3"));
       assert!(json.contains("\"name\":\"The Pilot\""));
       assert!(json.contains("\"timestamps\":{\"start\":9400000,\"end\":13000000}"));
-      let silent = activity(&media, EpisodeFormat::Short, false, false, 10_000_000);
+      look.show_times = false;
+      look.badge = Some(Badge { server: "https://h", name: "Home" });
+      let silent = activity(&media, &look, 10_000_000);
+      assert!(silent.contains(
+         "\"assets\":{\"large_image\":\"https://h/Items/7/Images/Primary\",\"large_text\":\"The Pilot\",\
+          \"small_image\":\"https://h/web/favicon.png\",\"small_text\":\"Home\"}"
+      ));
+      assert!(is_other(Some(0), "", 5) && is_other(Some(2), "6", 5));
+      assert!(!is_other(Some(4), "", 5) && !is_other(Some(3), "5", 5));
       assert!(!silent.contains("timestamps"));
       assert_eq!(ticks_ms(10_000_000), 1000);
       assert_eq!(poll_ms(1.0), 5000);

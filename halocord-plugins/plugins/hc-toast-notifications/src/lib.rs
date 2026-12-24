@@ -77,9 +77,9 @@ struct Channel {
    level:  Level,
 }
 
-type Jump = (Option<u64>, u64, u64);
+type Jump = (Option<u64>, u64);
 
-/// A banner on screen, and the message it opens.
+/// A banner on screen, and the chat it opens.
 struct Shown {
    tag:   u32,
    /// When it closes by itself.
@@ -477,7 +477,7 @@ struct ToastNotifications;
    platform: "desktop",
    grants: [gateway],
    description: "Shows a toast notification whenever you receive a direct message, or a message your server settings would tell you about",
-   version: "0.2.2",
+   version: "0.2.3",
    author: "DavidHiFi",
 )]
 impl Plugin for ToastNotifications {
@@ -614,10 +614,10 @@ impl Plugin for ToastNotifications {
          let at = state.shown.iter().position(|shown| shown.tag == tag)?;
          Some(state.shown.remove(at))
       });
-      if let (UiEvent::Press, Some((guild, channel, message))) =
+      if let (UiEvent::Press, Some((guild, channel))) =
          (event, gone.and_then(|shown| shown.opens))
       {
-         let _ = navigate(guild, channel, Some(message));
+         let _ = navigate(guild, channel, None);
       }
    }
 }
@@ -726,22 +726,15 @@ async fn message(payload: &Payload) {
    }
    let Some(place) = seen.place else { return };
    let (decision, friends) = with_rules(|rules| (logic::verdict(&seen, rules), rules.friends));
-   let mut content = None;
-   let mut mentions = None;
+   let content = payload.content().unwrap_or_default();
    let wanted = match decision {
       Verdict::Show => true,
       Verdict::UnlessMuted => info.as_ref().is_some_and(|info| !info.muted),
       Verdict::AsServer => {
          let normal = info.as_ref().is_some_and(|info| {
-            let mentioned = !info.muted && info.level == Level::Mentions && {
-               mentions = json.get("mentions").map(|list| list.items());
-               mentions.as_ref().map_or_else(
-                  || {
-                     logic::mentions_user(content.insert(payload.content().unwrap_or_default()), me)
-                  },
-                  |people| people.iter().any(|user| id(user, "id") == Some(me)),
-               )
-            };
+            let mentioned = !info.muted
+               && info.level == Level::Mentions
+               && logic::mentions_user(&content, me);
             logic::server_wants(info.muted, info.level, mentioned)
          });
          normal || (friends && is_friend(author_id).await)
@@ -763,10 +756,10 @@ async fn message(payload: &Payload) {
       .or_else(|| text(&author, "global_name"))
       .or_else(|| text(&author, "username"))
       .unwrap_or_else(|| "Someone".to_owned());
-   let content = content.unwrap_or_else(|| payload.content().unwrap_or_default());
    let people: Vec<(u64, String)> = if content.contains("<@") {
-      mentions
-         .or_else(|| json.get("mentions").map(|list| list.items()))
+      json
+         .get("mentions")
+         .map(|list| list.items())
          .unwrap_or_default()
          .iter()
          .filter_map(|user| {
@@ -814,7 +807,7 @@ async fn message(payload: &Payload) {
       &title,
       &body,
       picture(author_id, Some(&author)),
-      Some((guild, channel, message)),
+      Some((guild, channel)),
       false,
    );
 }

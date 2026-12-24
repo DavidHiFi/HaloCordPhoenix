@@ -10,7 +10,10 @@ use std::{
 };
 
 use exports::sunbird::plugin::ui_handler::Event as UiEvent;
-use hcs_logic::json;
+use hcs_logic::{
+   audio,
+   json,
+};
 use logic::{
    LIST_LIMIT,
    PARSER_LABELS,
@@ -24,6 +27,7 @@ use sunbird::plugin::{
       current_user,
       defer,
       now,
+      sleep,
    },
    http::{
       Method,
@@ -72,6 +76,7 @@ use sunbird::plugin::{
       copy,
       open_dialog,
       open_url,
+      play_sound,
       toast,
    },
 };
@@ -88,6 +93,9 @@ const SIGNED_OUT: &str = "You have been signed out from Song Spotlight. Please s
 const MANAGER_KEY: &str = "manager";
 const COLLAPSE: &str = "collapseSongList";
 const LIMIT: &str = "profileSongsLimit";
+const VOLUME: &str = "previewVolume";
+/// How loud a preview plays at a volume of 100, the original's own level.
+const LOUDEST: f64 = 0.35;
 
 const USERS_MAX: usize = 500;
 const RENDERS_MAX: usize = 200;
@@ -98,6 +106,7 @@ const RENDER_MS: u64 = 60 * 60 * 1000;
 const THUMBNAIL: u32 = 48;
 
 const START: u32 = 0;
+const PLAYED: u32 = 1;
 const TAB: u32 = 1;
 const LIST_DIALOG: u32 = 2;
 const MANAGER: u32 = 3;
@@ -141,6 +150,14 @@ enum Source {
    Tidal(String),
 }
 
+impl Source {
+   fn key(&self) -> &str {
+      match self {
+         Self::Url(key) | Self::SoundCloud(key) | Self::Tidal(key) => key,
+      }
+   }
+}
+
 #[derive(Clone)]
 struct Audio {
    duration: u64,
@@ -168,7 +185,26 @@ type Rendered = Option<Rc<Render>>;
 #[derive(Clone)]
 enum Target {
    Open(String),
-   Preview(Source),
+   Preview {
+      source: Source,
+      button: Rc<Node>,
+      /// The song card it is in, whose next preview follows this one.
+      group:  u32,
+   },
+   More {
+      link:  Option<String>,
+      /// `None` for a track inside a list, which is looked up by its link.
+      song:  Option<Song>,
+      owned: bool,
+   },
+}
+
+/// The preview that is loading or playing.
+struct Playing {
+   key:     String,
+   tag:     u32,
+   turn:    u64,
+   started: bool,
 }
 
 struct Profile {
@@ -208,6 +244,8 @@ struct State {
    manager: Option<Manager>,
    targets: HashMap<u32, Target>,
    turn:    u64,
+   playing: Option<Playing>,
+   plays:   u64,
 }
 
 thread_local! {
@@ -245,6 +283,12 @@ fn define() {
          ),
          kind:        SettingKind::Number(SONG_LIMIT as f64),
       },
+      Spec {
+         key:         VOLUME.to_owned(),
+         title:       "Preview volume".to_owned(),
+         description: Some("Volume of song previews when played, from 0 to 100".to_owned()),
+         kind:        SettingKind::Number(100.0),
+      },
    ]);
 }
 
@@ -256,6 +300,13 @@ fn limit() -> f64 {
    match settings::get(LIMIT) {
       settings::Value::Number(number) => number,
       _ => SONG_LIMIT as f64,
+   }
+}
+
+fn preview_volume() -> f64 {
+   match settings::get(VOLUME) {
+      settings::Value::Number(number) => number.clamp(0.0, 100.0),
+      _ => 100.0,
    }
 }
 
@@ -1345,10 +1396,15 @@ fn details(track: &Track, service: Option<&str>) -> String {
    parts.join(" · ")
 }
 
-/// Open and Preview buttons for a track.
+/// Open, Preview and More buttons for a track. `song` is the picked song this
+/// is, or `None` for a track inside a list.
 fn track_buttons(
    tag: u32,
    track: &Track,
+   song: Option<&Song>,
+   owned: bool,
+   group: u32,
+   playing: Option<&str>,
    targets: &mut HashMap<u32, Target>,
 ) -> Result<Node, UiError> {
    let buttons = row(tag)?;
@@ -1357,11 +1413,24 @@ fn track_buttons(
       buttons.insert(&button(open, "Open", ButtonStyle::Ghost, false)?, None);
    }
    if let Some(audio) = &track.audio {
-      let preview = add_target(targets, Target::Preview(audio.source.clone()));
-      buttons.insert(
-         &button(preview, "Preview", ButtonStyle::Ghost, false)?,
-         None,
-      );
+      // Its tag comes first, as the target holds the button made with it.
+      let preview = add_target(targets, Target::Open(String::new()));
+      let on = playing == Some(audio.source.key());
+      let made = Rc::new(Node::create(preview, &preview_button(on))?);
+      buttons.insert(&made, None);
+      targets.insert(preview, Target::Preview {
+         source: audio.source.clone(),
+         button: made,
+         group,
+      });
+   }
+   if song.is_some() || track.link.is_some() {
+      let more = add_target(targets, Target::More {
+         link: track.link.clone(),
+         song: song.cloned(),
+         owned,
+      });
+      buttons.insert(&button(more, "More", ButtonStyle::Ghost, false)?, None);
    }
    Ok(buttons)
 }
@@ -1370,9 +1439,12 @@ fn song_card(
    tag: u32,
    song: &Song,
    render: Option<&Render>,
+   owned: bool,
+   playing: Option<&str>,
    targets: &mut HashMap<u32, Target>,
 ) -> Result<Node, UiError> {
    let card = column(tag, Space::Xs)?;
+   let group = TARGET + targets.len() as u32;
    let service = logic::service_label(&song.service);
    let Some(render) = render else {
       card.insert(
@@ -1415,7 +1487,8 @@ fn song_card(
    words.insert(&text(tag, line, TextStyle::Muted)?, None);
    top.insert(&words, None);
    card.insert(&top, None);
-   card.insert(&track_buttons(tag, &render.head, targets)?, None);
+   let buttons = track_buttons(tag, &render.head, Some(song), owned, group, playing, targets)?;
+   card.insert(&buttons, None);
    if let Some(list) = &render.list
       && !list.is_empty()
    {
@@ -1438,7 +1511,7 @@ fn song_card(
             None,
          );
          line.insert(&text(tag, details(track, None), TextStyle::Muted)?, None);
-         line.insert(&track_buttons(tag, track, targets)?, None);
+         line.insert(&track_buttons(tag, track, None, owned, group, playing, targets)?, None);
          tracks.insert(&line, None);
       }
       scroll.insert(&tracks, None);
@@ -1449,8 +1522,12 @@ fn song_card(
 
 fn draw_profile(state: &mut State) -> Result<(), UiError> {
    let State {
-      profile, targets, ..
+      profile,
+      targets,
+      playing,
+      ..
    } = state;
+   let playing = playing.as_ref().map(|playing| playing.key.as_str());
    let Some(profile) = profile.as_mut() else {
       return Ok(());
    };
@@ -1480,7 +1557,8 @@ fn draw_profile(state: &mut State) -> Result<(), UiError> {
       );
    } else {
       let actions = row(TAB)?;
-      if current_user() == Some(profile.user) {
+      let owned = current_user() == Some(profile.user);
+      if owned {
          actions.insert(
             &button(EDIT, "Edit songs", ButtonStyle::Secondary, false)?,
             None,
@@ -1510,7 +1588,10 @@ fn draw_profile(state: &mut State) -> Result<(), UiError> {
       } else {
          let count = logic::shown(profile.songs.len(), limit(), profile.expanded);
          for (song, render) in profile.songs.iter().zip(&profile.renders).take(count) {
-            body.insert(&song_card(TAB, song, render.as_deref(), targets)?, None);
+            body.insert(
+               &song_card(TAB, song, render.as_deref(), owned, playing, targets)?,
+               None,
+            );
          }
          let left = profile.songs.len() - count;
          if left > 0 {
@@ -1528,15 +1609,18 @@ fn open_list(state: &mut State) -> Result<(), UiError> {
       profile,
       targets,
       list,
+      playing,
       ..
    } = state;
+   let playing = playing.as_ref().map(|playing| playing.key.as_str());
    let Some(profile) = profile.as_ref() else {
       return Ok(());
    };
+   let owned = current_user() == Some(profile.user);
    let root = column(LIST_DIALOG, Space::Md)?;
    for (song, render) in profile.songs.iter().zip(&profile.renders) {
       root.insert(
-         &song_card(LIST_DIALOG, song, render.as_deref(), targets)?,
+         &song_card(LIST_DIALOG, song, render.as_deref(), owned, playing, targets)?,
          None,
       );
    }
@@ -1769,6 +1853,7 @@ fn current_turn(turn: u64) -> bool {
 }
 
 async fn open_profile(user: u64) {
+   stop_preview();
    let root = match column(TAB, Space::Md) {
       Ok(root) => root,
       Err(err) => return report(Err(err)),
@@ -2042,17 +2127,229 @@ async fn press_target(tag: u32) {
    let Some(target) = STATE.with_borrow(|state| state.targets.get(&tag).cloned()) else {
       return;
    };
-   let link = match target {
-      Target::Open(link) => Some(link),
-      Target::Preview(source) => preview_link(source).await,
-   };
-   match link {
-      Some(link) => {
-         if let Err(err) = open_url(&link) {
-            toast(&format!("Song Spotlight: {}", err.name()));
+   match target {
+      Target::Open(link) => open_link(&link),
+      Target::Preview { source, .. } => {
+         let playing =
+            STATE.with_borrow(|state| state.playing.as_ref().map(|playing| playing.key.clone()));
+         stop_preview();
+         if playing.as_deref() != Some(source.key()) {
+            play_preview(tag, source).await;
          }
       },
-      None => toast("No preview found for this song"),
+      Target::More { link, song, owned } => more(link, song, owned).await,
+   }
+}
+
+fn open_link(link: &str) {
+   if let Err(err) = open_url(link) {
+      toast(&format!("Song Spotlight: {}", err.name()));
+   }
+}
+
+/// The menu a right-click opens on a song in the original.
+async fn more(link: Option<String>, song: Option<Song>, owned: bool) {
+   #[derive(Clone, Copy)]
+   enum Pick {
+      Copy,
+      Steal,
+      Remove,
+   }
+   let link = link.or_else(|| song.as_ref().and_then(logic::song_link));
+   let mut picks = Vec::new();
+   if link.is_some() {
+      picks.push((Pick::Copy, "Copy link"));
+   }
+   if !owned || song.is_none() {
+      picks.push((Pick::Steal, "Steal song"));
+   } else {
+      picks.push((Pick::Remove, "Remove song"));
+   }
+   let rows = picks
+      .iter()
+      .map(|(pick, label)| {
+         Choice {
+            label:  (*label).to_owned(),
+            icon:   None,
+            danger: matches!(pick, Pick::Remove),
+         }
+      })
+      .collect();
+   let picked = choose(None, None, rows).await;
+   match picked.and_then(|at| picks.get(at as usize)).map(|(pick, _)| *pick) {
+      Some(Pick::Copy) => {
+         if let Some(link) = link {
+            copy(&link);
+            toast("Copied link!");
+         }
+      },
+      Some(Pick::Steal) => steal(link, song).await,
+      Some(Pick::Remove) => {
+         if let Some(song) = song {
+            remove_song(&song).await;
+         }
+      },
+      None => {},
+   }
+}
+
+async fn my_songs() -> Vec<Song> {
+   if my_data().is_none() {
+      get_data().await;
+   }
+   my_data().map(|data| data.songs).unwrap_or_default()
+}
+
+/// Puts someone's song in your own list. It is only saved from the window this
+/// opens, like the original.
+async fn steal(link: Option<String>, song: Option<Song>) {
+   let mine = my_songs().await;
+   if mine.len() >= SONG_LIMIT {
+      return toast("You don't have enough space!");
+   }
+   let song = match (song, link) {
+      (Some(song), _) => Some(song),
+      (None, Some(link)) => parse_link(&link).await,
+      (None, None) => None,
+   };
+   let Some(song) = song else {
+      return toast("Uh oh, this song doesn't exist!");
+   };
+   if mine.iter().any(|known| known.sid() == song.sid()) {
+      return toast("You already have this song added!");
+   }
+   render(&song).await;
+   open_manager().await;
+   let mut result = Ok(());
+   edit_songs(|manager| result = logic::add(&mut manager.songs, song));
+   if let Err(err) = result {
+      toast(err);
+   }
+}
+
+async fn remove_song(song: &Song) {
+   let sid = song.sid();
+   if !my_songs().await.iter().any(|known| known.sid() == sid) {
+      return toast("You... don't have this song added?");
+   }
+   open_manager().await;
+   edit_songs(|manager| manager.songs.retain(|known| known.sid() != sid));
+}
+
+fn preview_button(on: bool) -> Component {
+   Component::Button(Button {
+      label:    if on { "Stop" } else { "Preview" }.to_owned(),
+      icon:     None,
+      style:    ButtonStyle::Ghost,
+      active:   on,
+      disabled: false,
+   })
+}
+
+/// Turns every button for the preview `key` to Stop, or back.
+fn mark_preview(state: &State, key: &str, on: bool) {
+   for target in state.targets.values() {
+      if let Target::Preview { source, button, .. } = target
+         && source.key() == key
+      {
+         let _ = button.update(&preview_button(on));
+      }
+   }
+}
+
+fn stop_preview() {
+   STATE.with_borrow_mut(|state| {
+      if let Some(playing) = state.playing.take() {
+         mark_preview(state, &playing.key, false);
+         if playing.started {
+            let _ = play_sound(None, 0);
+         }
+      }
+   });
+}
+
+fn still_playing(turn: u64) -> bool {
+   STATE.with_borrow(|state| {
+      let playing = state.playing.as_ref();
+      playing.is_some_and(|playing| playing.turn == turn)
+   })
+}
+
+async fn play_preview(tag: u32, source: Source) {
+   let turn = STATE.with_borrow_mut(|state| {
+      state.plays += 1;
+      state.playing = Some(Playing {
+         key: source.key().to_owned(),
+         tag,
+         turn: state.plays,
+         started: false,
+      });
+      mark_preview(state, source.key(), true);
+      state.plays
+   });
+   let link = preview_link(source).await;
+   let sound = match &link {
+      Some(link) => get(link.clone(), Vec::new()).await.filter(ok),
+      None => None,
+   };
+   if !still_playing(turn) {
+      return;
+   }
+   let (Some(link), Some(sound)) = (link, sound) else {
+      stop_preview();
+      return toast("Failed to play song preview!");
+   };
+   #[expect(
+      clippy::cast_possible_truncation,
+      clippy::cast_sign_loss,
+      reason = "clamped"
+   )]
+   let volume = (LOUDEST * preview_volume()).round() as u8;
+   // Discord plays MP3, Ogg and WAV. Apple's previews are none of those, so
+   // those open in the browser instead.
+   if play_sound(Some(&sound.body), volume).is_err() {
+      stop_preview();
+      return open_link(&link);
+   }
+   STATE.with_borrow_mut(|state| {
+      if let Some(playing) = &mut state.playing {
+         playing.started = true;
+      }
+   });
+   if let Some(length) = audio::duration_ms(&sound.body) {
+      sleep(u32::try_from(length).unwrap_or(u32::MAX)).await;
+      if still_playing(turn) {
+         defer(PLAYED, turn);
+      }
+   }
+}
+
+/// Goes on to the next preview in the same song, like the original.
+async fn preview_ended(turn: u64) {
+   if !still_playing(turn) {
+      return;
+   }
+   let next = STATE.with_borrow(|state| {
+      let tag = state.playing.as_ref()?.tag;
+      let Some(Target::Preview { group, .. }) = state.targets.get(&tag) else {
+         return None;
+      };
+      state
+         .targets
+         .iter()
+         .filter_map(|(at, target)| {
+            match target {
+               Target::Preview {
+                  source, group: of, ..
+               } if *at > tag && of == group => Some((*at, source.clone())),
+               _ => None,
+            }
+         })
+         .min_by_key(|(at, _)| *at)
+   });
+   stop_preview();
+   if let Some((tag, source)) = next {
+      play_preview(tag, source).await;
    }
 }
 
@@ -2075,7 +2372,7 @@ struct SongSpotlight;
    warning: "Signs in to dc.songspotlight.nexpid.xyz with your Discord account, sends it your \
              song list, and asks Spotify, Apple Music, SoundCloud and Tidal for song details",
    description: "Show off songs on your profile",
-   version: "0.1.2",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for SongSpotlight {
@@ -2092,9 +2389,11 @@ impl Plugin for SongSpotlight {
       Ok(())
    }
 
-   async fn deferred(tag: u32, _id: u64) {
-      if tag == START {
-         get_data().await;
+   async fn deferred(tag: u32, id: u64) {
+      match tag {
+         START => get_data().await,
+         PLAYED => preview_ended(id).await,
+         _ => {},
       }
    }
 
@@ -2111,8 +2410,14 @@ impl Plugin for SongSpotlight {
    async fn ui_event(tag: u32, event: UiEvent, _place: Place) {
       match (tag, event) {
          (TAB, UiEvent::Opened(user)) => open_profile(user).await,
-         (TAB, UiEvent::Dismissed) => STATE.with_borrow_mut(|state| state.profile = None),
-         (LIST_DIALOG, UiEvent::Dismissed) => STATE.with_borrow_mut(|state| state.list = None),
+         (TAB, UiEvent::Dismissed) => {
+            stop_preview();
+            STATE.with_borrow_mut(|state| state.profile = None);
+         },
+         (LIST_DIALOG, UiEvent::Dismissed) => {
+            stop_preview();
+            STATE.with_borrow_mut(|state| state.list = None);
+         },
          (MANAGER, UiEvent::Dismissed) => STATE.with_borrow_mut(|state| state.manager = None),
          (MORE, UiEvent::Press) => {
             STATE.with_borrow_mut(|state| {

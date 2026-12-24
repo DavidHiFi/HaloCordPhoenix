@@ -1,0 +1,5 @@
+renamed	delayBetweenDeletes	delay
+renamed	showProgress	progress
+renamed	skipSystemMessages	ignoreSystem
+renamed	deleteRetries	retries
+renamed	verifyAfterFailure	verify

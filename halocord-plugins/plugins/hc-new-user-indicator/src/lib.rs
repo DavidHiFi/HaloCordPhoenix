@@ -20,6 +20,7 @@ use sunbird::plugin::{
       GlyphArt,
       Piece,
       Rendered,
+      add_profile_section,
       decorate,
    },
 };
@@ -30,61 +31,69 @@ struct Options {
    #[setting(
       key = "days",
       title = "Newer than (days)",
-      description = "Accounts younger than this many days get the mark",
+      description = "Amount of days to trigger badge.",
       default = 30.0
    )]
    days:     f64,
    #[setting(
       key = "label",
       title = "Label",
-      description = "Text drawn beside a new account's name. Leave empty for only the icon and age",
-      default = "New"
+      description = "Text drawn after the mark, before the age. Empty for none",
+      default = ""
    )]
    label:    String,
    #[setting(
       key = "showAge",
       title = "Show age",
-      description = "Add how old the account is, like 3d",
+      description = "How old the account is beside the mark, like 3d",
       default = true
    )]
    show_age: bool,
    #[setting(
       key = "icon",
       title = "Show icon",
-      description = "Draw a small sprout before the label",
+      description = "The red exclamation mark",
       default = true
    )]
    icon:     bool,
    #[setting(
       key = "color",
       title = "Colour",
-      description = "Hex colour of the mark, like #a6e3a1",
-      default = "#a6e3a1"
+      description = "Hex colour of the mark, like #dd2e44",
+      default = "#dd2e44"
    )]
    color:    String,
    #[setting(
       key = "inChat",
       title = "In chat",
-      description = "Mark names in message headers",
+      description = "Enable on messages.",
       default = true
    )]
    in_chat:  bool,
    #[setting(
       key = "inLists",
       title = "In member and DM lists",
-      description = "Mark names in the member list and DM list",
+      description = "Enable on member list.",
       default = true
    )]
    in_lists: bool,
+   #[setting(
+      key = "badges",
+      title = "On profiles",
+      description = "Enable on badges. Phones only, as a line on the profile",
+      default = true
+   )]
+   badges:   bool,
 }
 
-const GREEN: u32 = 0xFF57_F287;
-const SPROUT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11 20v-6.2C7.6 13.4 5 10.5 5 7V5h2c2.4 0 4.5 1.2 5.7 3.1C13.9 6.2 16 5 18.5 5H20v1.5c0 3.4-2.5 6.2-7 6.7V20z"/></svg>"#;
+const RED: u32 = 0xFFDD_2E44;
+const MARK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2c1.9 0 3.2 1.4 3 3.3l-1 9.2c-.1 1.1-.9 1.8-2 1.8s-1.9-.7-2-1.8l-1-9.2C8.8 3.4 10.1 2 12 2z"/><circle cx="12" cy="19.7" r="2.3"/></svg>"#;
 
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
 enum Hook {
    Chat,
    Lists,
+   Profile,
    /// Looks up whether a young account is a bot.
    Bot,
 }
@@ -115,6 +124,10 @@ fn place(options: &Options) -> Result<(), String> {
             .map_err(|err| format!("{}: {}", place.name(), err.name()))?,
       );
    }
+   if options.badges {
+      // Only phones have a place for it, and the rest should work without.
+      made.extend(add_profile_section(Hook::Profile.into(), "New account", 0).ok());
+   }
    DECORATORS.set(made);
    Ok(())
 }
@@ -139,8 +152,8 @@ struct NewUserIndicator;
 #[sunbird_sdk::plugin(
    settings: Options,
    grants: [gateway],
-   description: "Marks accounts made in the last few days beside their name in chat and in member lists",
-   version: "0.2.1",
+   description: "Adds an indicator if a person's account was created recently",
+   version: "0.3.0",
    author: "DavidHiFi",
    tags: Hook,
 )]
@@ -150,7 +163,7 @@ impl Plugin for NewUserIndicator {
    }
 
    async fn setting_changed(key: OptionsKey, settings: Options) {
-      if matches!(key, OptionsKey::InChat | OptionsKey::InLists) {
+      if matches!(key, OptionsKey::InChat | OptionsKey::InLists | OptionsKey::Badges) {
          let _ = place(&settings);
       } else {
          DECORATORS.with_borrow(|all| {
@@ -183,13 +196,23 @@ impl Plugin for NewUserIndicator {
       }
    }
 
-   fn render(_tag: Hook, id: u64) -> Option<Rendered> {
+   fn render(tag: Hook, id: u64) -> Option<Rendered> {
       let options = Options::load();
       let age = logic::young(id, now(), options.days)?;
       if is_bot(id) != Some(false) {
          return None;
       }
-      let color = logic::color(&options.color).unwrap_or(GREEN);
+      let color = logic::color(&options.color).unwrap_or(RED);
+      if matches!(tag, Hook::Profile) {
+         return Some(Rendered {
+            pieces: vec![Piece {
+               text:  logic::created(age),
+               color: Some(color),
+               icons: Vec::new(),
+            }],
+            tint:   None,
+         });
+      }
       let mut text = options.label.trim().to_owned();
       if options.show_age {
          if !text.is_empty() {
@@ -199,7 +222,7 @@ impl Plugin for NewUserIndicator {
       }
       let icons = if options.icon {
          vec![Glyph {
-            art:   GlyphArt::Svg(SPROUT.to_owned()),
+            art:   GlyphArt::Svg(MARK.to_owned()),
             color: Some(color),
             uri:   None,
          }]

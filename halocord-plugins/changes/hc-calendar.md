@@ -1,0 +1,1 @@
+- **Calendar 0.2.0:** The window now matches TestCord's: the month on the left and the day's notes on the right, with search, categories, colours, a month picker and dots for each note. Notes can repeat, each has its own reminder and timestamp style, and can be edited or duplicated. Export and import files, or read your Google Calendar. Notes you already have are kept.

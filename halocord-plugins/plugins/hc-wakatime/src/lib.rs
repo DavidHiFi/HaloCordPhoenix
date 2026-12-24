@@ -19,6 +19,10 @@ use sunbird::plugin::{
       Request,
       fetch,
    },
+   log::{
+      Level,
+      write,
+   },
    types::Place,
 };
 
@@ -60,6 +64,13 @@ struct Options {
       default = 2.0
    )]
    interval: f64,
+   #[setting(
+      key = "debug",
+      title = "Debug logging",
+      description = "Write a line to Sunbird's log for every heartbeat sent",
+      default = false
+   )]
+   debug:    bool,
 }
 
 #[derive(Default)]
@@ -122,7 +133,7 @@ struct Wakatime;
    settings: Options,
    grants: [http],
    description: "Counts your Discord time in WakaTime, with your own WakaTime key",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]
@@ -140,6 +151,11 @@ impl Plugin for Wakatime {
          let options = Options::load();
          if options.send && !options.key.trim().is_empty() {
             let result = heartbeat(&options).await;
+            if result != "sent" {
+               write(Level::Warn, &format!("wakatime: heartbeat failed: {result}"));
+            } else if options.debug {
+               write(Level::Info, "wakatime: heartbeat sent");
+            }
             STATE.with_borrow_mut(|state| {
                if result == "sent" {
                   state.sent += 1;

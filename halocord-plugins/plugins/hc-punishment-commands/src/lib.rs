@@ -1,7 +1,10 @@
 mod logic;
+#[path = "../../shared/window.rs"]
+mod window;
 
 use std::cell::RefCell;
 
+use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
    commands::{
       Argument,
@@ -21,9 +24,14 @@ use sunbird::plugin::{
    types::Place,
    ui::{
       Action,
+      ButtonStyle,
       Choice,
+      DialogSize,
       MenuAction,
       MenuTarget,
+      Mounted,
+      Space,
+      UiError,
       add_menu_action,
       current_place,
       toast,
@@ -41,7 +49,7 @@ struct Options {
       default = "10m,1h,6h,12h,1d,7d"
    )]
    durations: String,
-   #[setting(key = "reason", title = "Reason", description = "Reason added to commands sent from the menu. Leave it empty for none", default = "")]
+   #[setting(key = "reason", title = "Reason", description = "Reason the window starts with. Leave it empty for none", default = "")]
    reason:    String,
    #[setting(
       key = "guildIds",
@@ -67,6 +75,10 @@ struct Options {
 
 const MENU: u32 = 1;
 const COMMAND: u32 = 2;
+const DURATION: u32 = 3;
+const REASON: u32 = 4;
+const SEND: u32 = 5;
+const WINDOW: u32 = 6;
 
 #[derive(Default)]
 struct State {
@@ -74,8 +86,38 @@ struct State {
    _command: Option<Command>,
 }
 
+/// The open "Mute" window and what is typed in it.
+struct Asking {
+   _window:  Mounted,
+   user:     u64,
+   duration: String,
+   reason:   String,
+}
+
 thread_local! {
    static STATE: RefCell<State> = RefCell::new(State::default());
+   static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
+}
+
+/// Opens the window that asks for a reason, and for a length too when the menu gave none.
+fn ask(user: u64, duration: Option<&str>) -> Result<(), UiError> {
+   let reason = Options::load().reason;
+   let mut fields = Vec::new();
+   if duration.is_none() {
+      fields.push(window::input(DURATION, "", "Duration, for example 2h", false)?);
+   }
+   fields.push(window::input(REASON, &reason, "Reason (optional)", false)?);
+   let root = window::tagged_column(WINDOW, Space::Md, fields)?;
+   let footer = window::row(Space::Sm, vec![window::button(SEND, "Send", ButtonStyle::Primary)?])?;
+   let title = duration.map_or_else(|| "Mute".to_owned(), |length| format!("Mute for {length}"));
+   let window = window::open(&title, DialogSize::Small, &root, Some(&footer))?;
+   ASKING.set(Some(Asking {
+      _window: window,
+      user,
+      duration: duration.unwrap_or_default().to_owned(),
+      reason,
+   }));
+   Ok(())
 }
 
 fn apply(options: &Options) -> Result<(), String> {
@@ -146,7 +188,7 @@ struct PunishmentCommands;
    settings: Options,
    grants: [discord_write],
    description: "Sends your moderation bot's punish command from the menu on a person or from /punish",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "HaloCord (from TestCord's PunishmentCommands by x2b)",
    enabled: false,
 )]
@@ -175,18 +217,51 @@ impl Plugin for PunishmentCommands {
    fn menu_children(_tag: u32, _target: MenuTarget, _id: u64) -> Vec<Choice> {
       logic::listed(&Options::load().durations)
          .into_iter()
-         .map(|duration| Choice { label: format!("Mute for {duration}"), icon: None, danger: true })
+         .map(|duration| format!("Mute for {duration}"))
+         .chain(["Mute (custom duration)".to_owned()])
+         .map(|label| Choice { label, icon: None, danger: true })
          .collect()
    }
 
    async fn menu_action(_tag: u32, child: Option<u32>, _target: MenuTarget, id: u64) {
-      let options = Options::load();
-      let durations = logic::listed(&options.durations);
-      let Some(duration) = child.and_then(|child| durations.get(child as usize)) else {
-         toast("Pick a length from the submenu, or use /punish");
-         return;
-      };
-      punish(id, duration, &options.reason).await;
+      let durations = logic::listed(&Options::load().durations);
+      let duration = child.and_then(|child| durations.get(child as usize));
+      if let Err(err) = ask(id, duration.map(String::as_str)) {
+         toast(&format!("Could not open the window: {}", err.name()));
+      }
+   }
+
+   async fn ui_event(tag: u32, event: Event, _place: Place) {
+      match (tag, event) {
+         (DURATION, Event::Input(text)) => {
+            ASKING.with_borrow_mut(|asking| {
+               if let Some(asking) = asking {
+                  asking.duration = text;
+               }
+            });
+         },
+         (REASON, Event::Input(text)) => {
+            ASKING.with_borrow_mut(|asking| {
+               if let Some(asking) = asking {
+                  asking.reason = text;
+               }
+            });
+         },
+         (SEND, Event::Press) | (DURATION | REASON, Event::Submit(_)) => {
+            let ready = ASKING.with_borrow(|asking| {
+               asking.as_ref().is_some_and(|asking| !asking.duration.trim().is_empty())
+            });
+            if !ready {
+               toast("Type how long the mute should be, for example 2h");
+               return;
+            }
+            if let Some(asking) = ASKING.take() {
+               punish(asking.user, &asking.duration, &asking.reason).await;
+            }
+         },
+         (WINDOW, Event::Dismissed) => drop(ASKING.take()),
+         _ => {},
+      }
    }
 
    async fn command_with(_tag: u32, arguments: Vec<Argument>, _place: Place) -> Outcome {

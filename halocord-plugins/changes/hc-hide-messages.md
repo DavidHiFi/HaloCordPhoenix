@@ -1,0 +1,1 @@
+- **Hide Messages 0.1.1:** the Hide row has its icon.

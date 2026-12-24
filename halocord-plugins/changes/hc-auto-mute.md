@@ -1,0 +1,1 @@
+- **Auto Mute 0.2.0:** Someone who is not your friend joining now really mutes you, a removed friend stops counting as one, and leaving or unmuting follows the original's rules.

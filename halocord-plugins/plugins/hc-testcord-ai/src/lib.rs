@@ -1,4 +1,12 @@
+#[path = "../../shared/cache.rs"]
+mod cache;
+mod chat;
 mod logic;
+mod tasks;
+#[path = "../../shared/title_bar.rs"]
+mod title_bar;
+#[path = "../../shared/window.rs"]
+mod window;
 
 use std::cell::RefCell;
 
@@ -6,6 +14,7 @@ use logic::{
    Action,
    History,
 };
+use exports::sunbird::plugin::ui_handler::Event;
 use sunbird::plugin::{
    commands::{
       Command,
@@ -19,9 +28,32 @@ use sunbird::plugin::{
       Request,
       fetch,
    },
+   entities::Message,
    json::Value,
-   types::Place,
-   ui::toast,
+   log::{
+      Level,
+      write,
+   },
+   settings::{
+      self,
+      Value as SettingValue,
+   },
+   types::{
+      Icon,
+      Place,
+   },
+   ui::{
+      Action as Row,
+      Button,
+      ButtonStyle,
+      Choice,
+      Component,
+      MessageAction,
+      Mounted,
+      Node,
+      add_message_action,
+      toast,
+   },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
@@ -107,15 +139,32 @@ struct Options {
       default = 6.0
    )]
    memory:      f64,
+   #[setting(
+      key = "titleBarButton",
+      title = "Title bar button",
+      description = "Shows a button in the title bar that opens the chat window",
+      default = true
+   )]
+   button:      bool,
+   #[setting(
+      key = "discordActions",
+      title = "Let it act in Discord",
+      description = "In the chat window, ask it to message a friend or join a voice channel. It \
+                     checks with you before each one. Your friends' names go to the AI service with \
+                     those questions",
+      default = false
+   )]
+   act:         bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Tag)]
-enum Hook {
-   Ask,
-}
+const ASK: u32 = 1;
+const OPEN: u32 = 2;
+const ROW: u32 = 3;
 
 thread_local! {
    static COMMAND: RefCell<Option<Command>> = const { RefCell::new(None) };
+   static BUTTON: RefCell<Option<Mounted>> = const { RefCell::new(None) };
+   static ACTION: RefCell<Option<Row>> = const { RefCell::new(None) };
    static HISTORY: RefCell<History> = RefCell::new(History::default());
 }
 
@@ -136,53 +185,67 @@ fn place_command(name: &str) {
       required:    false,
    };
    let about = "Ask an AI. The answer is only shown to you";
-   match declare(Hook::Ask.into(), &name, about, None, &[parameter]) {
+   match declare(ASK, &name, about, None, &[parameter]) {
       Ok(command) => COMMAND.set(Some(command)),
       Err(err) => toast(&format!("AI Chat: /{name} is unavailable ({err:?})")),
    }
 }
 
-/// The address, key and model for the chosen service, or why it can't be asked yet.
-fn service(options: &Options) -> Result<(String, String, String), String> {
+/// Where the chosen service is, the key it takes and the model it runs.
+struct Service {
+   base:  String,
+   key:   String,
+   model: String,
+}
+
+/// The chosen service, or why it can't be asked yet.
+fn service(options: &Options) -> Result<Service, String> {
    match options.provider {
       Provider::Groq => {
          if options.groq_key.trim().is_empty() {
-            return Err("Add your Groq key in AI Chat's settings first.".to_owned());
+            return Err("add your Groq key in AI Chat's settings first".to_owned());
          }
-         Ok((
-            logic::endpoint("https://api.groq.com/openai/v1"),
-            options.groq_key.trim().to_owned(),
-            options.groq_model.clone(),
-         ))
+         Ok(Service {
+            base:  "https://api.groq.com/openai/v1".to_owned(),
+            key:   options.groq_key.trim().to_owned(),
+            model: options.groq_model.clone(),
+         })
       },
       Provider::Custom => {
          let base = options.custom_base.trim();
          if !base.starts_with("https://") && !base.starts_with("http://") {
-            return Err("Add the other service's address in AI Chat's settings first.".to_owned());
+            return Err("add the other service's address in AI Chat's settings first".to_owned());
          }
-         if options.custom_model.trim().is_empty() {
-            return Err("Add the other service's model in AI Chat's settings first.".to_owned());
-         }
-         Ok((
-            logic::endpoint(base),
-            options.custom_key.trim().to_owned(),
-            options.custom_model.clone(),
-         ))
+         Ok(Service {
+            base:  base.to_owned(),
+            key:   options.custom_key.trim().to_owned(),
+            model: options.custom_model.clone(),
+         })
       },
    }
 }
 
-async fn ask(question: String) -> Result<String, String> {
-   let options = Options::load();
-   let (url, key, model) = service(&options)?;
-   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
-   let keep = options.memory.clamp(0.0, 50.0) as usize;
-   let mut turns = HISTORY.with_borrow(|history| history.turns.clone());
-   if keep == 0 {
-      turns.clear();
+impl Options {
+   fn model(&self) -> &str {
+      match self.provider {
+         Provider::Groq => &self.groq_model,
+         Provider::Custom => &self.custom_model,
+      }
    }
-   turns.push(logic::Turn { mine: true, text: question.clone() });
-   let body = logic::body(&model, &options.system, options.temperature, &turns);
+
+   /// Saves `model` for the chosen service. False when it could not be saved.
+   fn pick_model(&self, model: &str) -> bool {
+      let key = match self.provider {
+         Provider::Groq => "groqModel",
+         Provider::Custom => "customModel",
+      };
+      HISTORY.with_borrow_mut(History::clear);
+      settings::set(key, &SettingValue::Text(model.to_owned()))
+   }
+}
+
+/// Asks the service and reads its answer, or says in plain words why there is none.
+async fn call(method: Method, url: String, key: &str, body: Option<String>) -> Result<Value, String> {
    let mut headers = vec![
       ("Accept".to_owned(), "application/json".to_owned()),
       ("Content-Type".to_owned(), "application/json".to_owned()),
@@ -190,34 +253,80 @@ async fn ask(question: String) -> Result<String, String> {
    if !key.is_empty() {
       headers.push(("Authorization".to_owned(), format!("Bearer {key}")));
    }
-   let request = Request { method: Method::Post, url, headers, body: Some(body.into_bytes()) };
+   let request = Request { method, url, headers, body: body.map(String::into_bytes) };
    let reply = fetch(request)
       .await
       .map_err(|err| format!("the service could not be reached ({err:?})"))?;
-   let text = String::from_utf8_lossy(&reply.body);
-   let json = Value::parse(&text);
-   if !(200..300).contains(&reply.status) {
-      let why = json
-         .as_ref()
-         .and_then(|json| json.get("error"))
-         .and_then(|error| error.get("message").and_then(|message| message.text()))
-         .unwrap_or_default();
-      return Err(match reply.status {
-         401 | 403 => "the service turned the key down. Check it in AI Chat's settings".to_owned(),
-         429 => "the service says too many questions; wait a moment".to_owned(),
-         status if why.is_empty() => format!("the service answered {status}"),
-         status => format!("the service answered {status}: {why}"),
-      });
+   let json = Value::parse(&String::from_utf8_lossy(&reply.body));
+   if (200..300).contains(&reply.status) {
+      return json.ok_or_else(|| "the service's answer made no sense".to_owned());
    }
-   let answer = json
-      .as_ref()
-      .and_then(|json| json.get("choices"))
+   let why = json
+      .and_then(|json| json.get("error")?.get("message")?.text())
+      .unwrap_or_default();
+   Err(match reply.status {
+      401 | 403 => "the service turned the key down. Check it in AI Chat's settings".to_owned(),
+      429 => "the service says too many questions; wait a moment".to_owned(),
+      status if why.is_empty() => format!("the service answered {status}"),
+      status => format!("the service answered {status}: {why}"),
+   })
+}
+
+/// The service's answer to `turns`, at most `limit` of its tokens long.
+async fn complete(
+   options: &Options,
+   system: &str,
+   temperature: f64,
+   turns: &[logic::Turn],
+   limit: Option<u32>,
+) -> Result<String, String> {
+   let service = service(options)?;
+   if service.model.trim().is_empty() {
+      return Err("choose a model in AI Chat's settings first".to_owned());
+   }
+   let body = logic::body(&service.model, system, temperature, turns, limit);
+   call(Method::Post, logic::endpoint(&service.base), &service.key, Some(body))
+      .await?
+      .get("choices")
       .and_then(|choices| choices.items().into_iter().next())
-      .and_then(|choice| choice.get("message"))
-      .and_then(|message| message.get("content"))
-      .and_then(|content| content.text())
+      .and_then(|choice| choice.get("message")?.get("content")?.text())
       .filter(|answer| !answer.trim().is_empty())
-      .ok_or_else(|| "the service sent no answer".to_owned())?;
+      .ok_or_else(|| "the service sent no answer".to_owned())
+}
+
+/// The models the service offers.
+async fn models(options: &Options) -> Result<Vec<String>, String> {
+   let service = service(options)?;
+   let answer = call(Method::Get, logic::models(&service.base), &service.key, None).await?;
+   let list = answer.get("data").or_else(|| answer.get("models")).unwrap_or(answer);
+   let mut names: Vec<String> = list
+      .items()
+      .iter()
+      .filter_map(|model| {
+         model
+            .text()
+            .or_else(|| model.get("id")?.text())
+            .or_else(|| model.get("name")?.text())
+      })
+      .collect();
+   names.sort_unstable();
+   names.dedup();
+   if names.is_empty() {
+      return Err("the service listed no models".to_owned());
+   }
+   Ok(names)
+}
+
+async fn ask(question: String) -> Result<String, String> {
+   let options = Options::load();
+   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
+   let keep = options.memory.clamp(0.0, 50.0) as usize;
+   let mut turns = HISTORY.with_borrow(|history| history.turns.clone());
+   if keep == 0 {
+      turns.clear();
+   }
+   turns.push(logic::Turn { mine: true, text: question.clone(), pictures: Vec::new() });
+   let answer = complete(&options, &options.system, options.temperature, &turns, None).await?;
    if keep > 0 {
       HISTORY.with_borrow_mut(|history| {
          history.push(true, question, keep);
@@ -227,21 +336,58 @@ async fn ask(question: String) -> Result<String, String> {
    Ok(answer)
 }
 
+/// The button by the window's own, where the original has its toolbox row.
+fn show_button(on: bool) {
+   BUTTON.set(None);
+   if !on {
+      return;
+   }
+   let made = Node::create(OPEN, &Component::Button(Button {
+      label:    "AI Chat".to_owned(),
+      icon:     Some(Icon::Mana("Robot".to_owned())),
+      style:    ButtonStyle::Icon,
+      active:   false,
+      disabled: false,
+   }))
+   .and_then(|node| title_bar::attach(&node));
+   match made {
+      Ok(button) => BUTTON.set(Some(button)),
+      Err(err) => write(Level::Warn, &format!("title bar button: {}", err.name())),
+   }
+}
+
+fn show_row() -> Result<(), String> {
+   let row = MessageAction {
+      row:         Choice {
+         label:  "Ask AI Chat".to_owned(),
+         icon:   Some(Icon::Mana("Robot".to_owned())),
+         danger: false,
+      },
+      priority:    0,
+      conditional: true,
+      children:    Vec::new(),
+   };
+   let action = add_message_action(ROW, &row).map_err(|err| format!("message row: {}", err.name()))?;
+   ACTION.set(Some(action));
+   Ok(())
+}
+
 struct AiChat;
 
 #[sunbird_sdk::plugin(
    settings: Options,
-   tags: Hook,
-   grants: [http],
-   description: "Adds /ai: ask Groq or another OpenAI-style service with your own key; only you see the answer",
-   version: "0.1.0",
+   grants: [http, gateway, discord_write, voice],
+   description: "Chat with Groq or another OpenAI-style service using your own key: a chat window, a message menu row and /ai",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]
 impl Plugin for AiChat {
    async fn init() -> Result<(), String> {
-      place_command(&Options::load().name);
-      Ok(())
+      let options = Options::load();
+      place_command(&options.name);
+      show_button(options.button);
+      show_row()
    }
 
    async fn setting_changed(key: OptionsKey, options: Options) {
@@ -249,12 +395,14 @@ impl Plugin for AiChat {
          OptionsKey::Name => place_command(&options.name),
          OptionsKey::Provider | OptionsKey::GroqModel | OptionsKey::CustomModel => {
             HISTORY.with_borrow_mut(History::clear);
+            chat::service_changed();
          },
+         OptionsKey::Button => show_button(options.button),
          _ => {},
       }
    }
 
-   async fn command(_tag: Hook, args: String, _place: Place) -> Outcome {
+   async fn command(_tag: u32, args: String, _place: Place) -> Outcome {
       let reply = match logic::action(&args) {
          Action::Help => logic::HELP.to_owned(),
          Action::Reset => {
@@ -267,5 +415,30 @@ impl Plugin for AiChat {
          },
       };
       Outcome::Reply(reply)
+   }
+
+   fn action_visible(_tag: u32, message: &Message) -> bool {
+      message.content().is_some_and(|text| !text.trim().is_empty())
+   }
+
+   async fn message_action(_tag: u32, _child: Option<u32>, message: &Message) {
+      if let Some(text) = message.content() {
+         chat::ask_about(text.trim().to_owned()).await;
+      }
+   }
+
+   async fn ui_event(tag: u32, event: Event, _place: Place) {
+      match (tag, event) {
+         (OPEN, Event::Press) => chat::show().await,
+         (chat::ROOT, Event::Dismissed) => chat::closed(),
+         (chat::DRAFT, Event::Input(text)) => chat::typed(text),
+         (chat::DRAFT, Event::Submit(text)) => {
+            chat::typed(text);
+            chat::send_draft().await;
+         },
+         (chat::MODEL, Event::Input(model)) => chat::picked_model(&model),
+         (tag, Event::Press) => chat::press(tag).await,
+         _ => {},
+      }
    }
 }

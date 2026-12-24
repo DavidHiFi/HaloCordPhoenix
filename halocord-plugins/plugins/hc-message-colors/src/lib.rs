@@ -29,14 +29,16 @@ use sunbird::plugin::{
       subscribe,
    },
    json::Value,
+   log::{
+      Level,
+      write,
+   },
    stores::{
       Cell,
       sql,
    },
    ui::{
       Decorator,
-      Glyph,
-      GlyphArt,
       Piece,
       Rendered,
       decorate,
@@ -56,7 +58,8 @@ struct Options {
    #[setting(
       key = "colorText",
       title = "Color the code",
-      description = "Draw each code in its own color. Off draws it in the usual text color",
+      description = "Draw each code in its own color. Off draws it in the usual text color, with \
+                     no swatch",
       default = true
    )]
    color_text: bool,
@@ -91,14 +94,30 @@ struct Options {
    #[setting(
       key = "most",
       title = "Most colors per message",
-      description = "Show at most this many colors under one message",
+      description = "Show at most this many colors under one message, up to 16",
       default = 8.0
    )]
    most:       f64,
+   #[setting(
+      key = "blockView",
+      title = "Swatch side",
+      description = "Where the swatch sits beside the code",
+      default = BlockView::Right
+   )]
+   block_view: BlockView,
 }
 
-const SQUARE: &str =
-   r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/></svg>"#;
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+enum BlockView {
+   #[choice(value = "right", label = "Right side")]
+   Right,
+   #[choice(value = "left", label = "Left side")]
+   Left,
+   #[choice(value = "both", label = "Both sides")]
+   Both,
+}
+
+const SQUARE: &str = "\u{25a0}";
 /// Messages with colors kept in memory, newest last.
 const KEPT: usize = 5000;
 const CACHED: &str = "SELECT json_extract(CAST(v AS TEXT), '$.id'), \
@@ -107,23 +126,22 @@ const CACHED: &str = "SELECT json_extract(CAST(v AS TEXT), '$.id'), \
                       OR json_extract(CAST(v AS TEXT), '$.content') LIKE '%rgb%' \
                       OR json_extract(CAST(v AS TEXT), '$.content') LIKE '%hsl%' LIMIT 5000";
 
-#[derive(Clone, Copy, sunbird_sdk::Tag)]
-enum Hook {
-   /// Messages loaded over the API.
-   Loaded,
-   /// A message sent or edited.
-   Changed,
-   /// A message deleted.
-   Deleted,
-   /// The swatch line under a message.
-   Row,
-}
+/// Messages loaded over the API.
+const LOADED: u32 = 1;
+/// A message sent or edited.
+const CHANGED: u32 = 2;
+/// A message deleted.
+const DELETED: u32 = 3;
+/// The line of a message's first color. The next colors' lines follow it, because the client
+/// draws each decoration under a message in one color.
+const LINE: u32 = 100;
+const LINES_MAX: usize = 16;
 
 #[derive(Default)]
 struct State {
    colors: HashMap<u64, Vec<Found>>,
    order:  VecDeque<u64>,
-   row:    Option<Decorator>,
+   lines:  Vec<Decorator>,
    hooks:  Vec<Interceptor>,
    subs:   Vec<Subscription>,
 }
@@ -142,7 +160,7 @@ fn kinds(options: &Options) -> Kinds {
 
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
 fn most(options: &Options) -> usize {
-   if options.most.is_finite() { options.most.clamp(1.0, 50.0) as usize } else { 8 }
+   if options.most.is_finite() { options.most.clamp(1.0, 16.0) as usize } else { 8 }
 }
 
 /// Reads the colors in message `id`'s `text` and redraws it when they changed.
@@ -187,10 +205,21 @@ fn forget(id: u64) {
 
 fn redraw(id: Option<u64>) {
    STATE.with_borrow(|state| {
-      if let Some(row) = &state.row {
-         row.invalidate(id);
+      for line in &state.lines {
+         line.invalidate(id);
       }
    });
+}
+
+fn place_lines(count: usize) -> Result<(), String> {
+   let lines = (LINE..)
+      .zip(0..)
+      .take(count.min(LINES_MAX))
+      .map(|(tag, priority)| decorate(tag, Decoration::MessageContent.name(), priority))
+      .collect::<Result<Vec<_>, _>>()
+      .map_err(|err| err.name().to_owned())?;
+   STATE.with_borrow_mut(|state| state.lines = lines);
+   Ok(())
 }
 
 fn cell_text(cell: Option<&Cell>) -> Option<String> {
@@ -234,10 +263,9 @@ struct MessageColors;
 #[sunbird_sdk::plugin(
    platform: "desktop",
    settings: Options,
-   tags: Hook,
    grants: [gateway, discord_read],
    description: "Shows color codes like #FF0042, rgb() and hsl() in messages as colored swatches under the message",
-   version: "0.1.3",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for MessageColors {
@@ -247,10 +275,10 @@ impl Plugin for MessageColors {
          endpoint: endpoint.into(),
       };
       let hooks = vec![
-         observe(Hook::Loaded.into(), &get(sunbird_sdk::Api::Messages)),
-         observe(Hook::Loaded.into(), &get(sunbird_sdk::Api::Message)),
-         observe(Hook::Loaded.into(), &get(sunbird_sdk::Api::Pins)),
-         observe(Hook::Loaded.into(), &get(sunbird_sdk::Api::Search)),
+         observe(LOADED, &get(sunbird_sdk::Api::Messages)),
+         observe(LOADED, &get(sunbird_sdk::Api::Message)),
+         observe(LOADED, &get(sunbird_sdk::Api::Pins)),
+         observe(LOADED, &get(sunbird_sdk::Api::Search)),
       ];
       let all = || Filter {
          channel: None,
@@ -259,22 +287,25 @@ impl Plugin for MessageColors {
       };
       let gateway = |err: GatewayError| err.name().to_owned();
       let subs = vec![
-         subscribe(Hook::Changed.into(), "MESSAGE_CREATE", all()).map_err(gateway)?,
-         subscribe(Hook::Changed.into(), "MESSAGE_UPDATE", all()).map_err(gateway)?,
-         subscribe(Hook::Deleted.into(), "MESSAGE_DELETE", all()).map_err(gateway)?,
+         subscribe(CHANGED, "MESSAGE_CREATE", all()).map_err(gateway)?,
+         subscribe(CHANGED, "MESSAGE_UPDATE", all()).map_err(gateway)?,
+         subscribe(DELETED, "MESSAGE_DELETE", all()).map_err(gateway)?,
       ];
-      let row = decorate(Hook::Row.into(), Decoration::MessageContent.name(), 0)
-         .map_err(|err| err.name().to_owned())?;
+      place_lines(most(&Options::load()))?;
       STATE.with_borrow_mut(|state| {
          state.hooks = hooks;
          state.subs = subs;
-         state.row = Some(row);
       });
       seed().await;
       Ok(())
    }
 
-   async fn setting_changed(key: OptionsKey, _settings: Options) {
+   async fn setting_changed(key: OptionsKey, settings: Options) {
+      if key == OptionsKey::Most
+         && let Err(err) = place_lines(most(&settings))
+      {
+         write(Level::Warn, &format!("color lines: {err}"));
+      }
       match key {
          OptionsKey::ShortHex | OptionsKey::Rgb | OptionsKey::Hsl | OptionsKey::Most => {
             reread().await;
@@ -283,7 +314,7 @@ impl Plugin for MessageColors {
       }
    }
 
-   async fn discord_response(_tag: Hook, _request: Request, status: u16, body: &Body) {
+   async fn discord_response(_tag: u32, _request: Request, status: u16, body: &Body) {
       if !(200..300).contains(&status) {
          return;
       }
@@ -294,15 +325,15 @@ impl Plugin for MessageColors {
       }
    }
 
-   async fn gateway_event(tag: Hook, payload: &Payload) {
+   async fn gateway_event(tag: u32, payload: &Payload) {
       let json = payload.json();
       match tag {
-         Hook::Changed => {
+         CHANGED => {
             if let Some((id, text)) = message(&json) {
                read(id, &text);
             }
          },
-         Hook::Deleted => {
+         DELETED => {
             if let Some(id) = json.get("id").and_then(|id| id.unsigned()) {
                forget(id);
             }
@@ -311,42 +342,34 @@ impl Plugin for MessageColors {
       }
    }
 
-   fn render(_tag: Hook, id: u64) -> Option<Rendered> {
-      let found = STATE.with_borrow(|state| state.colors.get(&id).cloned())?;
+   fn render(tag: u32, id: u64) -> Option<Rendered> {
+      let at = usize::try_from(tag.checked_sub(LINE)?).ok()?;
+      let found = STATE.with_borrow(|state| state.colors.get(&id)?.get(at).cloned())?;
       let options = Options::load();
-      if !options.swatch && !options.show_code {
+      // Without its code a swatch is all there is, so it keeps its color.
+      let colored = options.color_text || !options.show_code;
+      let swatch = options.swatch && colored;
+      let left = swatch && options.show_code && options.block_view != BlockView::Right;
+      let right = swatch && !(options.show_code && options.block_view == BlockView::Left);
+      let text = [
+         left.then_some(SQUARE),
+         options.show_code.then_some(found.text.as_str()),
+         right.then_some(SQUARE),
+      ]
+      .into_iter()
+      .flatten()
+      .collect::<Vec<_>>()
+      .join(" ");
+      if text.is_empty() {
          return None;
       }
-      let last = found.len().saturating_sub(1);
-      let pieces = found
-         .into_iter()
-         .enumerate()
-         .map(|(at, found)| {
-            let mut text = String::new();
-            if options.show_code {
-               text.push_str(&found.text);
-            }
-            if at < last {
-               text.push_str("   ");
-            }
-            Piece {
-               text,
-               color: options.color_text.then_some(found.color),
-               icons: if options.swatch {
-                  vec![Glyph {
-                     art:   GlyphArt::Svg(SQUARE.to_owned()),
-                     color: Some(found.color),
-                     uri:   None,
-                  }]
-               } else {
-                  Vec::new()
-               },
-            }
-         })
-         .collect();
       Some(Rendered {
-         pieces,
-         tint: None,
+         pieces: vec![Piece {
+            text,
+            color: colored.then_some(found.color),
+            icons: Vec::new(),
+         }],
+         tint:   None,
       })
    }
 }

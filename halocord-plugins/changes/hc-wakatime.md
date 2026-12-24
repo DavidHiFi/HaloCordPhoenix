@@ -1,0 +1,1 @@
+- **WakaTime 0.2.0:** Debug logging writes a line for each heartbeat, and a failed one is always logged.

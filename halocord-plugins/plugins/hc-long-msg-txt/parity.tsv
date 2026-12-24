@@ -1,0 +1,2 @@
+setting	bypassLengthLimit	The client gives plugins no way to change the message box length limit
+setting	overrideDiscordConversion	The client gives plugins no way to turn off Discord's own conversion of long text to a file

@@ -1,0 +1,1 @@
+- **ChatGPT 0.2.0:** Adds `/chatgpt-info`, names the model above each answer, takes one question at a time, and says plainly when the key is missing, wrong or rate limited.

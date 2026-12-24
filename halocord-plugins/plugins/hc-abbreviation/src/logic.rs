@@ -69,16 +69,16 @@ fn is_word(letter: char) -> bool {
    letter.is_alphanumeric() || letter == '_'
 }
 
-/// `text` with each listed word written out, and how many changed. `None` when nothing did.
+/// `text` with each listed word written out, and each pair that changed. `None` when nothing did.
 /// Links, mentions and anything inside ` stay as typed.
 #[must_use]
 pub fn expand(
    text: &str,
    table: &HashMap<String, String>,
    case_sensitive: bool,
-) -> Option<(String, usize)> {
+) -> Option<(String, Vec<(String, String)>)> {
    let mut out = String::with_capacity(text.len());
-   let mut changed = 0;
+   let mut changed = Vec::new();
    let mut in_code = false;
    let mut rest = text;
    while !rest.is_empty() {
@@ -106,7 +106,7 @@ pub fn expand(
             out.push_str(&token[..start]);
             out.push_str(long);
             out.push_str(&token[tail..]);
-            changed += 1;
+            changed.push((token[start..tail].to_owned(), long.clone()));
          },
          None => out.push_str(token),
       }
@@ -114,7 +114,15 @@ pub fn expand(
          in_code = !in_code;
       }
    }
-   (changed > 0).then_some((out, changed))
+   (!changed.is_empty()).then_some((out, changed))
+}
+
+/// The changed pairs as `"brb" → "be right back"`.
+#[must_use]
+pub fn pairs(changed: &[(String, String)]) -> String {
+   let list: Vec<String> =
+      changed.iter().map(|(short, long)| format!("\"{short}\" → \"{long}\"")).collect();
+   list.join(", ")
 }
 
 #[cfg(test)]
@@ -151,10 +159,10 @@ mod tests {
    #[test]
    fn expands_keeping_punctuation_and_spacing() {
       let list = defaults(false);
-      assert_eq!(
-         expand("BTW,  u ok? (brb)", &list, false),
-         Some(("by the way,  you ok? (be right back)".to_owned(), 3))
-      );
+      let (text, changed) = expand("BTW,  u ok? (brb)", &list, false).expect("expanded");
+      assert_eq!(text, "by the way,  you ok? (be right back)");
+      assert_eq!(changed.len(), 3);
+      assert_eq!(pairs(&changed[1..]), "\"u\" → \"you\", \"brb\" → \"be right back\"");
       assert_eq!(expand("nothing here", &list, false), None);
    }
 

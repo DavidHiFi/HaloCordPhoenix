@@ -52,6 +52,12 @@ pub fn problem(content: &str) -> Option<&'static str> {
    }
 }
 
+/// Whether the selection from `start` to `end` covers all of `text`.
+#[must_use]
+pub fn all_selected(text: &str, start: u32, end: u32) -> bool {
+   start == 0 && usize::try_from(end).is_ok_and(|end| end == text.len())
+}
+
 /// A number setting as a whole count or milliseconds, kept between `min` and `max`.
 #[must_use]
 pub fn whole(value: f64, min: u32, max: u32) -> u32 {
@@ -83,6 +89,13 @@ mod tests {
       );
       assert!(message_body("x", false, 1).contains("\"flags\":0"));
       assert_eq!(quote("\u{1}"), "\"\\u0001\"");
+   }
+
+   #[test]
+   fn knows_when_everything_is_selected() {
+      assert!(all_selected("h\u{e9}", 0, 3));
+      assert!(!all_selected("hello", 0, 4));
+      assert!(!all_selected("hello", 5, 5));
    }
 
    #[test]

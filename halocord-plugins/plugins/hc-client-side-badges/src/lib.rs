@@ -15,8 +15,23 @@ use sunbird::plugin::{
    host::current_user,
 };
 
+#[derive(Clone, Copy, sunbird_sdk::Choice)]
+enum Position {
+   #[choice(value = "end", label = "After")]
+   End,
+   #[choice(value = "start", label = "Before")]
+   Start,
+}
+
 #[derive(sunbird_sdk::Settings)]
 struct Options {
+   #[setting(
+      key = "position",
+      title = "Position",
+      description = "Where to place them relative to your real badges",
+      default = Position::End
+   )]
+   position:                     Position,
    #[setting(
       key = "discordStaff",
       title = "Discord Staff",
@@ -32,12 +47,47 @@ struct Options {
    )]
    partnered_server_owner:       bool,
    #[setting(
+      key = "earlySupporter",
+      title = "Early Supporter",
+      description = "Show the Early Supporter badge on your profile",
+      default = false
+   )]
+   early_supporter:              bool,
+   #[setting(
+      key = "activeDeveloper",
+      title = "Active Developer",
+      description = "Show the Active Developer badge on your profile",
+      default = false
+   )]
+   active_developer:             bool,
+   #[setting(
+      key = "earlyVerifiedBotDeveloper",
+      title = "Early Verified Bot Developer",
+      description = "Show the Early Verified Bot Developer badge on your profile",
+      default = false
+   )]
+   early_verified_bot_developer: bool,
+   #[setting(
       key = "moderatorProgramsAlumni",
       title = "Moderator Programs Alumni",
       description = "Show the Moderator Programs Alumni badge on your profile",
       default = false
    )]
    moderator_programs_alumni:    bool,
+   #[setting(
+      key = "bugHunter",
+      title = "Bug Hunter",
+      description = "Show the Bug Hunter badge on your profile",
+      default = false
+   )]
+   bug_hunter:                   bool,
+   #[setting(
+      key = "goldenBugHunter",
+      title = "Golden Bug Hunter",
+      description = "Show the Golden Bug Hunter badge on your profile",
+      default = false
+   )]
+   golden_bug_hunter:            bool,
    #[setting(
       key = "hypesquadEvents",
       title = "HypeSquad Events",
@@ -67,65 +117,79 @@ struct Options {
    )]
    house_of_balance:             bool,
    #[setting(
-      key = "bugHunter",
-      title = "Bug Hunter",
-      description = "Show the Bug Hunter badge on your profile",
+      key = "discordQuests",
+      title = "Discord Quests",
+      description = "Show the Discord Quests badge on your profile",
       default = false
    )]
-   bug_hunter:                   bool,
-   #[setting(
-      key = "goldenBugHunter",
-      title = "Bug Hunter (gold)",
-      description = "Show the golden Bug Hunter badge on your profile",
-      default = false
-   )]
-   golden_bug_hunter:            bool,
-   #[setting(
-      key = "activeDeveloper",
-      title = "Active Developer",
-      description = "Show the Active Developer badge on your profile",
-      default = false
-   )]
-   active_developer:             bool,
-   #[setting(
-      key = "earlyVerifiedBotDeveloper",
-      title = "Early Verified Bot Developer",
-      description = "Show the Early Verified Bot Developer badge on your profile",
-      default = false
-   )]
-   early_verified_bot_developer: bool,
-   #[setting(
-      key = "earlySupporter",
-      title = "Early Supporter",
-      description = "Show the Early Supporter badge on your profile",
-      default = false
-   )]
-   early_supporter:              bool,
+   discord_quests:               bool,
    #[setting(
       key = "nitro",
-      title = "Nitro subscriber",
-      description = "Show the Nitro badge on your profile",
+      title = "Discord Nitro",
+      description = "Show the Discord Nitro badge on your profile",
       default = false
    )]
    nitro:                        bool,
+   #[setting(
+      key = "serverBooster",
+      title = "Server Booster",
+      description = "Show the Server Booster badge on your profile",
+      default = false
+   )]
+   server_booster:               bool,
+   #[setting(
+      key = "supportsCommands",
+      title = "Supports Commands",
+      description = "Show the Supports Commands badge on your profile",
+      default = false
+   )]
+   supports_commands:            bool,
+   #[setting(
+      key = "premiumApp",
+      title = "Premium App",
+      description = "Show the Premium App badge on your profile",
+      default = false
+   )]
+   premium_app:                  bool,
+   #[setting(
+      key = "usesAutomod",
+      title = "Uses AutoMod",
+      description = "Show the Uses AutoMod badge on your profile",
+      default = false
+   )]
+   uses_automod:                 bool,
+   #[setting(
+      key = "legacyUsername",
+      title = "Legacy Username",
+      description = "Show the Legacy Username badge on your profile",
+      default = false
+   )]
+   legacy_username:              bool,
 }
 
 impl Options {
+   /// The ids of the badges you picked, in `logic::BADGES` order.
    fn chosen(&self) -> Vec<&'static str> {
       let picks = [
          self.discord_staff,
          self.partnered_server_owner,
+         self.early_supporter,
+         self.active_developer,
+         self.early_verified_bot_developer,
          self.moderator_programs_alumni,
+         self.bug_hunter,
+         self.golden_bug_hunter,
          self.hypesquad_events,
          self.house_of_bravery,
          self.house_of_brilliance,
          self.house_of_balance,
-         self.bug_hunter,
-         self.golden_bug_hunter,
-         self.active_developer,
-         self.early_verified_bot_developer,
-         self.early_supporter,
+         self.discord_quests,
          self.nitro,
+         self.server_booster,
+         self.supports_commands,
+         self.premium_app,
+         self.uses_automod,
+         self.legacy_username,
       ];
       logic::BADGES
          .iter()
@@ -153,7 +217,7 @@ struct ClientSideBadges;
    grants: [discord_write],
    enabled: false,
    description: "Shows the badges you pick on your own profile. Only you see them; nothing is sent to Discord",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for ClientSideBadges {
@@ -177,13 +241,14 @@ impl Plugin for ClientSideBadges {
          return None;
       }
       let text = body.text()?;
-      let extra = logic::entries(&Options::load().chosen(), &text);
+      let options = Options::load();
+      let extra = logic::entries(&options.chosen(), &text);
       if extra.is_empty() {
          return None;
       }
       Some(Response {
          status,
-         body: logic::add(&text, &extra)?,
+         body: logic::add(&text, &extra, matches!(options.position, Position::Start))?,
       })
    }
 }

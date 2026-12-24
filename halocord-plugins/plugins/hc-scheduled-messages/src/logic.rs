@@ -8,16 +8,19 @@ pub const DAY: u64 = 24 * HOUR;
 const DISCORD_EPOCH: u64 = 1_420_070_400_000;
 /// The longest message Discord takes without Nitro.
 pub const LIMIT: usize = 2000;
+/// Characters of a message the list shows.
+const SHOWN: usize = 200;
 /// How far ahead a message may be scheduled.
 const FURTHEST: u64 = 366 * DAY;
 
 const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {
    pub id:      u64,
    pub channel: u64,
+   pub guild:   Option<u64>,
    pub content: String,
    /// Milliseconds since the Unix epoch.
    pub at:      u64,
@@ -25,6 +28,13 @@ pub struct Entry {
    pub held:    bool,
    /// Failed sends so far.
    pub tries:   u32,
+   /// The request Discord was about to send, with its reply, files and stickers. Empty for a
+   /// message from a command.
+   pub body:    String,
+   /// The copy shown in the chat, 0 for none.
+   pub phantom: u64,
+   /// Emojis put on that copy, as they stand in a request's path.
+   pub reactions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,6 +453,47 @@ pub fn body(content: &str, now: u64, silent: bool) -> String {
    format!("{{\"content\":{},\"nonce\":\"{nonce}\"{flags}}}", quote(content))
 }
 
+/// How long is left, like the original's ` (1d 3h remaining)`, or nothing once it is due.
+pub fn remaining(at: u64, now: u64) -> String {
+   if at <= now {
+      return String::new();
+   }
+   let minutes = (at - now) / MINUTE;
+   let hours = minutes / 60;
+   let days = hours / 24;
+   if days > 0 {
+      format!(" ({days}d {}h remaining)", hours % 24)
+   } else if hours > 0 {
+      format!(" ({hours}h {}m remaining)", minutes % 60)
+   } else {
+      format!(" ({minutes}m remaining)")
+   }
+}
+
+/// The delay typed in the window, in milliseconds. A bare number is minutes.
+pub fn delay(text: &str) -> Option<u64> {
+   let text = text.trim();
+   let ms = match text.parse::<u64>() {
+      Ok(minutes) => minutes.checked_mul(MINUTE)?,
+      Err(_) => duration(text)?,
+   };
+   (ms >= MINUTE).then_some(ms)
+}
+
+/// The start of a message for the list, cut as the original does.
+pub fn shown(content: &str) -> String {
+   if length(content) <= SHOWN {
+      return content.to_owned();
+   }
+   format!("{}...", content.chars().take(SHOWN).collect::<String>())
+}
+
+/// The emoji in a reaction request's path, like `/channels/1/messages/2/reactions/%F0/@me`.
+pub fn reaction(path: &str) -> Option<&str> {
+   let emoji = path.split_once("/reactions/")?.1.split(['/', '?']).next()?;
+   (!emoji.is_empty()).then_some(emoji)
+}
+
 /// The presets setting, like `5m, 1h, tomorrow 9am`, as separate entries.
 pub fn presets(text: &str) -> Vec<String> {
    text.split([',', ';', '\n'])
@@ -455,6 +506,32 @@ pub fn presets(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
    use super::*;
+
+   #[test]
+   fn says_what_is_left() {
+      assert_eq!(remaining(5, 5), "");
+      assert_eq!(remaining(5 * MINUTE, 0), " (5m remaining)");
+      assert_eq!(remaining(HOUR + MINUTE, 0), " (1h 1m remaining)");
+      assert_eq!(remaining(DAY + 3 * HOUR, 0), " (1d 3h remaining)");
+   }
+
+   #[test]
+   fn reads_a_delay() {
+      assert_eq!(delay("5"), Some(5 * MINUTE));
+      assert_eq!(delay(" 1h30m "), Some(90 * MINUTE));
+      assert_eq!(delay("0"), None);
+      assert_eq!(delay("30s"), None);
+      assert_eq!(delay("soon"), None);
+   }
+
+   #[test]
+   fn cuts_and_finds() {
+      assert_eq!(shown("hi"), "hi");
+      assert_eq!(shown(&"a".repeat(201)).len(), 203);
+      let path = "/channels/1/messages/2/reactions/ok%3A5/@me?location=Message";
+      assert_eq!(reaction(path), Some("ok%3A5"));
+      assert_eq!(reaction("/channels/1/messages/2"), None);
+   }
 
    /// Sydney in December.
    const SUMMER: i32 = 11 * 3600;
@@ -562,7 +639,7 @@ mod tests {
    }
 
    fn entry(id: u64, channel: u64, at: u64) -> Entry {
-      Entry { id, channel, content: format!("message {id}"), at, held: false, tries: 0 }
+      Entry { id, channel, content: format!("message {id}"), at, ..Entry::default() }
    }
 
    #[test]

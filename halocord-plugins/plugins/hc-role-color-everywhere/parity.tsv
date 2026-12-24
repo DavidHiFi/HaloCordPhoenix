@@ -1,0 +1,4 @@
+setting	chatMentions	a mention inside a message cannot be coloured by a plugin
+setting	memberList	plugins cannot colour the role headings in the member list
+setting	pollResults	plugins cannot draw in the poll voters window
+setting	reactorsList	plugins cannot draw in the reactions window

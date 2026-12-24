@@ -1,6 +1,6 @@
 [package]
 name              = "hc-role-color-everywhere"
-version           = "0.1.0"
+version           = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -9,10 +9,11 @@ publish.workspace = true
 crate-type = [ "cdylib" ]
 
 [dependencies]
+hcs-logic   = { workspace = true }
 sunbird-sdk = { workspace = true }
 
 [package.metadata.hcs]
 section = "Chat"
-blurb   = '''**Role Colour Everywhere:** Colours whole messages by the author's top role colour, if you turn that setting on. Off at first.'''
-source    = "HaloCord"
-developer = "DavidHiFi"
+blurb   = '''**Role Colour Everywhere:** Shows people's top role colour in voice channels and, if you turn it on, across their whole message.'''
+source    = "Vencord"
+developer = "KingFish"

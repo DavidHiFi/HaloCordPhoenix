@@ -1,0 +1,1 @@
+- **Mimic Troll 0.1.1:** the menu row is named like the original.

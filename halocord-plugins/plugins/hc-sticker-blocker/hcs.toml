@@ -1,6 +1,0 @@
-# Read by `cargo hcs readme`. hc-sticker-blocker is a script plugin, so it has no Cargo.toml.
-[hcs]
-section = "Chat"
-blurb   = '''**Sticker Blocker:** Hides any sticker you block. [How to add it](plugins/hc-sticker-blocker/README.md).'''
-source    = "Equicord"
-developer = "Samwich"

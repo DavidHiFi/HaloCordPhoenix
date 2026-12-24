@@ -1,6 +1,6 @@
 [package]
 name              = "hc-toast-notifications"
-version           = "0.2.2"
+version           = "0.2.3"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,6 +13,6 @@ sunbird-sdk = { workspace = true }
 
 [package.metadata.hcs]
 section = "Notifications"
-blurb   = '''**Toast Notifications:** Pops up a banner for new messages and friend requests in the corner you pick; click it to open the message.'''
+blurb   = '''**Toast Notifications:** Pops up a banner for new messages and friend requests in the corner you pick; click it to open the chat.'''
 source    = "Equicord"
 developer = "Skully"

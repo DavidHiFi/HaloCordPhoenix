@@ -1,6 +1,6 @@
 [package]
 name              = "hc-testcord-ai"
-version           = "0.1.0"
+version           = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -9,10 +9,11 @@ publish.workspace = true
 crate-type = [ "cdylib" ]
 
 [dependencies]
+hcs-logic   = { workspace = true }
 sunbird-sdk = { workspace = true }
 
 [package.metadata.hcs]
 section = "Chat"
-blurb   = '''**AI Chat:** `/ai` chats with an AI, using your own key. Only you see the answers. Off at first.'''
+blurb   = '''**AI Chat:** A chat window, a message menu row and `/ai`, using your own key. Off at first.'''
 source    = "TestCord"
 developer = "Nightcord"

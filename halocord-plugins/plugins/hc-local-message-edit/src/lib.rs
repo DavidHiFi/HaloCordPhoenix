@@ -75,6 +75,7 @@ use sunbird_sdk::{
 const ROW_EDIT: u32 = 1;
 const ROW_DELETE: u32 = 2;
 const ROW_RESTORE: u32 = 3;
+const ROW_AGAIN: u32 = 4;
 const TAG_CREATE: u32 = 20;
 const TAG_UPDATE: u32 = 21;
 const TAG_HISTORY: u32 = 22;
@@ -89,7 +90,7 @@ const CANCEL: u32 = 13;
 struct Options {
    #[setting(
       key = "editRow",
-      title = "Edit locally row",
+      title = "Edit row",
       description = "A row on a message's menu that changes its text on your screen only",
       default = true
    )]
@@ -171,9 +172,10 @@ fn place_rows(options: &Options) {
          Err(err) => write(Level::Info, &format!("local-message-edit: no message row: {}", err.name())),
       }
    };
-   row(ROW_EDIT, "Edit locally", options.edit_row);
+   row(ROW_EDIT, "Edit Message (Local Demo)", options.edit_row);
+   row(ROW_AGAIN, "Edit Again (Local Demo)", options.edit_row);
    row(ROW_DELETE, "Delete locally", options.delete_row);
-   row(ROW_RESTORE, "Restore original", options.restore_row);
+   row(ROW_RESTORE, "Restore Original Message", options.restore_row);
    STATE.with_borrow_mut(|state| state.rows = rows);
 }
 
@@ -191,7 +193,7 @@ fn open_editor(channel: u64, message: u64, current: String, original: String) {
          ENTRY,
          &Component::Input(Input {
             initial:     current.clone(),
-            placeholder: "New text only you see".to_owned(),
+            placeholder: "Enter new message content...".to_owned(),
             style:       InputStyle::Plain,
             multiline:   true,
          }),
@@ -199,13 +201,13 @@ fn open_editor(channel: u64, message: u64, current: String, original: String) {
       root.insert(&entry, None);
       let footer = Node::create(DIALOG, &Component::Row(Stack { gap: Space::Sm, align: Align::End, wrap: false }))?;
       footer.insert(&button(CANCEL, "Cancel", ButtonStyle::Secondary)?, None);
-      footer.insert(&button(SAVE, "Save", ButtonStyle::Primary)?, None);
+      footer.insert(&button(SAVE, "Save Local Edit", ButtonStyle::Primary)?, None);
       Ok((root, footer))
    })();
    let opened = built.and_then(|(root, footer)| {
       let dialog = Dialog {
-         title:    "Edit message (only you see it)".to_owned(),
-         subtitle: Some("Nothing is sent to Discord".to_owned()),
+         title:    "Edit Message (Local Demo)".to_owned(),
+         subtitle: Some("This only changes the message on your screen. Nobody else sees it.".to_owned()),
          size:     DialogSize::Small,
       };
       open_dialog(&dialog, &root, Some(&footer))
@@ -235,14 +237,12 @@ async fn finish(name: Option<String>) {
       );
    });
    redraw(editing.message, &text).await;
-   toast("Changed on your screen only");
 }
 
 async fn delete_locally(channel: u64, message: u64) {
    match hide_message(channel, message).await {
       Ok(kept) => {
          STATE.with_borrow_mut(|state| state.hidden.push((format!("{}:{}", channel, message), kept)));
-         toast("Hidden on your screen only");
       },
       Err(err) => toast(&format!("Could not hide it: {err}")),
    }
@@ -256,7 +256,6 @@ async fn restore(channel: u64, message: u64) {
    if let Some(edit) = taken {
       redraw(message, &edit.original).await;
    }
-   toast("Original put back on your screen");
 }
 
 struct LocalMessageEdit;
@@ -267,7 +266,7 @@ struct LocalMessageEdit;
    enabled: false,
    warning: "Changes how messages look on your screen only, which can mislead screenshots",
    description: "Edit or delete any message on your screen only, like a modified-client demo",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "HaloCord (from TestCord's LocalMessageEditor)",
 )]
 impl Plugin for LocalMessageEdit {
@@ -305,7 +304,9 @@ impl Plugin for LocalMessageEdit {
             logic::edited(&state.edits, channel, id).is_some()
                || state.hidden.iter().any(|(held, _)| held == &format!("{channel}:{id}"))
          }),
-         ROW_EDIT | ROW_DELETE => true,
+         ROW_EDIT => STATE.with_borrow(|state| logic::edited(&state.edits, channel, id).is_none()),
+         ROW_AGAIN => STATE.with_borrow(|state| logic::edited(&state.edits, channel, id).is_some()),
+         ROW_DELETE => true,
          _ => false,
       }
    }
@@ -316,7 +317,7 @@ impl Plugin for LocalMessageEdit {
          return;
       };
       match tag {
-         ROW_EDIT => {
+         ROW_EDIT | ROW_AGAIN => {
             let plain = message.content().unwrap_or_default();
             let (current, original) = STATE.with_borrow(|state| {
                logic::edited(&state.edits, channel, id).map_or_else(

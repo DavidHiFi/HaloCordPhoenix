@@ -1,0 +1,1 @@
+- **Detect Block 0.2.0:** rebuilt to match the original. It now asks with the original's own "Join voice?", "Leave voice?" and "Leave group?" windows, whose buttons really leave, in place of plain notifications. People who seem to have blocked you get a red badge, and there are switches for all warnings and for the joining one.

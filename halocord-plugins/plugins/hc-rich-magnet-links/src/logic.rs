@@ -127,7 +127,7 @@ pub fn size(bytes: u64) -> String {
 /// The line shown for one link.
 pub fn label(magnet: &Magnet, show_size: bool, show_hash: bool) -> String {
    let mut text = match (&magnet.name, &magnet.hash) {
-      (Some(name), _) => name.clone(),
+      (Some(name), _) => format!("Magnet: {name}"),
       (None, Some(hash)) => format!("Magnet {}", short(hash)),
       (None, None) => "Magnet link".to_owned(),
    };
@@ -185,8 +185,8 @@ mod tests {
       assert_eq!(size(1536), "1.5 KB");
       assert_eq!(size(6_114_656_256), "5.7 GB");
       let magnet = parse(UBUNTU).unwrap();
-      assert_eq!(label(&magnet, true, false), "ubuntu-24.04-desktop-amd64.iso (5.7 GB)");
-      assert_eq!(label(&magnet, false, true), "ubuntu-24.04-desktop-amd64.iso 3b245504");
+      assert_eq!(label(&magnet, true, false), "Magnet: ubuntu-24.04-desktop-amd64.iso (5.7 GB)");
+      assert_eq!(label(&magnet, false, true), "Magnet: ubuntu-24.04-desktop-amd64.iso 3b245504");
       let bare = parse("magnet:?xt=urn:btih:ABCDEF0123456789").unwrap();
       assert_eq!(label(&bare, true, true), "Magnet abcdef01");
    }

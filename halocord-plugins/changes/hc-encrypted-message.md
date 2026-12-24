@@ -1,0 +1,1 @@
+- **Encrypted Message 0.2.0:** The lock button can also go in the channel header, as in the original.

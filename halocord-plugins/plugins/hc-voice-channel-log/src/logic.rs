@@ -554,6 +554,13 @@ fn entry_json(entry: &Entry) -> String {
    format!("{{{}}}", fields.join(","))
 }
 
+/// A volume from 0 to 1 as the percentage the sound call takes.
+#[must_use]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped first")]
+pub fn percent(volume: f64) -> u8 {
+   if volume.is_nan() { 50 } else { (volume.clamp(0.0, 1.0) * 100.0).round() as u8 }
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -703,5 +710,13 @@ mod tests {
             r#""timestamp":11,"soundId":"4","emoji":{"name":"x","id":null,"animated":false}}]}"#,
          )
       );
+   }
+
+   #[test]
+   fn volume_becomes_a_percentage() {
+      assert_eq!(percent(0.5), 50);
+      assert_eq!(percent(-1.0), 0);
+      assert_eq!(percent(3.0), 100);
+      assert_eq!(percent(f64::NAN), 50);
    }
 }

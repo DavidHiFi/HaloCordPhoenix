@@ -1,6 +1,0 @@
-# Read by `cargo hcs readme`. hc-irc-colors is a script plugin, so it has no Cargo.toml.
-[hcs]
-section = "Look"
-blurb   = '''**IRC Colors:** Gives everyone their own name colour, like an old IRC chat. [How to add it](plugins/hc-irc-colors/README.md).'''
-source    = "Vencord"
-developer = "Grzesiek11"

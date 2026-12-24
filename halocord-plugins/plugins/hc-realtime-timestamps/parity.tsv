@@ -1,0 +1,2 @@
+setting	showInCompact	The client gives plugins no way to change the time compact mode draws; the line under the message is the same in both modes
+setting	showInTooltip	The client gives plugins no way to change the text of the hover tooltip on a time

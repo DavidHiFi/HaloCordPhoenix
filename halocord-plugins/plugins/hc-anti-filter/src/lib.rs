@@ -1,4 +1,6 @@
 mod logic;
+#[path = "../../shared/title_bar.rs"]
+mod title_bar;
 
 use std::cell::RefCell;
 
@@ -214,15 +216,6 @@ fn look(on: bool, style: Style) -> Component {
    })
 }
 
-/// The title bar is where HaloCord put header buttons. A Sunbird without that row has the channel
-/// header.
-fn attach(slot: Slot, title_bar: bool, node: &Node) -> Result<Mounted, sunbird::plugin::ui::UiError> {
-   if title_bar && let Ok(mounted) = mount("title-bar", node) {
-      return Ok(mounted);
-   }
-   mount(slot.name(), node)
-}
-
 fn sync_button(location: Location, on: bool, style: Style) {
    STATE.with_borrow_mut(|state| {
       state.button = None;
@@ -233,7 +226,14 @@ fn sync_button(location: Location, on: bool, style: Style) {
       };
       let made = Node::create(Hook::Button.into(), &look(on, style))
          .map_err(|err| err.name().to_owned())
-         .and_then(|node| attach(slot, matches!(location, Location::HeaderBar), &node).map(|mounted| (node, mounted)).map_err(|err| err.name().to_owned()));
+         .and_then(|node| {
+            let mounted = if matches!(location, Location::HeaderBar) {
+               title_bar::attach(&node)
+            } else {
+               mount(slot.name(), &node)
+            };
+            mounted.map(|mounted| (node, mounted)).map_err(|err| err.name().to_owned())
+         });
       match made {
          Ok(button) => state.button = Some(button),
          Err(err) => write(Level::Info, &format!("hc-anti-filter: no button: {err}")),
@@ -256,7 +256,7 @@ struct AntiFilter;
    settings: Options,
    grants: [messages],
    description: "Sends your words in lookalike letters or with hidden invisible marks",
-   version: "0.1.4",
+   version: "0.1.5",
    author: "HaloCord (from TestCord's AntiFilter)",
 )]
 impl Plugin for AntiFilter {
@@ -264,7 +264,7 @@ impl Plugin for AntiFilter {
       let options = Options::load();
       let parameters = [Parameter {
          name: "message".to_owned(),
-         description: "The words to rewrite, shown back to only you".to_owned(),
+         description: "The words to rewrite and send".to_owned(),
          kind: ParameterKind::Text,
          required: true,
       }];
@@ -321,6 +321,6 @@ impl Plugin for AntiFilter {
             _ => None,
          })
          .unwrap_or_default();
-      Outcome::Reply(logic::transform(&text, Mode::ZeroWidth, now() ^ 0x5EED))
+      Outcome::Send(logic::transform(&text, Mode::ZeroWidth, now() ^ 0x5EED))
    }
 }

@@ -1,0 +1,1 @@
+- **Anti Filter 0.1.5:** `/antifilter` now sends the changed text, as the original does.

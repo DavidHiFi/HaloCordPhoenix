@@ -1,0 +1,1 @@
+- **GIF Maker 0.2.0:** has the original's editor. **Make GIF** on a picture or GIF in chat adds a caption or a speech bubble, sets the size, then saves it or sends it.

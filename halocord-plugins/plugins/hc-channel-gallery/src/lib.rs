@@ -49,6 +49,8 @@ use sunbird_sdk::Slot;
 enum Location {
    #[choice(value = "header", label = "A button in the channel header")]
    Header,
+   #[choice(value = "headerbar", label = "A button in the title bar")]
+   TitleBar,
    #[choice(value = "command", label = "Only the /gallery command")]
    Command,
 }
@@ -58,7 +60,7 @@ struct Options {
    #[setting(
       key = "location",
       title = "Where to open it",
-      description = "/gallery always works; this adds the header button too",
+      description = "/gallery always works; this adds a button too",
       default = Location::Header
    )]
    location: Location,
@@ -363,7 +365,7 @@ async fn open(place: Place) {
 }
 
 fn sync(options: &Options) {
-   let button = (options.location == Location::Header)
+   let button = (options.location != Location::Command)
       .then(|| {
          Node::create(OPEN, &Component::Button(Button {
             label:    "Gallery".to_owned(),
@@ -372,7 +374,12 @@ fn sync(options: &Options) {
             active:   false,
             disabled: false,
          }))
-         .and_then(|node| mount(Slot::HeaderActions.name(), &node))
+         .and_then(|node| {
+            if options.location == Location::TitleBar && let Ok(mounted) = mount("title-bar", &node) {
+               return Ok(mounted);
+            }
+            mount(Slot::HeaderActions.name(), &node)
+         })
          .ok()
       })
       .flatten();
@@ -412,7 +419,7 @@ struct ChannelGallery;
    settings: Options,
    grants: [discord_read],
    description: "Shows every picture in the open channel or DM as a gallery, from a header button or /gallery",
-   version: "0.1.2",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for ChannelGallery {

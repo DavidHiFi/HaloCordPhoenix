@@ -81,6 +81,7 @@ use sunbird::plugin::{
       mount,
       open_dialog,
       open_url,
+      play_sound,
       save_file,
       toast,
    },
@@ -144,6 +145,13 @@ struct Options {
       default = true
    )]
    soundboard:     bool,
+   #[setting(
+      key = "soundboardVolume",
+      title = "Soundboard volume",
+      description = "How loud a soundboard sound plays from the log, from 0 to 1.",
+      default = 0.5
+   )]
+   soundboard_volume: f64,
    #[setting(
       key = "logMuteDeafen",
       title = "Server mute and deafen",
@@ -1030,36 +1038,40 @@ fn open_or_say(channel: u64) {
 
 struct VoiceChannelLog;
 
-/// Fetches a soundboard sound and saves it under its id, like the original.
-async fn download(sound: u64) {
+/// Fetches a soundboard sound, or says why it could not.
+async fn sound_bytes(sound: u64) -> Option<Vec<u8>> {
    let request = Request {
       method:  Method::Get,
       url:     format!("{SOUNDS}{sound}"),
       headers: Vec::new(),
       body:    None,
    };
-   let bytes = match fetch(request).await {
-      Ok(response) if (200..300).contains(&response.status) => response.body,
-      Ok(response) => {
-         toast(&format!(
-            "Voice Channel Logs: could not get the sound ({})",
-            response.status
-         ));
-         return;
-      },
-      Err(err) => {
-         let why = match err {
-            FetchError::TooLarge => "it is too big".to_owned(),
-            FetchError::Timeout => "it timed out".to_owned(),
-            FetchError::BadUrl => "bad link".to_owned(),
-            FetchError::Network(why) => why,
-         };
-         toast(&format!(
-            "Voice Channel Logs: could not get the sound, {why}"
-         ));
-         return;
-      },
+   let why = match fetch(request).await {
+      Ok(response) if (200..300).contains(&response.status) => return Some(response.body),
+      Ok(response) => format!("Discord said {}", response.status),
+      Err(FetchError::TooLarge) => "it is too big".to_owned(),
+      Err(FetchError::Timeout) => "it timed out".to_owned(),
+      Err(FetchError::BadUrl) => "bad link".to_owned(),
+      Err(FetchError::Network(why)) => why,
    };
+   toast(&format!("Voice Channel Logs: could not get the sound, {why}"));
+   None
+}
+
+/// Plays a soundboard sound in Discord, or in the browser on a Discord that cannot play it.
+async fn play(sound: u64) {
+   let Some(bytes) = sound_bytes(sound).await else { return };
+   let volume = logic::percent(Options::load().soundboard_volume);
+   if play_sound(Some(&bytes), volume).is_err()
+      && let Err(err) = open_url(&format!("{SOUNDS}{sound}"))
+   {
+      toast(&format!("Voice Channel Logs: {}", err.name()));
+   }
+}
+
+/// Fetches a soundboard sound and saves it under its id, like the original.
+async fn download(sound: u64) {
+   let Some(bytes) = sound_bytes(sound).await else { return };
    let name = format!("{sound}{}", Options::load().sound_file.ending());
    match save_file(name.to_owned(), bytes).await {
       Ok(true) => toast(&format!("Saved {name}")),
@@ -1080,7 +1092,7 @@ async fn download(sound: u64) {
    grants: [gateway, discord_read, http],
    description: "Logs voice channel activity including joins, leaves, soundboard, mute, camera, \
                  screenshare, and more.",
-   version: "0.1.3",
+   version: "0.2.0",
    author: "DavidHiFi",
 )]
 impl Plugin for VoiceChannelLog {
@@ -1202,9 +1214,8 @@ impl Plugin for VoiceChannelLog {
             if let Some(sound) = pick("Play a sound", |entry| entry.sound.is_some())
                .await
                .and_then(|entry| entry.sound)
-               && let Err(err) = open_url(&format!("{SOUNDS}{sound}"))
             {
-               toast(&format!("Voice Channel Logs: {}", err.name()));
+               play(sound).await;
             }
          },
          (Hook::Download, UiEvent::Press) => {

@@ -1,0 +1,1 @@
+- **Questify 0.2.0:** Fetch Quests and Copy Quest ID are in its settings.

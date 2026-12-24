@@ -1,0 +1,1 @@
+- **Leash 0.2.0:** the menu rows and notifications read like the original and name the person.

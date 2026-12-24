@@ -60,6 +60,13 @@ enum Hook {
 #[derive(sunbird_sdk::Settings)]
 struct Options {
    #[setting(
+      key = "isEnabled",
+      title = "Turn on leaving",
+      description = "Off, the menu rows and the command go away",
+      default = true
+   )]
+   enabled:    bool,
+   #[setting(
       key = "confirmBeforeLeave",
       title = "Ask before leaving",
       description = "Ask for confirmation before leaving all groups, with the groups named",
@@ -240,6 +247,9 @@ async fn leave_all() -> String {
 }
 
 async fn run() -> String {
+   if !Options::load().enabled {
+      return "Leave All Groups is turned off in its settings".to_owned();
+   }
    if BUSY.replace(true) {
       return "Already leaving groups".to_owned();
    }
@@ -249,7 +259,7 @@ async fn run() -> String {
 }
 
 fn rebuild(options: &Options) -> Held {
-   let menu = if options.menu {
+   let menu = if options.enabled && options.menu {
       let menu = MenuAction {
          row:         row("Leave all groups", None, true),
          priority:    -10,
@@ -263,7 +273,7 @@ fn rebuild(options: &Options) -> Held {
    } else {
       Vec::new()
    };
-   let commands = if options.commands {
+   let commands = if options.enabled && options.commands {
       declare(Hook::Leave.into(), "leavegroups", "Leaves your group DMs, keeping the ones you chose", None, &[])
          .ok()
          .into_iter()
@@ -284,7 +294,7 @@ struct LeaveAllGroups;
    settings: Options,
    grants: [discord_read, discord_write],
    description: "Leaves all your group DMs at once, quietly, keeping the ones you own or list",
-   version: "0.3.0",
+   version: "0.4.0",
    author: "DavidHiFi",
    enabled: false,
 )]
@@ -295,7 +305,7 @@ impl Plugin for LeaveAllGroups {
    }
 
    async fn setting_changed(key: OptionsKey, options: Options) {
-      if matches!(key, OptionsKey::Menu | OptionsKey::Commands) {
+      if matches!(key, OptionsKey::Enabled | OptionsKey::Menu | OptionsKey::Commands) {
          HELD.set(Held::default());
          HELD.set(rebuild(&options));
       }

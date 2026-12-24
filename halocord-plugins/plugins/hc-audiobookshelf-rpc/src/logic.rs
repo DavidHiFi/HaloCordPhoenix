@@ -70,8 +70,8 @@ pub fn login_body(username: &str, password: &str) -> String {
    out
 }
 
-/// The cover link for a library item. It shows in a public activity, so it must never carry the
-/// session token. Audiobookshelf serves covers without one.
+/// The cover link for a library item. The server gives out covers without a sign-in, so the link
+/// never carries the session token: everyone who sees the activity can read the link.
 #[must_use]
 pub fn cover_url(base: &str, item_id: &str) -> String {
    if item_id.is_empty() {

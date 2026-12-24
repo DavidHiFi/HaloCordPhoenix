@@ -170,12 +170,12 @@ impl Activity {
    }
 }
 
-/// The first activity of `source` with a song title, in Auto order Dopamine, Spotify, TIDAL.
+/// The first activity of `source` with a song title, in Auto order Dopamine, TIDAL, Spotify.
 #[must_use]
 pub fn pick(activities: &[Activity], source: Source, dopamine: Option<u64>) -> Option<&Activity> {
    let usable = |a: &&Activity| !a.song().is_empty();
    if source == Source::Auto {
-      for each in [Source::Dopamine, Source::Spotify, Source::Tidal] {
+      for each in [Source::Dopamine, Source::Tidal, Source::Spotify] {
          if let Some(found) = activities.iter().filter(usable).find(|a| a.is(each, dopamine)) {
             return Some(found);
          }
@@ -183,6 +183,68 @@ pub fn pick(activities: &[Activity], source: Source, dopamine: Option<u64>) -> O
       return None;
    }
    activities.iter().filter(usable).find(|a| a.is(source, dopamine))
+}
+
+/// What a patched Dopamine says over its local bridge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bridge {
+   pub title:   String,
+   pub artists: String,
+   pub playing: bool,
+   pub start:   u64,
+}
+
+/// The song to follow. A bridge that answers speaks for Dopamine in place of its activity; while
+/// it is paused, Auto moves on to TIDAL and Spotify.
+#[must_use]
+pub fn choose(
+   activities: &[Activity],
+   bridge: Option<&Bridge>,
+   source: Source,
+   dopamine: Option<u64>,
+) -> Option<Activity> {
+   let Some(bridge) = bridge.filter(|_| matches!(source, Source::Auto | Source::Dopamine)) else {
+      return pick(activities, source, dopamine).cloned();
+   };
+   if bridge.playing {
+      return Some(Activity {
+         app:     dopamine,
+         name:    "Dopamine".to_owned(),
+         kind:    2,
+         details: bridge.title.clone(),
+         state:   bridge.artists.clone(),
+         start:   (bridge.start > 0).then_some(bridge.start),
+         end:     None,
+      });
+   }
+   if source == Source::Dopamine {
+      return None;
+   }
+   pick(activities, Source::Tidal, dopamine)
+      .or_else(|| pick(activities, Source::Spotify, dopamine))
+      .cloned()
+}
+
+/// The bridge port setting as a port, or the original's when it isn't one.
+#[must_use]
+pub fn port(value: f64) -> u16 {
+   if !(1.0..=65535.0).contains(&value) {
+      return 35499;
+   }
+   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "checked above")]
+   let port = value as u16;
+   port
+}
+
+/// A JavaScript time as whole milliseconds, 0 for one that makes no sense.
+#[must_use]
+pub fn millis(value: f64) -> u64 {
+   if !(0.0..=1e15).contains(&value) {
+      return 0;
+   }
+   #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "checked above")]
+   let whole = value as u64;
+   stamp_ms(whole)
 }
 
 const NOISE: [&str; 14] = [
@@ -514,6 +576,41 @@ mod tests {
       assert_eq!(spotify.artist(), "Artist One");
       assert_eq!(dopamine.artist(), "Band");
       assert_ne!(spotify.key(), dopamine.key());
+   }
+
+   #[test]
+   fn the_bridge_speaks_for_dopamine() {
+      let play = |name: &str, details: &str| Activity {
+         name: name.into(),
+         kind: 2,
+         details: details.into(),
+         state: "Band".into(),
+         ..Activity::default()
+      };
+      let list = vec![play("Dopamine", "Old"), play("Spotify", "Song S")];
+      let mut bridge = Bridge {
+         title:   "New".into(),
+         artists: "Band".into(),
+         playing: true,
+         start:   5,
+      };
+      let title = |bridge: Option<&Bridge>, source| {
+         choose(&list, bridge, source, None).map(|found| found.details)
+      };
+      assert_eq!(title(Some(&bridge), Source::Auto).as_deref(), Some("New"));
+      assert_eq!(title(Some(&bridge), Source::Spotify).as_deref(), Some("Song S"));
+      bridge.playing = false;
+      assert_eq!(title(Some(&bridge), Source::Auto).as_deref(), Some("Song S"));
+      assert_eq!(title(Some(&bridge), Source::Dopamine), None);
+      assert_eq!(title(None, Source::Dopamine).as_deref(), Some("Old"));
+   }
+
+   #[test]
+   fn reads_the_port() {
+      assert_eq!(port(35499.0), 35499);
+      assert_eq!(port(8080.0), 8080);
+      assert_eq!(port(0.0), 35499);
+      assert_eq!(port(f64::NAN), 35499);
    }
 
    #[test]

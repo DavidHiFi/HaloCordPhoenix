@@ -1,0 +1,3 @@
+command	test	called idlepage, since test says nothing about what it does
+setting	BackgroundColor	a plugin window cannot set its own background
+setting	onHomeClick	plugins are not told when the home button is pressed

@@ -1,6 +1,14 @@
+//! Translate Premium (TestCord's TranslatePremium): the messages of the people you pick turn into
+//! your language where they stand, on your screen only.
+
+#[path = "../../shared/cache.rs"]
+mod cache;
 mod logic;
 
-use std::cell::RefCell;
+use std::{
+   cell::RefCell,
+   collections::HashMap,
+};
 
 use sunbird::plugin::{
    gateway::{
@@ -9,102 +17,188 @@ use sunbird::plugin::{
       Subscription,
       subscribe,
    },
-   host::current_user,
+   host::{
+      current_user,
+      sleep,
+   },
    http::{
       Method,
       Request,
       fetch,
    },
+   entities::Message,
    json::Value as Json,
+   log::{
+      Level,
+      write,
+   },
+   rewrite::enqueue_update,
+   settings::{
+      self,
+      Choice as SettingChoice,
+      Kind,
+      Select,
+      Spec,
+      SwitchSpec,
+   },
    storage,
+   stores::find_message,
    ui::{
       Action,
       Choice,
-      Decorator,
       MenuAction,
       MenuTarget,
-      Piece,
-      Rendered,
+      MessageAction,
       add_menu_action,
-      decorate,
+      add_message_action,
       toast,
    },
 };
-use sunbird_sdk::{
-   Decoration,
-   Event,
-};
+use sunbird_sdk::Event;
 
-#[derive(sunbird_sdk::Settings)]
-struct Options {
-   #[setting(
-      key = "targetLanguage",
-      title = "Translate into",
-      description = "Language code to translate into, like en, de or pt-BR",
-      default = "en"
-   )]
-   target:  String,
-   #[setting(
-      key = "skipLanguage",
-      title = "Leave alone",
-      description = "Messages already in this language are not translated",
-      default = "en"
-   )]
-   skip:    String,
-   #[setting(
-      key = "trackedUsers",
-      title = "Also translate these people",
-      description = "User IDs separated by commas, added to the people picked from the menu",
-      default = ""
-   )]
-   tracked: String,
-   #[setting(
-      key = "toast",
-      title = "Say when the list changes",
-      description = "Show a short note when someone is added or taken off",
-      default = true
-   )]
-   toast:   bool,
-}
+const ADD: u32 = 0;
+const STOP: u32 = 1;
+const VIEW: u32 = 2;
 
-const MAX_NOTES: usize = 512;
-const TRACKED_KEY: &str = "tracked";
+const CREATED: u32 = 0;
+const UPDATED: u32 = 1;
+const DELETED: u32 = 2;
+
+const TARGET: &str = "targetLanguage";
+const SKIP: &str = "skipLanguage";
+const TRACKED: &str = "trackedUsers";
+const TOAST: &str = "toast";
+/// Where 0.1.0 kept the people picked from the menu.
+const OLD_TRACKED: &str = "tracked";
+const MAX_ORIGINALS: usize = 1000;
+/// Discord may still be storing a message when its translation is back.
+const RETRY_MS: u32 = 500;
 
 #[derive(Default)]
 struct State {
-   _row:      Option<Action>,
+   add:       Option<Action>,
+   _rows:     Vec<Action>,
    _events:   Vec<Subscription>,
-   decorator: Option<Decorator>,
-   notes:     Vec<(u64, String)>,
+   /// What each translated message said, oldest first.
+   originals: Vec<(u64, String)>,
+   /// The newest translation asked for per message, so a slow answer never
+   /// covers a later edit.
+   asked:     HashMap<u64, u64>,
+   turn:      u64,
 }
 
 thread_local! {
    static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
-/// The people added from the menu, kept as one JSON string of comma-separated IDs.
-fn menu_list() -> String {
-   storage::get(TRACKED_KEY)
-      .and_then(|json| Json::parse(&json))
+fn spec(key: &str, title: &str, description: &str, kind: Kind) -> Spec {
+   Spec {
+      key: key.to_owned(),
+      title: title.to_owned(),
+      description: Some(description.to_owned()),
+      kind,
+   }
+}
+
+fn languages() -> Kind {
+   let options = logic::LANGUAGES
+      .iter()
+      .map(|(code, name)| {
+         SettingChoice {
+            value: (*code).to_owned(),
+            label: (*name).to_owned(),
+         }
+      })
+      .collect();
+   Kind::Select(Select {
+      options,
+      default: "en".to_owned(),
+   })
+}
+
+fn define() {
+   settings::define(&[
+      spec(
+         "targetLanguage",
+         "Target language",
+         "Translate messages to this language",
+         languages(),
+      ),
+      spec(
+         "skipLanguage",
+         "Skip language",
+         "Do not translate if the message is already in this language",
+         languages(),
+      ),
+      spec(
+         "trackedUsers",
+         "Tracked users",
+         "Comma-separated user IDs to auto-translate (managed by right-clicking a person)",
+         Kind::Text(String::new()),
+      ),
+      spec(
+         "toast",
+         "Say when the list changes",
+         "Show a short note when someone is added or taken off",
+         Kind::Switch(SwitchSpec {
+            default: true,
+            holds:   None,
+         }),
+      ),
+   ]);
+}
+
+fn written(key: &str) -> String {
+   match settings::get(key) {
+      settings::Value::Text(text) => text,
+      _ => String::new(),
+   }
+}
+
+fn target() -> String {
+   logic::target_or_default(&written(TARGET))
+}
+
+fn is_tracked(user: u64) -> bool {
+   logic::tracked(&written(TRACKED)).contains(&user)
+}
+
+/// Moves the people 0.1.0 kept in storage into the setting, once.
+fn move_old_list() {
+   let Some(older) = storage::get(OLD_TRACKED) else {
+      return;
+   };
+   let older = Json::parse(&older)
       .and_then(|value| value.text())
-      .unwrap_or_default()
+      .unwrap_or_default();
+   let list = logic::joined(&written(TRACKED), &older);
+   if settings::set(TRACKED, &settings::Value::Text(list)) {
+      storage::delete(OLD_TRACKED);
+   }
 }
 
-fn is_tracked(id: u64, options: &Options) -> bool {
-   logic::tracked(&menu_list()).contains(&id) || logic::tracked(&options.tracked).contains(&id)
+fn user_row(tag: u32, label: String) -> Result<Action, String> {
+   let row = MenuAction {
+      row:         Choice {
+         label,
+         icon: None,
+         danger: false,
+      },
+      priority:    0,
+      conditional: true,
+      children:    Vec::new(),
+   };
+   add_menu_action(tag, MenuTarget::User, &row).map_err(|err| format!("menu row: {}", err.name()))
 }
 
-fn show_under(id: u64, text: String) {
-   STATE.with_borrow_mut(|state| {
-      state.notes.retain(|(key, _)| *key != id);
-      state.notes.push((id, text));
-      if state.notes.len() > MAX_NOTES {
-         state.notes.remove(0);
-      }
-      if let Some(decorator) = &state.decorator {
-         decorator.invalidate(Some(id));
-      }
-   });
+/// The row names the language, so it is made again when that changes.
+fn add_row() -> Result<(), String> {
+   let label = format!("Auto-Translate to {}", logic::language(&target()));
+   // The old row goes first, so there are never two.
+   STATE.with_borrow_mut(|state| state.add = None);
+   let row = user_row(ADD, label)?;
+   STATE.with_borrow_mut(|state| state.add = Some(row));
+   Ok(())
 }
 
 /// The translation and the language Google detected.
@@ -132,105 +226,184 @@ async fn google(text: &str, target: &str) -> Result<(String, String), String> {
    Ok((translated, from))
 }
 
-async fn translate(id: u64, content: &str) {
-   let options = Options::load();
-   let target = logic::target_or_default(&options.target);
-   match google(content.trim(), &target).await {
-      Ok((text, from)) if logic::worth_showing(content, &text, &from, &options.skip, &target) => {
-         show_under(id, format!("{text} ({from})"));
-      },
-      Ok(_) => {},
-      Err(err) => show_under(id, format!("Translation failed: {err}")),
+fn put(message: &Message, text: &str) -> bool {
+   message.set_content(text).is_ok() && enqueue_update(message).is_ok()
+}
+
+/// Shows `text` as the message, on this screen only.
+async fn redraw(id: u64, text: &str) {
+   if let Some(message) = find_message(id).await
+      && put(&message, text)
+   {
+      return;
    }
+   sleep(RETRY_MS).await;
+   if let Some(message) = find_message(id).await {
+      put(&message, text);
+   }
+}
+
+fn forget(id: u64) {
+   STATE.with_borrow_mut(|state| {
+      state.originals.retain(|(known, _)| *known != id);
+      state.asked.remove(&id);
+   });
+}
+
+async fn translate(id: u64, content: String) {
+   let turn = STATE.with_borrow_mut(|state| {
+      if state.originals.iter().any(|(known, _)| *known == id) {
+         return None;
+      }
+      state.turn += 1;
+      state.asked.insert(id, state.turn);
+      Some(state.turn)
+   });
+   let Some(turn) = turn else { return };
+   let answer = google(&content, &target()).await;
+   let newest = STATE.with_borrow_mut(|state| {
+      let newest = state.asked.get(&id) == Some(&turn);
+      if newest {
+         state.asked.remove(&id);
+      }
+      newest
+   });
+   if !newest {
+      return;
+   }
+   let (text, from) = match answer {
+      Ok(answer) => answer,
+      Err(err) => {
+         write(Level::Warn, &format!("a message was not translated: {err}"));
+         return;
+      },
+   };
+   if text.is_empty() || from == logic::target_or_default(&written(SKIP)) {
+      return;
+   }
+   STATE.with_borrow_mut(|state| {
+      if state.originals.len() >= MAX_ORIGINALS {
+         state.originals.remove(0);
+      }
+      state.originals.push((id, content));
+   });
+   redraw(id, &text).await;
 }
 
 struct TranslatePremium;
 
 #[sunbird_sdk::plugin(
    platform: "desktop",
-   settings: Options,
-   grants: [gateway, http],
-   description: "Translates every message from the people you pick, shown under the message",
-   version: "0.1.0",
+   grants: [gateway, http, rewrite],
+   description: "Translates every message from the people you pick, right where it stands",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]
 impl Plugin for TranslatePremium {
    async fn init() -> Result<(), String> {
-      let filter = || Filter { channel: None, guild: None, author: None };
+      define();
+      move_old_list();
+      let all = || {
+         Filter {
+            channel: None,
+            guild:   None,
+            author:  None,
+         }
+      };
       let events = vec![
-         subscribe(0, Event::MessageCreate.name(), filter())?,
-         subscribe(1, Event::MessageUpdate.name(), filter())?,
+         subscribe(CREATED, Event::MessageCreate.name(), all())?,
+         subscribe(UPDATED, Event::MessageUpdate.name(), all())?,
+         subscribe(DELETED, Event::MessageDelete.name(), all())?,
       ];
-      let decorator = decorate(0, Decoration::MessageContent.name(), 0)?;
-      let row = MenuAction {
-         row:         Choice { label: "Auto-translate".to_owned(), icon: None, danger: false },
+      add_row()?;
+      let view = MessageAction {
+         row:         Choice {
+            label:  "View Original Message".to_owned(),
+            icon:   None,
+            danger: false,
+         },
          priority:    0,
          conditional: true,
          children:    Vec::new(),
       };
-      let row = add_menu_action(0, MenuTarget::User, &row).map_err(|err| err.name().to_owned())?;
+      let view =
+         add_message_action(VIEW, &view).map_err(|err| format!("message row: {}", err.name()))?;
+      let stop = user_row(STOP, "Stop Auto-Translating".to_owned())?;
       STATE.with_borrow_mut(|state| {
-         state._row = Some(row);
+         state._rows = vec![view, stop];
          state._events = events;
-         state.decorator = Some(decorator);
       });
       Ok(())
    }
 
-   async fn gateway_event(_tag: u32, payload: &Payload) {
-      let Some(message) = payload.message() else {
-         return;
-      };
-      let (Some(id), Some(author)) = (message.id(), message.author().and_then(|user| user.id()))
-      else {
-         return;
-      };
-      if !is_tracked(author, &Options::load()) {
-         return;
-      }
-      let content = message.content().unwrap_or_default();
-      if !content.trim().is_empty() {
-         translate(id, &content).await;
+   async fn setting_changed(key: String, _value: settings::Value) {
+      if key == TARGET
+         && let Err(err) = add_row()
+      {
+         write(Level::Warn, &err);
       }
    }
 
-   fn render(_tag: u32, id: u64) -> Option<Rendered> {
-      STATE.with_borrow(|state| {
-         state.notes.iter().find(|(key, _)| *key == id).map(|(_, text)| Rendered {
-            pieces: vec![Piece { text: text.clone(), color: None, icons: vec![] }],
-            tint:   None,
-         })
-      })
-   }
-
-   fn menu_action_visible(_tag: u32, _target: MenuTarget, id: u64) -> bool {
-      current_user() != Some(id)
-   }
-
-   fn menu_children(_tag: u32, _target: MenuTarget, id: u64) -> Vec<Choice> {
-      let options = Options::load();
-      let label = if is_tracked(id, &options) {
-         "Stop auto-translating".to_owned()
-      } else {
-         format!("Auto-translate to {}", logic::target_or_default(&options.target))
+   async fn gateway_event(tag: u32, payload: &Payload) {
+      if tag == DELETED {
+         if let Some(id) = payload.id() {
+            forget(id);
+         }
+         return;
+      }
+      let Some(id) = payload.id() else { return };
+      if tag == UPDATED {
+         forget(id);
+      }
+      let Some(author) = payload.author() else {
+         return;
       };
-      vec![Choice { label, icon: None, danger: false }]
+      if !is_tracked(author) {
+         return;
+      }
+      let content = payload.content().unwrap_or_default();
+      if !content.is_empty() {
+         translate(id, content).await;
+      }
+   }
+
+   fn menu_action_visible(tag: u32, _target: MenuTarget, id: u64) -> bool {
+      current_user() != Some(id) && is_tracked(id) == (tag == STOP)
    }
 
    async fn menu_action(_tag: u32, _child: Option<u32>, _target: MenuTarget, id: u64) {
-      let options = Options::load();
-      if logic::tracked(&options.tracked).contains(&id) {
-         toast("They are in the settings list. Take them out there to stop");
+      let (list, now_in) = logic::toggle(&written(TRACKED), id);
+      if !settings::set(TRACKED, &settings::Value::Text(list)) {
+         toast("Couldn't save the list");
          return;
       }
-      let (list, now_in) = logic::toggle(&menu_list(), id);
-      if let Err(err) = storage::set(TRACKED_KEY, &format!("\"{list}\"")) {
-         toast(&format!("Couldn't save the list: {}", err.name()));
+      if matches!(settings::get(TOAST), settings::Value::Switch(false)) {
          return;
       }
-      if options.toast {
-         toast(if now_in { "Now auto-translating them" } else { "Stopped translating them" });
+      let name = cache::username(id).await;
+      if now_in {
+         let language = target();
+         toast(&format!("Now auto-translating {name} to {}", logic::language(&language)));
+      } else {
+         toast(&format!("Stopped translating {name}"));
+      }
+   }
+
+   fn action_visible(_tag: u32, message: &Message) -> bool {
+      message.id().is_some_and(|id| {
+         STATE.with_borrow(|state| state.originals.iter().any(|(known, _)| *known == id))
+      })
+   }
+
+   async fn message_action(_tag: u32, _child: Option<u32>, message: &Message) {
+      let Some(id) = message.id() else { return };
+      let original = STATE.with_borrow(|state| {
+         let found = state.originals.iter().find(|(known, _)| *known == id);
+         found.map(|(_, text)| text.clone())
+      });
+      if let Some(original) = original {
+         toast(&format!("Original: {original}"));
       }
    }
 }

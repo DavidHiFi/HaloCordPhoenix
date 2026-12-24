@@ -3,6 +3,22 @@
 version = 4
 
 [[package]]
+name = "ab_glyph"
+version = "0.2.33"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
+dependencies = [
+ "ab_glyph_rasterizer",
+ "owned_ttf_parser",
+]
+
+[[package]]
+name = "ab_glyph_rasterizer"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -118,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "hc-abbreviation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -160,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "hc-anti-filter"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -195,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "hc-antilog-premium"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -209,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "hc-audiobookshelf-rpc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -244,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "hc-auto-mute"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -427,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "hc-calendar"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -448,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "hc-channel-gallery"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -469,7 +485,7 @@ dependencies = [
 
 [[package]]
 name = "hc-chat-gpt"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -511,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "hc-client-side-badges"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -532,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "hc-compose-mode"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -562,7 +578,6 @@ dependencies = [
 name = "hc-copy-media-link"
 version = "0.1.3"
 dependencies = [
- "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -715,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "hc-detect-block"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -751,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "hc-edit-channels"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -773,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "hc-encrypted-message"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -817,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "hc-export-messages"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -831,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "hc-fake-perm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1000,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "hc-ghost-typing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1155,8 +1170,9 @@ dependencies = [
 
 [[package]]
 name = "hc-halo-gif-maker"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
+ "ab_glyph",
  "image",
  "sunbird-sdk",
 ]
@@ -1268,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "hc-hide-messages"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1310,8 +1326,9 @@ dependencies = [
 
 [[package]]
 name = "hc-i-remember-you"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -1338,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "hc-idle-page"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1386,8 +1403,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hc-irc-colors"
+version = "0.2.0"
+dependencies = [
+ "hcs-logic",
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "hc-jellyfin-rpc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1415,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "hc-keyboard-sounds"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1443,7 +1468,7 @@ dependencies = [
 
 [[package]]
 name = "hc-leave-all-groups"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1471,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "hc-local-message-edit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1485,21 +1510,21 @@ dependencies = [
 
 [[package]]
 name = "hc-lyrics-status"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "hc-markdown-tables"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "hc-media-status"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1513,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "hc-message-cleaner"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1528,14 +1553,14 @@ dependencies = [
 
 [[package]]
 name = "hc-message-colors"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "hc-message-fetch-timer"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1584,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "hc-mimic-troll"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1676,14 +1701,14 @@ dependencies = [
 
 [[package]]
 name = "hc-navidrome-rpc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "hc-new-user-indicator"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1796,8 +1821,9 @@ dependencies = [
 
 [[package]]
 name = "hc-personify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -1811,7 +1837,7 @@ dependencies = [
 
 [[package]]
 name = "hc-pin-icon"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1846,14 +1872,14 @@ dependencies = [
 
 [[package]]
 name = "hc-profile-copy-button"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sunbird-sdk",
 ]
 
 [[package]]
 name = "hc-profile-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1867,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "hc-punishment-commands"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1881,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "hc-questify"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hcs-logic",
  "sunbird-sdk",
@@ -1897,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "hc-quick-msg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -1932,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "hc-reaction-tracker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2002,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "hc-rich-magnet-links"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2016,8 +2042,9 @@ dependencies = [
 
 [[package]]
 name = "hc-role-color-everywhere"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2051,8 +2078,9 @@ dependencies = [
 
 [[package]]
 name = "hc-scheduled-messages"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2129,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "hc-seven-tv-emotes"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2200,7 +2228,7 @@ dependencies = [
 
 [[package]]
 name = "hc-silly-kitten"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2228,7 +2256,7 @@ dependencies = [
 
 [[package]]
 name = "hc-song-spotlight"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "hcs-logic",
  "sunbird-sdk",
@@ -2243,8 +2271,9 @@ dependencies = [
 
 [[package]]
 name = "hc-sound-triggers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2349,8 +2378,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hc-sticker-blocker"
+version = "0.2.0"
+dependencies = [
+ "hcs-logic",
+ "sunbird-sdk",
+]
+
+[[package]]
 name = "hc-streaks"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hcs-logic",
  "jiff",
@@ -2366,8 +2403,9 @@ dependencies = [
 
 [[package]]
 name = "hc-surface-translate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2387,8 +2425,9 @@ dependencies = [
 
 [[package]]
 name = "hc-testcord-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2417,7 +2456,7 @@ dependencies = [
 
 [[package]]
 name = "hc-toast-notifications"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2426,7 +2465,6 @@ dependencies = [
 name = "hc-toggle-video-bind"
 version = "0.1.1"
 dependencies = [
- "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2446,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "hc-top-bar"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2461,7 +2499,7 @@ dependencies = [
 
 [[package]]
 name = "hc-translate-premium"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2483,8 +2521,9 @@ dependencies = [
 
 [[package]]
 name = "hc-tsundere-talk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "hcs-logic",
  "sunbird-sdk",
 ]
 
@@ -2533,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "hc-user-flags"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2631,7 +2670,7 @@ dependencies = [
 
 [[package]]
 name = "hc-voice-channel-log"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "hcs-logic",
  "sunbird-sdk",
@@ -2720,7 +2759,7 @@ dependencies = [
 
 [[package]]
 name = "hc-wakatime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sunbird-sdk",
 ]
@@ -2992,6 +3031,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3173,6 +3221,12 @@ dependencies = [
  "allocator-api2",
  "lock_api",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "unicode-ident"

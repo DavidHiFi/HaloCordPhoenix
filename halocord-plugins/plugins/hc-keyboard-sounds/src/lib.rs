@@ -1,10 +1,8 @@
-//! Keyboard Sounds (Equicord's KeyboardSounds): a click as you type.
+//! Keyboard Sounds (Equicord's KeyboardSounds): a sound from the `OperaGX` or osu! pack as you type.
 //!
-//! The original heard every key press in Discord and played the OperaGX or osu!
-//! pack. A HaloCord plugin cannot hear raw keys, so this one listens to the
-//! message box instead: typing clicks, deleting clicks lower, and sending plays
-//! a click too. The OperaGX sounds are WAV files fetched once at start, which is
-//! the only kind the sound call plays, so the osu! pack (MP3) cannot be offered.
+//! The original heard every key press in Discord. A plugin here hears the message box change
+//! instead, so typing, deleting and sending each make their sound, and the keys that change no text
+//! (Caps Lock and the arrows, which only osu! has sounds for) stay silent.
 
 mod logic;
 
@@ -34,9 +32,41 @@ use sunbird::plugin::{
    },
    ui::play_sound,
 };
-const BASE: &str = "https://github.com/Equicord/Equibored/raw/main/sounds/keyboardSounds/operagx/";
-const CLICKS: [&str; 3] = ["click1.wav", "click2.wav", "click3.wav"];
-const AGENT: &str = "HaloCord-KeyboardSounds/0.1";
+
+const BASE: &str = "https://github.com/Equicord/Equibored/raw/main/sounds/keyboardSounds/";
+
+#[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::Choice)]
+enum SoundPack {
+   #[choice(value = "operagx", label = "OperaGX")]
+   OperaGx,
+   #[choice(value = "osu", label = "osu!")]
+   Osu,
+}
+
+impl SoundPack {
+   const fn typed(self) -> &'static [&'static str] {
+      match self {
+         Self::OperaGx => &["operagx/click1.wav", "operagx/click2.wav", "operagx/click3.wav"],
+         Self::Osu => {
+            &["osu/key-press-1.mp3", "osu/key-press-2.mp3", "osu/key-press-3.mp3", "osu/key-press-4.mp3"]
+         },
+      }
+   }
+
+   const fn deleted(self) -> &'static [&'static str] {
+      match self {
+         Self::OperaGx => &["operagx/backspace.wav"],
+         Self::Osu => &["osu/key-delete.mp3"],
+      }
+   }
+
+   const fn sent(self) -> &'static [&'static str] {
+      match self {
+         Self::OperaGx => &[],
+         Self::Osu => &["osu/key-confirm.mp3"],
+      }
+   }
+}
 
 #[derive(sunbird_sdk::Settings)]
 struct Options {
@@ -47,35 +77,65 @@ struct Options {
       default = 100.0
    )]
    volume: f64,
+   #[setting(
+      key = "soundPack",
+      title = "Sound pack",
+      description = "Which sounds the keys make",
+      default = SoundPack::OperaGx
+   )]
+   pack:   SoundPack,
 }
 
 #[derive(Default)]
 struct State {
-   _hook:     Option<ComposerHook>,
-   last:      String,
-   clicks:    Vec<Vec<u8>>,
-   back_space: Vec<Vec<u8>>,
-   dice:      Option<Dice>,
+   _hook:   Option<ComposerHook>,
+   last:    String,
+   clicks:  Vec<Vec<u8>>,
+   deletes: Vec<Vec<u8>>,
+   sends:   Vec<Vec<u8>>,
+   dice:    Option<Dice>,
 }
 
 thread_local! {
    static STATE: RefCell<State> = RefCell::default();
 }
 
-async fn wav(name: &str) -> Option<Vec<u8>> {
+async fn sound(name: &str) -> Option<Vec<u8>> {
    let reply = fetch(Request {
       method:  Method::Get,
       url:     format!("{BASE}{name}"),
-      headers: vec![("User-Agent".to_owned(), AGENT.to_owned())],
+      headers: Vec::new(),
       body:    None,
    })
    .await
    .ok()?;
-   if (200..300).contains(&reply.status) && logic::is_wav(&reply.body) {
-      Some(reply.body)
-   } else {
-      None
+   ((200..300).contains(&reply.status) && logic::is_sound(&reply.body)).then_some(reply.body)
+}
+
+async fn sounds(names: &[&str]) -> Vec<Vec<u8>> {
+   let mut found = Vec::new();
+   for name in names {
+      match sound(name).await {
+         Some(bytes) => found.push(bytes),
+         None => write(Level::Warn, &format!("keyboard-sounds: no sound for {name}")),
+      }
    }
+   found
+}
+
+async fn load(pack: SoundPack) {
+   let clicks = sounds(pack.typed()).await;
+   let deletes = sounds(pack.deleted()).await;
+   let sends = sounds(pack.sent()).await;
+   if Options::load().pack != pack {
+      return;
+   }
+   STATE.with_borrow_mut(|state| {
+      state.clicks = clicks;
+      state.deletes = deletes;
+      state.sends = sends;
+      state.dice = Some(Dice::new(sunbird::plugin::host::now()));
+   });
 }
 
 fn play(kind: Kind) {
@@ -85,10 +145,9 @@ fn play(kind: Kind) {
    }
    STATE.with_borrow_mut(|state| {
       let bucket = match kind {
-         Kind::Deleted => {
-            if state.back_space.is_empty() { &state.clicks } else { &state.back_space }
-         },
-         Kind::Typed | Kind::Sent => &state.clicks,
+         Kind::Deleted if !state.deletes.is_empty() => &state.deletes,
+         Kind::Sent if !state.sends.is_empty() => &state.sends,
+         _ => &state.clicks,
       };
       let Some(dice) = state.dice.as_mut() else { return };
       let Some(at) = dice.pick(bucket.len()) else { return };
@@ -105,27 +164,21 @@ struct KeyboardSounds;
    settings: Options,
    grants: [messages, http],
    enabled: false,
-   description: "Keyboard Sounds: OperaGX clicks as you type in the message box",
-   version: "0.1.1",
+   description: "Keyboard Sounds: OperaGX or osu! sounds as you type in the message box",
+   version: "0.2.0",
    author: "HaloCord (from Equicord's KeyboardSounds by HypedDomi and Etorix)",
 )]
 impl Plugin for KeyboardSounds {
    async fn init() -> Result<(), String> {
       STATE.with_borrow_mut(|state| state._hook = Some(hook_composer_changes(0)));
-      let mut clicks = Vec::new();
-      for name in CLICKS {
-         match wav(name).await {
-            Some(bytes) => clicks.push(bytes),
-            None => write(Level::Warn, &format!("keyboard-sounds: no sound for {name}")),
-         }
-      }
-      let back = wav("backspace.wav").await;
-      STATE.with_borrow_mut(|state| {
-         state.clicks = clicks;
-         state.back_space = back.into_iter().collect();
-         state.dice = Some(Dice::new(sunbird::plugin::host::now()));
-      });
+      load(Options::load().pack).await;
       Ok(())
+   }
+
+   async fn setting_changed(key: OptionsKey, options: Options) {
+      if key == OptionsKey::Pack {
+         load(options.pack).await;
+      }
    }
 
    async fn composer_changed(_tag: u32, composer: ComposerText, _place: Place) {

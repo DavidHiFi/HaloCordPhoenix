@@ -1,6 +1,6 @@
 [package]
 name              = "hc-quick-msg"
-version           = "0.1.0"
+version           = "0.2.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,6 +13,6 @@ sunbird-sdk = { workspace = true }
 
 [package.metadata.hcs]
 section = "Account tools"
-blurb   = '''**Quick Msg:** `/quickmsg` sends a message that deletes itself after a while. Off at first.'''
+blurb   = '''**Quick Msg:** A button by the message box that sends what you typed and deletes it. Off at first.'''
 source    = "TestCord"
 developer = "x2b"

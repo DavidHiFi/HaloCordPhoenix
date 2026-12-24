@@ -53,10 +53,15 @@ pub const fn volume(value: f64) -> u8 {
    value as u8
 }
 
-/// Whether `bytes` starts like a WAV file, the only kind the sound call plays.
+/// Whether `bytes` starts like a WAV or an MP3 file, which are the kinds the packs hold.
 #[must_use]
-pub fn is_wav(bytes: &[u8]) -> bool {
-   bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+pub fn is_sound(bytes: &[u8]) -> bool {
+   match bytes {
+      [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'A', b'V', b'E', ..]
+      | [b'I', b'D', b'3', ..] => true,
+      [0xff, second, ..] => second & 0xe0 == 0xe0,
+      _ => false,
+   }
 }
 
 /// A small seeded number maker, so the click varies from key to key.
@@ -109,10 +114,12 @@ mod tests {
    }
 
    #[test]
-   fn spots_wav_files() {
-      assert!(is_wav(b"RIFFxxxxWAVEfmt "));
-      assert!(!is_wav(b"ID3xxxxxxx"));
-      assert!(!is_wav(b"RIFF"));
+   fn spots_sound_files() {
+      assert!(is_sound(b"RIFFxxxxWAVEfmt "));
+      assert!(is_sound(b"ID3xxxxxxx"));
+      assert!(is_sound(&[0xff, 0xfb, 0x90]));
+      assert!(!is_sound(b"RIFF"));
+      assert!(!is_sound(b"<html>"));
    }
 
    #[test]

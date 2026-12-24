@@ -255,7 +255,8 @@ pub fn lines(table: &Table, most: usize) -> Vec<String> {
          .collect::<Vec<String>>()
          .join(" | ")
    };
-   let mut out = vec![render(&table.header, table)];
+   let rule = widths.iter().map(|width| "-".repeat(*width)).collect::<Vec<String>>().join("-+-");
+   let mut out = vec![render(&table.header, table), rule];
    for row in table.rows.iter().take(most.max(1)) {
       out.push(render(row, table));
    }
@@ -263,6 +264,13 @@ pub fn lines(table: &Table, most: usize) -> Vec<String> {
       out.push(format!("… and {} more rows", table.rows.len() - most.max(1)));
    }
    out
+}
+
+/// The table as a code block, so its columns line up. Backticks in a cell cannot end the block.
+#[must_use]
+pub fn block(table: &Table, most: usize) -> String {
+   let body = lines(table, most).join("\n").replace('`', "`\u{200b}");
+   format!("```\n{body}\n```")
 }
 
 #[cfg(test)]
@@ -276,7 +284,7 @@ mod tests {
       assert_eq!(found.len(), 1);
       assert_eq!(found[0].header, vec!["Name", "Value"]);
       assert_eq!(found[0].alignments, vec![Alignment::Left, Alignment::Right]);
-      assert_eq!(lines(&found[0], 50), vec!["Name   | Value", "a      |     1", "longer |    22"]);
+      assert_eq!(lines(&found[0], 50), vec!["Name   | Value", "-------+------", "a      |     1", "longer |    22"]);
    }
 
    #[test]
@@ -300,8 +308,8 @@ mod tests {
       let found = tables(&text);
       assert_eq!(found.len(), 1);
       let shown = lines(&found[0], 3);
-      assert_eq!(shown.len(), 5);
-      assert_eq!(shown[4], "… and 5 more rows");
+      assert_eq!(shown.len(), 6);
+      assert_eq!(shown[5], "… and 5 more rows");
       assert_eq!(max_rows(0.0), 5);
       assert_eq!(max_rows(9999.0), 500);
    }

@@ -1,0 +1,1 @@
+- **7TV Emotes 0.2.0:** A 7TV button in the message box opens an emote picker with search, foldable sets, set pictures and a preview. Emotes can go out as files, moving emotes can be sent still, and AVIF joins the formats. WebP is now the format unless you picked another.

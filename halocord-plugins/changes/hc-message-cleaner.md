@@ -1,0 +1,1 @@
+- **Message Cleaner 0.2.0:** rebuilt to match the original. It counts the messages first, shows progress and time left in notifications, puts a status row and Stop cleaning in the menu while it runs, works on groups and people as well as channels, and has the original's missing settings. It now goes through the whole channel unless you set a limit.

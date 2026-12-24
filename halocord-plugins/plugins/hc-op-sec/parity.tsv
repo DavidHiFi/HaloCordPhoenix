@@ -1,0 +1,3 @@
+setting	contextualCorrection	Does nothing in the original: each word is checked against a list that already holds it
+setting	contextualWindow	The original never reads it
+default	customReplacements	The original's example is a joke about one person

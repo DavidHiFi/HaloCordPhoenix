@@ -2,6 +2,14 @@
 //! the original used, language-code tidying, and how a translated name is
 //! written when the original stays beside it.
 
+/// Where a text was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+   Name,
+   Topic,
+   Message,
+}
+
 /// `text` made safe for a URL query value.
 #[must_use]
 pub fn encode(text: &str) -> String {
@@ -54,10 +62,15 @@ pub fn shown(translated: &str, original: &str, show_original: bool) -> String {
    }
 }
 
-/// Whether a name is worth sending: more than blank.
+/// The topic to show: the translation, with the original on its own lines below when
+/// `show_original` is on.
 #[must_use]
-pub fn worth(name: &str) -> bool {
-   !name.trim().is_empty()
+pub fn shown_topic(translated: &str, original: &str, show_original: bool) -> String {
+   if show_original {
+      format!("{translated}\n\nOriginal: {original}")
+   } else {
+      translated.to_owned()
+   }
 }
 
 #[cfg(test)]
@@ -87,7 +100,7 @@ mod tests {
    fn names_show_original_when_asked() {
       assert_eq!(shown("announcements", "ankundigungen", false), "announcements");
       assert_eq!(shown("announcements", "ankundigungen", true), "announcements (ankundigungen)");
-      assert!(worth("general"));
-      assert!(!worth("  "));
+      assert_eq!(shown_topic("rules", "regeln", false), "rules");
+      assert_eq!(shown_topic("rules", "regeln", true), "rules\n\nOriginal: regeln");
    }
 }

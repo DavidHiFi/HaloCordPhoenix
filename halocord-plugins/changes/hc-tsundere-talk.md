@@ -1,0 +1,1 @@
+- **Tsundere Talk 0.2.0:** Has the original's button in the title bar, and a rewritten message keeps the reply, files and stickers it had.

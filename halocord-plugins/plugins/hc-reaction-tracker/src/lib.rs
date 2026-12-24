@@ -1,6 +1,9 @@
 mod logic;
 
-use std::cell::RefCell;
+use std::{
+   cell::RefCell,
+   collections::BTreeMap,
+};
 
 use logic::Counts;
 use sunbird::plugin::{
@@ -16,7 +19,11 @@ use sunbird::plugin::{
       Subscription,
       subscribe,
    },
-   host::current_user,
+   host::{
+      current_user,
+      defer,
+      sleep,
+   },
    json::Value as Json,
    log::{
       Level,
@@ -28,6 +35,11 @@ use sunbird::plugin::{
       sql,
    },
    types::Place,
+   ui::{
+      PictureShape,
+      notify,
+      notify_picture,
+   },
 };
 
 #[derive(sunbird_sdk::Settings)]
@@ -60,18 +72,44 @@ struct Options {
       default = 10.0
    )]
    top:        f64,
+   #[setting(
+      key = "delay",
+      title = "Wait before notifying (seconds)",
+      description = "Reactions within this long of each other share a notification",
+      default = 15.0
+   )]
+   delay:      f64,
+   #[setting(
+      key = "ignoreSelf",
+      title = "Ignore your own reactions",
+      description = "No notification when you react to your own message",
+      default = true
+   )]
+   ignore_self: bool,
+   #[setting(
+      key = "notify",
+      title = "Notify about reactions",
+      description = "Show a notification when someone reacts to one of your messages",
+      default = true
+   )]
+   notify:     bool,
 }
 
 const ADD: u32 = 0;
 const REMOVE: u32 = 1;
 const STATS: u32 = 2;
 const CLEAR: u32 = 3;
+const NOTIFY: u32 = 4;
 
 const KEY: &str = "counts";
 
 #[derive(Default)]
 struct State {
    counts:   Counts,
+   /// Who reacted with each emoji since the last notification.
+   waiting:  BTreeMap<String, Vec<u64>>,
+   /// Goes up with each reaction, so only the last one's wait notifies.
+   run:      u64,
    watch:    Vec<Subscription>,
    commands: Vec<Command>,
 }
@@ -109,6 +147,22 @@ fn save() {
    }
 }
 
+/// A person's username and picture address, from the client's cache.
+async fn person(user: u64) -> Option<(String, String)> {
+   let query = "SELECT json_extract(CAST(v AS TEXT), '$.username'), \
+                json_extract(CAST(v AS TEXT), '$.avatar') FROM users WHERE k = ? LIMIT 1";
+   let rows = sql(query.to_owned(), vec![format!("{user:020}")]).await.ok()?;
+   let mut row = rows.rows.into_iter().next()?.into_iter();
+   let Cell::Text(name) = row.next()? else { return None };
+   let picture = match row.next() {
+      Some(Cell::Text(hash)) => {
+         format!("https://cdn.discordapp.com/avatars/{user}/{hash}.png?size=128")
+      }
+      _ => format!("https://cdn.discordapp.com/embed/avatars/{}.png", (user >> 22) % 6),
+   };
+   Some((name, picture))
+}
+
 /// Who wrote message `id`, from the client's cache.
 async fn author_of(id: u64) -> Option<u64> {
    let query = "SELECT CAST(v AS TEXT) FROM messages WHERE k LIKE ? LIMIT 1".to_owned();
@@ -127,8 +181,8 @@ struct ReactionTracker;
    platform: "desktop",
    settings: Options,
    grants: [gateway],
-   description: "Counts who reacts to your messages with an emoji, and in which channels",
-   version: "0.1.0",
+   description: "Tells you when someone reacts to your messages, and counts who does and where",
+   version: "0.2.0",
    author: "DavidHiFi",
    enabled: false,
 )]
@@ -163,7 +217,9 @@ impl Plugin for ReactionTracker {
       let options = Options::load();
       let emoji = json.get("emoji").and_then(|emoji| emoji.get("name")?.text());
       let emoji = emoji.unwrap_or_default();
-      if !logic::matches(&emoji, &options.emoji) {
+      let counts = logic::matches(&emoji, &options.emoji);
+      let tells = tag == ADD && options.notify;
+      if !(counts || tells) {
          return;
       }
       let (Some(me), Some(user), Some(channel), Some(message)) =
@@ -171,7 +227,9 @@ impl Plugin for ReactionTracker {
       else {
          return;
       };
-      if user == me && !options.count_self {
+      let counts = counts && (user != me || options.count_self);
+      let tells = tells && (user != me || !options.ignore_self);
+      if !(counts || tells) {
          return;
       }
       let author = match id(&json, "message_author_id") {
@@ -179,6 +237,17 @@ impl Plugin for ReactionTracker {
          None => author_of(message).await,
       };
       if author != Some(me) {
+         return;
+      }
+      if tells {
+         let run = STATE.with_borrow_mut(|state| {
+            state.waiting.entry(emoji.to_lowercase()).or_default().push(user);
+            state.run += 1;
+            state.run
+         });
+         defer(NOTIFY, run);
+      }
+      if !counts {
          return;
       }
       STATE.with_borrow_mut(|state| {
@@ -189,6 +258,29 @@ impl Plugin for ReactionTracker {
          }
       });
       save();
+   }
+
+   async fn deferred(_tag: u32, run: u64) {
+      let wait = Options::load().delay.clamp(0.0, 3600.0) * 1000.0;
+      #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped")]
+      sleep(wait as u32).await;
+      let waiting = STATE.with_borrow_mut(|state| {
+         if state.run == run { std::mem::take(&mut state.waiting) } else { BTreeMap::new() }
+      });
+      for (emoji, users) in waiting {
+         let first = match users.first() {
+            Some(user) => person(*user).await,
+            None => None,
+         };
+         let name = first.as_ref().map(|(name, _)| name.as_str());
+         let body = logic::notice(&emoji, name, users.len());
+         match &first {
+            Some((_, picture)) => {
+               notify_picture("Reaction Logger", Some(&body), false, picture, PictureShape::Circle);
+            }
+            None => notify("Reaction Logger", Some(&body), false),
+         }
+      }
    }
 
    async fn command_with(tag: u32, _arguments: Vec<Argument>, _place: Place) -> Outcome {

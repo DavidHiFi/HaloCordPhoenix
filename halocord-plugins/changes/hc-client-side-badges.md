@@ -1,0 +1,1 @@
+- **Client Side Badges 0.2.0:** Six more badges (Quests, Server Booster, Supports Commands, Premium App, Uses AutoMod, Legacy Username), and a choice of before or after your real ones. New badges now go after them, as in the original.

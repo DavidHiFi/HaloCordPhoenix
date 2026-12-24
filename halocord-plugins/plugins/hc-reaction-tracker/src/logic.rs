@@ -72,8 +72,24 @@ pub fn report(counts: &Counts, top: usize, label: &str) -> String {
    out.trim_end().to_owned()
 }
 
+/// What a notification says about everyone who reacted with one emoji since the last.
+pub fn notice(emoji: &str, first: Option<&str>, count: usize) -> String {
+   if count > 1 {
+      format!("You received {count} reactions of {emoji}")
+   } else {
+      format!("{} reacted with {emoji} to your message", first.unwrap_or("Someone"))
+   }
+}
+
 #[cfg(test)]
 mod tests {
+   #[test]
+   fn words_a_notice() {
+      assert_eq!(notice("🔥", Some("sam"), 1), "sam reacted with 🔥 to your message");
+      assert_eq!(notice("🔥", None, 1), "Someone reacted with 🔥 to your message");
+      assert_eq!(notice("🔥", Some("sam"), 3), "You received 3 reactions of 🔥");
+   }
+
    use super::*;
 
    #[test]

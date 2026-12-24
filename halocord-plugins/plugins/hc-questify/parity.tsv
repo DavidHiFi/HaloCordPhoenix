@@ -1,0 +1,6 @@
+menu row	Launch Activity	Phoenix has no menu hook for a quest's tile
+menu row	Enroll in Quest	Phoenix has no menu hook for a quest's tile
+menu row	Start Auto-Complete	Completing quests is not part of this port. Quest Completer is the plugin for it
+menu row	Stop Auto-Complete	Completing quests is not part of this port. Quest Completer is the plugin for it
+menu row	Queue All Quests	Completing quests is not part of this port. Quest Completer is the plugin for it
+menu row	Clear Quest Queue	Completing quests is not part of this port. Quest Completer is the plugin for it

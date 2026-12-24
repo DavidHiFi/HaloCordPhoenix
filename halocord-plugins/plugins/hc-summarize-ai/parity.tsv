@@ -1,0 +1,2 @@
+renamed	groqModel	model
+setting	provider	Any OpenAI-style address works here with your own key; TestCord's shared AI settings don't exist in Phoenix

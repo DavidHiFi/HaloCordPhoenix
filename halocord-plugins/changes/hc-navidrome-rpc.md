@@ -1,0 +1,1 @@
+- **Navidrome RPC 0.3.0:** closer to the original. It checks every second instead of every five, takes the song down as soon as the server stops answering, tries again five seconds later, and has a Connect button that tests your sign-in.

@@ -72,6 +72,35 @@ pub fn server_banner(guild: u64, user: u64, hash: &str, shape: Shape) -> String 
    format!("{CDN}/guilds/{guild}/users/{user}/banners/{}", file(hash, shape))
 }
 
+/// `avatar_<who>.<type>`, with anything a file name may not hold turned into `_`.
+#[must_use]
+pub fn file_name(kind: &str, who: &str, url: &str) -> String {
+   let mut safe = String::new();
+   for letter in who.chars() {
+      if letter.is_ascii_alphanumeric() || matches!(letter, '_' | '.' | '-') {
+         safe.push(letter);
+      } else if !safe.ends_with('_') {
+         safe.push('_');
+      }
+   }
+   let path = url.split('?').next().unwrap_or(url);
+   let last = path.rsplit('/').next().unwrap_or(path);
+   let ext = last.rsplit_once('.').map_or("png", |(_, ext)| ext);
+   format!("{kind}_{safe}.{ext}")
+}
+
+/// The same picture at a size that is quick to load, for the window.
+#[must_use]
+pub fn preview(url: &str) -> String {
+   match url.split_once("?size=") {
+      Some((path, size)) => {
+         let size = size.parse::<u32>().map_or(1024, |size| size.min(1024));
+         format!("{path}?size={size}")
+      },
+      None => url.to_owned(),
+   }
+}
+
 #[cfg(test)]
 mod tests {
    use super::*;
@@ -114,5 +143,15 @@ mod tests {
          "https://cdn.discordapp.com/guilds/9/users/2/avatars/a_c.gif?size=4096"
       );
       assert_eq!(server_banner(9, 2, "d", SHAPE), "https://cdn.discordapp.com/guilds/9/users/2/banners/d.png?size=4096");
+   }
+
+   #[test]
+   fn names_files() {
+      let url = "https://cdn.discordapp.com/avatars/1/a_b.gif?size=4096";
+      assert_eq!(file_name("avatar", "some one!", url), "avatar_some_one_.gif");
+      assert_eq!(file_name("banner", "x.y-z", "https://a.test/b"), "banner_x.y-z.png");
+      assert_eq!(preview(url), "https://cdn.discordapp.com/avatars/1/a_b.gif?size=1024");
+      assert_eq!(preview("https://a.test/b?size=64"), "https://a.test/b?size=64");
+      assert_eq!(preview("https://a.test/b.png"), "https://a.test/b.png");
    }
 }
