@@ -59,6 +59,10 @@ PY
 # Whether every miss in the check output $1 is listed. Says what each costs.
 # Output with no miss at all failed for another reason, which is never listed.
 known_misses() {
+   if [ ! -f "$here/scripts/discord-known-misses.txt" ]; then
+      echo "::error::$2: scripts/discord-known-misses.txt is not in this checkout"
+      return 1
+   fi
    awk -F '\t' -v build="$2" '
       NR == FNR { if ($0 !~ /^#/ && NF > 1) cost[$1] = $2; next }
       !/^MISS  / { next }

@@ -113,6 +113,7 @@
 !scripts/*.ps1
 !scripts/*.py
 !scripts/*.sh
+!scripts/discord-known-misses.txt
 !scripts/mobile-colors.json
 !scripts/microcord/
 !scripts/microcord/*.sh

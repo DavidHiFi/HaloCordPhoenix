@@ -1,0 +1,16 @@
+# Locators a release may go out without. One per line: the name `sigscan check`
+# prints, a tab, and what people lose. Only looks and extras that switch
+# themselves off belong here: never sign-in, messages, voice, plugins, updates
+# or anything a crash could follow from. Delete a line once its locator hits on
+# both pinned builds.
+gif favorites first	the GIF picker opens on Discord's own page
+role click	clicking a role on a profile does what Discord does
+member heading	member list headings keep Discord's look
+upload button	the plus button opens Discord's menu
+own voice look	voice channel rows keep Discord's look
+voice panel	the voice connected panel keeps Discord's look
+user volume	volume stops at Discord's own limit
+chat pop-up outline	pop-ups over a chat keep Discord's outline
+server rail height	the server list keeps Discord's height
+channel list reveal	the channel list scrolls as Discord does
+channel sidebar rows	channel rows keep Discord's height
