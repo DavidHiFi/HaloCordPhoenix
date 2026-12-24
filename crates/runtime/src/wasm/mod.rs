@@ -175,7 +175,7 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 27] = [
+const GRANTED: [(&str, Option<Permission>); 29] = [
    ("types", None),
    ("entities", None),
    ("host", None),

@@ -604,6 +604,7 @@ mod tests {
          quick_css:    "--accent-color: #bd93f9;".to_owned(),
          quick_css_on: false,
          settings:     BTreeMap::new(),
+         looks:        BTreeMap::new(),
       };
       let spec = load_active_spec(&themes_dir, &cfg).expect("active spec");
       let palette = spec.resolve(ThemeMode::Dark);
