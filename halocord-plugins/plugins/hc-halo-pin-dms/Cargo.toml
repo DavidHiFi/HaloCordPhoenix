@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-pin-dms"
+version           = "0.2.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Pin DMs:** Group pinned DMs and group chats, then open them with `/pinned`.'''
+source    = "Vencord"
+developer = "V"

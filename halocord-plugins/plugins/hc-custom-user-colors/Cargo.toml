@@ -1,0 +1,18 @@
+[package]
+name              = "hc-custom-user-colors"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Look"
+blurb   = '''**Custom User Colors:** Gives anyone a colour you pick from their menu: their name above messages takes it, and lists mark it after their name.'''
+source    = "Equicord"
+developer = "mochie"

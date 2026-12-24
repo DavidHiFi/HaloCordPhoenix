@@ -1,0 +1,18 @@
+[package]
+name              = "hc-more-react"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**More React:** Shows more quick reactions beside a message, the number is in its settings. Off at first.'''
+source    = "TestCord"
+developer = "x2b"

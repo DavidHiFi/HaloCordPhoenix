@@ -1,0 +1,113 @@
+# Rebuilds every plugin against the newest plugin SDK on main and checks the
+# published catalog index is current, so an SDK change or a
+# broken plugin shows up as an issue instead of a user's failed install.
+# It never changes the repo or the catalog branch; it only reports.
+name: Plugin catalog health
+
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: catalog-health
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: halocord-plugins
+
+jobs:
+  health:
+    name: Newest plugin SDK, full rebuild
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust stable, and the plugins' pinned nightly
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cd plugins && rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            halocord-plugins -> target
+            halocord-plugins/plugins -> target
+      - name: Cache plugin-pack and wasm-opt
+        uses: actions/cache@v4
+        with:
+          path: halocord-plugins/.tools
+          key: hcs-tools-${{ runner.os }}-${{ hashFiles('halocord-plugins/crates/hcs/src/main.rs') }}
+      - name: Move to the newest plugin SDK
+        id: pin
+        run: |
+          set -euo pipefail
+          latest=$(git rev-parse HEAD)
+          current=$(sed -n 's/.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p' plugins/Cargo.toml | head -n1)
+          echo "Newest commit $latest, the plugins build against $current"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          git fetch --quiet --depth 1 origin "$current"
+          # Most commits leave the SDK alone, and then the pin is still current.
+          if git -C "$GITHUB_WORKSPACE" diff --quiet "$current" "$latest" -- crates/sdk crates/sdk-macros crates/plugin-pack wit plugins/rust-toolchain.toml; then
+            echo "moved=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "moved=yes" >> "$GITHUB_OUTPUT"
+          sed -i "s/$current/$latest/g" plugins/Cargo.toml crates/hcs/src/main.rs
+          # The pinned nightly must match the SDK's, or the build fails for a
+          # toolchain reason instead of a plugin one.
+          cp ../plugins/rust-toolchain.toml plugins/rust-toolchain.toml
+          (cd plugins && rustup toolchain install)
+          rm -rf .tools
+      - name: Build every plugin
+        id: build
+        run: |
+          set -uo pipefail
+          if cargo hcs build; then
+            echo "failed=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # One build for the whole set failed; find each plugin that did.
+          failed=""
+          for name in $(cargo hcs list); do
+            cargo hcs build "$name" || failed="$failed $name"
+          done
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          [ -z "$failed" ]
+      - name: Check the published index
+        if: success() && steps.pin.outputs.moved == 'no'
+        run: |
+          set -euo pipefail
+          url="https://raw.githubusercontent.com/${{ github.repository }}/catalog/index.json"
+          if curl -fsSL "$url" -o dist/index.json; then
+            cargo hcs index --check
+          else
+            echo "Nothing published at $url yet, so there is no index to compare."
+          fi
+      - name: Report the failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="Catalog health: a plugin stopped building or the published index is out of date"
+          body=$(cat <<EOF
+          The weekly rebuild of the HaloCord plugins failed, so the catalog may serve a broken plugin.
+
+          - Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          - SDK commit checked: ${{ steps.pin.outputs.latest }}
+          - Plugins that failed to build: ${{ steps.build.outputs.failed }}
+
+          Fix the plugin (or pin) that broke, then run the Plugin catalog workflow to republish the repository.
+          EOF
+          )
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "Catalog health in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

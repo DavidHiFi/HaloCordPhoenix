@@ -1,0 +1,18 @@
+[package]
+name              = "hc-fake-connections"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Fake Connections:** Adds made-up connections like GitHub or Steam to your own profile, only on your screen. Off at first.'''
+source    = "TestCord"
+developer = "lastclipped"

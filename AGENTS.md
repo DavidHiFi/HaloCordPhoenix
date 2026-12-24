@@ -4,6 +4,8 @@ Phoenix Unlock patches Phoenix, Discord's native Rust client, and runs TypeScrip
 
 This repository is HaloCord Phoenix, the HaloCord team's own project built from [Sunbird](https://github.com/sunbird-tools/sunbird) (EUPL-1.2, credit kept). User-visible names say HaloCord Phoenix; the plugin ABI, crate names, `SUNBIRD_*` variables and upstream asset names keep Sunbird's, and Rust comments that describe Sunbird's code are left as they are so upstream merges stay clean. Install, data and launcher names live in `crates/paths` (`halocord-paths`), which also copies an old Sunbird install across on first start.
 
+Every HaloCord plugin, theme and the Stream Deck plugin live in `halocord-plugins/`, which is its own Cargo workspace with its own [AGENTS.md](halocord-plugins/AGENTS.md): read that before you touch a plugin. The top-level `plugins/` folder holds only the ones that come from Sunbird. `.github/workflows/plugin-*.yml` check the plugins and publish the `catalog` branch, which every install and `scripts/build-setup.sh` read. Keep the `plugin-sdk` tag: the plugins build against it.
+
 Read this file before changing code. Every fact here cost someone hours to learn.
 
 ## Hard rules

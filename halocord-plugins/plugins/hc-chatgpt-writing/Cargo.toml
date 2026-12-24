@@ -1,0 +1,18 @@
+[package]
+name              = "hc-chatgpt-writing"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**ChatGPT Writing:** Fixes typos and adds a face or emoji that fits your mood.'''
+source    = "TestCord"
+developer = "x2b"

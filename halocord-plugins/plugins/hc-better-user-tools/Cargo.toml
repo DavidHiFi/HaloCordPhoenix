@@ -1,0 +1,18 @@
+[package]
+name              = "hc-better-user-tools"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Better User Tools:** Adds mic test and go quiet buttons beside your mute and deafen buttons. Off at first.'''
+source    = "TestCord"
+developer = "Benjii"

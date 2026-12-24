@@ -179,7 +179,7 @@ fn seed_from(home: &Path, reader: impl Read) -> Result<usize, String> {
    let dir = home.join("plugins");
    fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
    let sources_path = home.join(repos::SOURCES_FILE);
-   let mut sources = repos::read_json::<Sources>(&sources_path);
+   let mut sources = repos::read_sources(&sources_path);
    let mut written = 0;
    for item in &pack.listed {
       let component = bytes(&mut pack.rest, COMPONENT_LIMIT)

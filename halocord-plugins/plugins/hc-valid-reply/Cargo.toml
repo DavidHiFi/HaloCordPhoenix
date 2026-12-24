@@ -1,0 +1,18 @@
+[package]
+name              = "hc-valid-reply"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Valid Reply:** Loads reply previews Discord could not show, instead of "Message could not be loaded".'''
+source    = "Vencord"
+developer = "newwares"

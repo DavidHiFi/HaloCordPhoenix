@@ -1,0 +1,18 @@
+[package]
+name              = "hc-grammar-fix"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Grammar Fix:** Fixes your own common typos and adds a capital and full stop when you send. Off at first.'''
+source    = "TestCord"
+developer = "x2b"

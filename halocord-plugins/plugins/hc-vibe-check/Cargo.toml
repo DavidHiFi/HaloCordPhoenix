@@ -1,0 +1,18 @@
+[package]
+name              = "hc-vibe-check"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Vibe Check:** `/vibe` picks a random mood. Off at first.'''
+source    = "TestCord"
+developer = "Sharp"

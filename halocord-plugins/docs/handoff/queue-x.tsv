@@ -1,0 +1,9 @@
+USRBG	needs-fork:K	Displays user banners from USRBG, allowing anyone to get a banner without Nitro
+FakeConnections	needs-fork:K	Add fake connections to your own profile, visible only to you. Supports custom display nam
+BetterAudioPlayer	needs-fork:new:attachment-canvas-slot	Adds a spectrograph and oscilloscope visualizer to audio attachment players.
+FullSearchContext	needs-fork:new:search-result-menu	Makes the message context menu in message search results have all options you'd expect
+NotificationTitle	needs-fork:new:notification-text-hook	Makes desktop notifications more informative
+SortFriends	needs-fork:new:friends-list-order	Sorts friend requests by date of receipt
+VoiceButtons	needs-fork:new:voice-user-row-slot	Quickly DM, mute, or deafen any user right from the voice-call panel.
+VoiceMessages	needs-fork:new:voice-message-record	Allows you to send voice messages like on mobile. To do so, right click the upload button 
+HaloCord: in-game overlay	needs-fork:new	Voice, quick actions and friends' activity widgets plus toasts over games

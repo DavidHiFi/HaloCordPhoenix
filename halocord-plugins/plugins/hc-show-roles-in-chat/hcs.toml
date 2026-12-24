@@ -1,0 +1,6 @@
+# Read by `cargo hcs readme`. hc-show-roles-in-chat is a script plugin, so it has no Cargo.toml.
+[hcs]
+section = "Chat"
+blurb   = '''**Show Roles In Chat:** Shows each person's top role, in its colour, on their messages. [How to add it](plugins/hc-show-roles-in-chat/README.md).'''
+source    = "Equicord"
+developer = "luca.beyer"

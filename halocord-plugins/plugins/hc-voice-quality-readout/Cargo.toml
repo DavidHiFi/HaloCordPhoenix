@@ -1,0 +1,18 @@
+[package]
+name              = "hc-voice-quality-readout"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Voice Quality Readout:** Shows your call's ping, who is speaking and your mic level above the account row.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

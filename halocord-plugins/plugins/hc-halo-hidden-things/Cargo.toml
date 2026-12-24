@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-hidden-things"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Show Hidden Things:** Paused invites in server tooltips, and a page of hidden and resource channels. Off at first.'''
+source    = "Vencord"
+developer = "Dolfies"

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-leave-when-they-join"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Leave When They Join:** Leaves the voice call when one of the people you list joins it. Someone already there when you arrive does not count. Off at first.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

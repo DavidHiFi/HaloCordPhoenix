@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-more-user-tags"
+version           = "0.3.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**More User Tags:** Owner, Admin, Staff, Mod, VC Mod or Chat Mod after member names and in voice channels. Off at first.'''
+source    = "Equicord"
+developer = "Cynosphere"

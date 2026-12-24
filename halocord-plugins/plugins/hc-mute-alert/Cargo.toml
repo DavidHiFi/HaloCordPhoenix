@@ -1,0 +1,18 @@
+[package]
+name              = "hc-mute-alert"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Mute Alert:** Beeps when you talk while muted in a voice call, at most once every two minutes. A button beside your mic pauses it. Off at first.'''
+source    = "TestCord"
+developer = "FawazT"

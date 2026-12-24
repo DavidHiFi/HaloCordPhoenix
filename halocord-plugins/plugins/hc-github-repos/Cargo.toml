@@ -1,0 +1,18 @@
+[package]
+name              = "hc-github-repos"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**GitHub Repos:** Shows someone's public GitHub projects on their profile. Off at first.'''
+source    = "Equicord"
+developer = "talhakf"

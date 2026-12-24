@@ -9,7 +9,7 @@
   ·
   <a href="#features">Features</a>
   ·
-  <a href="https://github.com/DavidHiFi/HaloCord-Discord-Phoenix#features">Plugins</a>
+  <a href="halocord-plugins/README.md#features">Plugins</a>
   ·
   <a href="https://github.com/DavidHiFi/HaloCordPhoenix/releases">Releases</a>
 </h6>
@@ -57,7 +57,7 @@ Your regular Discord stays as it is. Open Setup again any time to **repair**, **
 ## Features
 
 - Works on any Discord account, with no Phoenix invite needed.
-- Comes with [every HaloCord plugin](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix#features), ready to switch on or off.
+- Comes with [every HaloCord plugin](halocord-plugins/README.md#features), ready to switch on or off.
 - New plugins and plugin updates arrive on their own.
 - Tells you when a new version is out: update, restart, done.
 - Installs for your Windows account only, with no admin rights.

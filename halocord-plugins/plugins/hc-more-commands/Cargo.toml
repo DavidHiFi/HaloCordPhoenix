@@ -1,0 +1,18 @@
+[package]
+name              = "hc-more-commands"
+version           = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**More Commands:** Adds 42 fun slash commands like `/lenny`, `/rolldice` and `/uwuify`. Off at first.'''
+source    = "Equicord"
+developer = "ArjixWasTaken"

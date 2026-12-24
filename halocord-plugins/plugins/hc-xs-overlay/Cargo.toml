@@ -1,0 +1,18 @@
+[package]
+name              = "hc-xs-overlay"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Notifications"
+blurb   = '''**XSOverlay:** Sends Discord notifications to XSOverlay, for easy viewing in VR. Off at first.'''
+source    = "Vencord"
+developer = "Nyako"

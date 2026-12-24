@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-people-info"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**People Info:** A Mod View page of what a server knows about a member. Off at first.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

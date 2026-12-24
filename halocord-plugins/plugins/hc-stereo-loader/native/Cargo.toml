@@ -1,0 +1,24 @@
+[package]
+name        = "hc-stereo-loader-native"
+description = "Stereo Loader's native library: carries 99f9's PhoenixStereo hook and loads it into Phoenix's voice engine"
+version     = "0.1.0"
+edition     = "2024"
+license     = "EUPL-1.2"
+publish     = false
+
+# Built for the host (x86-64 Windows), not wasm, so it stays out of the plugin workspace. Build it
+# from the repo root with `plugins/hc-stereo-loader/build-native.ps1`.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib", "rlib" ]
+path       = "src/lib.rs"
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = 3
+# A panic inside Discord's process ends Discord either way; abort keeps the library small and
+# makes that explicit.
+panic         = "abort"
+strip         = true

@@ -1,0 +1,19 @@
+[package]
+name              = "hc-relationship-notifier"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic = { workspace = true }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Notifications"
+blurb   = '''**Relationship Notifier:** Tells you when a friend, group chat or server removes you, even while Discord was closed.'''
+source    = "Vencord"
+developer = "nick"

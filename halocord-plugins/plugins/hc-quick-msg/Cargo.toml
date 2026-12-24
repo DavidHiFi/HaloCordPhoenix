@@ -1,0 +1,18 @@
+[package]
+name              = "hc-quick-msg"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Quick Msg:** `/quickmsg` sends a message that deletes itself after a while. Off at first.'''
+source    = "TestCord"
+developer = "x2b"

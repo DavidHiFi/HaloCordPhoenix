@@ -1,0 +1,19 @@
+[package]
+name              = "hc-halo-gif-maker"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+image       = { version = "0.25", default-features = false, features = [ "gif", "jpeg", "png", "webp" ] }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**GIF Maker:** `/gifmaker` turns pictures you pick into one looping GIF and sends it. Off at first.'''
+source    = "Equicord"
+developer = "Leon135"

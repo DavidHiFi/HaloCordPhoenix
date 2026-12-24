@@ -1,0 +1,19 @@
+[package]
+name              = "hc-custom-send-warnings"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic   = { workspace = true }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Custom Send Warnings:** Hold a message back and ask first when it matches your own words or patterns. Send anyway or cancel and keep the text.'''
+source    = "TestCord"
+developer = "RoScripter999"

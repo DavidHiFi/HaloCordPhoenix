@@ -60,7 +60,7 @@ Quit HaloCord before switching. `.\HaloCord.ps1 use TAG` picks a version you alr
 
 ## Add your own plugin
 
-HaloCord already includes every plugin in the [HaloCord collection](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix#features). These steps are for one you made yourself.
+HaloCord already includes every plugin in the [HaloCord collection](../halocord-plugins/README.md#features). These steps are for one you made yourself.
 
 1. Open **User Settings > HaloCord Settings > Plugins** and choose **Open user plugins folder**.
 2. Copy in your compiled plugin as `name.wasm`, `name\index.wasm` or `name\name.wasm`.

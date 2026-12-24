@@ -1,0 +1,18 @@
+[package]
+name              = "hc-panel-layout"
+version           = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Appearance"
+blurb   = '''**PanelLayout:** Moves, sizes, orders, hides and colours the buttons in the account area, with a panel colour and hover colour.'''
+source    = "TestCord"
+developer = "deracul"

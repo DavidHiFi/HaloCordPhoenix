@@ -1,0 +1,18 @@
+[package]
+name              = "hc-at-someone"
+version           = "0.1.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**At Someone:** Typing @someone mentions a random person in the channel. Off at first.'''
+source    = "Equicord"
+developer = "Joona"

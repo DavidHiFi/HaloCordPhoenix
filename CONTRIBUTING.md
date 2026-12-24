@@ -1,6 +1,6 @@
 # Contributing to HaloCord
 
-This repository covers the Windows app, Setup and the updater. Send changes to individual catalogue plugins to the [HaloCord plugin repository](https://github.com/DavidHiFi/HaloCord-Discord-Phoenix/blob/main/CONTRIBUTING.md).
+This repository holds all of HaloCord: the Windows app, Setup, the updater and every plugin. This page covers the app. For plugins, work in [halocord-plugins](halocord-plugins) and follow its [plugin guide](halocord-plugins/CONTRIBUTING.md).
 
 ## Develop and test on Windows
 

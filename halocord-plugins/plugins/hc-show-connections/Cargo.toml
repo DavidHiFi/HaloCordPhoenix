@@ -1,0 +1,18 @@
+[package]
+name              = "hc-show-connections"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Show Connections:** Shows the accounts someone has linked to Discord.'''
+source    = "Vencord"
+developer = "TheKodeToad"

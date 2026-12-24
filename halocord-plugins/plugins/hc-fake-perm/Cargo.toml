@@ -1,0 +1,18 @@
+[package]
+name              = "hc-fake-perm"
+version           = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Fake Perm:** Fake moderator rows on a person's and a message's menu in servers: nickname, mute, deafen, disconnect, timeout, kick, ban and delete. Only your screen changes. Off at first.'''
+source    = "TestCord"
+developer = "Nightcord"

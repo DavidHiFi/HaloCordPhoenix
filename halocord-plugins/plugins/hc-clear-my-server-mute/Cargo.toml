@@ -1,0 +1,18 @@
+[package]
+name              = "hc-clear-my-server-mute"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Clear My Server Mute:** Undoes a server mute or deafen on you straight away, if you have the right to. Off at first.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

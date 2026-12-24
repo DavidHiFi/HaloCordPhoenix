@@ -1,0 +1,18 @@
+[package]
+name              = "hc-pin-to-voice"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Pin to Voice Channel:** Stay in one voice channel. It puts you back if you are moved or dropped.'''
+source    = "TestCord"
+developer = "SirPhantom89"

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-op-sec"
+version           = "0.3.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**OpSec:** Fixes spelling, capitals and full stops in messages you send. Off at first.'''
+source    = "TestCord"
+developer = "Solace"

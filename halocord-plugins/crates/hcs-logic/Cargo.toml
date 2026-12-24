@@ -1,0 +1,9 @@
+[package]
+name              = "hcs-logic"
+description       = "The plain logic HaloCord plugins share, kept apart so it is tested on the host"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]

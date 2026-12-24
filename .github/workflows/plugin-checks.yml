@@ -1,0 +1,99 @@
+# cargo test, cargo clippy --all-targets, each plugin's logic tests, cargo hcs
+# build, and the catalog index it is published with.
+name: Plugin checks
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "halocord-plugins/**"
+      - ".github/workflows/plugin-*.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: halocord-plugins
+
+jobs:
+  host:
+    name: Test and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust stable with clippy
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: halocord-plugins -> target
+      - name: Test the user panel and voice controls in WebAssembly
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node ../../scripts/test-wasi.cjs
+        run: |
+          rustup target add wasm32-wasip1
+          cargo test --manifest-path plugins/Cargo.toml --locked --lib --target wasm32-wasip1 -p hc-panel-layout -p hc-fake-voice
+      - name: cargo test
+        run: cargo test --locked
+      - name: cargo clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Every plugin has a README line
+        run: cargo hcs readme --check
+      # Each plugin's logic.rs uses only std, so its tests run here on the host;
+      # the plugins workspace itself only builds for wasm.
+      - name: plugin logic tests
+        shell: bash
+        run: |
+          mkdir -p target/logic-tests
+          failed=""
+          for file in plugins/hc-*/src/logic.rs; do
+            name=$(basename "$(dirname "$(dirname "$file")")")
+            echo "::group::$name"
+            if ! { rustc --edition 2024 --test --crate-name "${name//-/_}" "$file" -o "target/logic-tests/$name" \
+                   && "target/logic-tests/$name" --quiet; }; then
+              failed="$failed $name"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi
+
+  plugins:
+    name: Build plugins
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust stable, and the plugins' pinned nightly
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          cd plugins && rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            halocord-plugins -> target
+            halocord-plugins/plugins -> target
+      - name: Cache plugin-pack and wasm-opt
+        uses: actions/cache@v4
+        with:
+          path: halocord-plugins/.tools
+          key: hcs-tools-${{ runner.os }}-${{ hashFiles('halocord-plugins/crates/hcs/src/main.rs') }}
+      - name: cargo hcs build
+        run: cargo hcs build
+      - name: Write and check the catalog index
+        run: |
+          cargo hcs index
+          cargo hcs index --check
+      - name: Plugin lint
+        run: cd plugins && rustup component add clippy && cargo clippy --workspace --keep-going -- -D warnings
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugins
+          path: halocord-plugins/dist/
+          if-no-files-found: error
+          retention-days: 7

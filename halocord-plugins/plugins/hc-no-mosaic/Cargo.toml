@@ -1,0 +1,18 @@
+[package]
+name              = "hc-no-mosaic"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Look"
+blurb   = '''**No Mosaic:** Shows each picture in a message at its own size, one under the other, in place of the packed grid. Off at first.'''
+source    = "Vencord"
+developer = "AutumnVN"

@@ -1,0 +1,448 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "SDKVersion": 2,
+  "UUID": "com.davidhifi.halocord",
+  "Author": "DavidHiFi",
+  "Name": "HaloCord for Discord Phoenix",
+  "Description": "Mute, deafen, camera, screen share with one key per screen, push to talk, leave, and the fake voice switches for Discord Phoenix. Needs the hc-deck plugin in HaloCord.",
+  "Version": "1.1.0.0",
+  "Icon": "imgs/plugin",
+  "URL": "https://github.com/DavidHiFi/HaloCordPhoenix",
+  "CodePath": "code/plugin.js",
+  "PropertyInspectorPath": "pi/settings.html",
+  "Nodejs": {
+    "Version": "24",
+    "Debug": "disabled"
+  },
+  "Category": "HaloCord",
+  "CategoryIcon": "imgs/category",
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Software": {
+    "MinimumVersion": "6.5"
+  },
+  "Actions": [
+    {
+      "Name": "Mute",
+      "UUID": "com.davidhifi.halocord.mute",
+      "Icon": "imgs/actions/mute",
+      "Tooltip": "Mute or unmute your microphone",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/mute-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/mute-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Deafen",
+      "UUID": "com.davidhifi.halocord.deafen",
+      "Icon": "imgs/actions/deafen",
+      "Tooltip": "Deafen or undeafen",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/deafen-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/deafen-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Camera",
+      "UUID": "com.davidhifi.halocord.camera",
+      "Icon": "imgs/actions/camera",
+      "Tooltip": "Turn your camera on or off in the call",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/camera-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/camera-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Share Screen",
+      "UUID": "com.davidhifi.halocord.share",
+      "Icon": "imgs/actions/share",
+      "Tooltip": "Share your main screen, or stop sharing",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/share-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/share-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Voice Mode",
+      "UUID": "com.davidhifi.halocord.voicemode",
+      "Icon": "imgs/actions/voicemode",
+      "Tooltip": "Switch between voice activity and push to talk",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/voicemode-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/voicemode-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Push to Talk",
+      "UUID": "com.davidhifi.halocord.talk",
+      "Icon": "imgs/actions/talk",
+      "Tooltip": "Hold to talk",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "imgs/keys/talk-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/talk-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Push to Mute",
+      "UUID": "com.davidhifi.halocord.mutehold",
+      "Icon": "imgs/actions/mutehold",
+      "Tooltip": "Mute your mic. Release keeps it muted. Use Mute to unmute.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": false,
+      "States": [
+        {
+          "Image": "imgs/keys/mutehold-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/mutehold-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Leave Call",
+      "UUID": "com.davidhifi.halocord.leave",
+      "Icon": "imgs/actions/leave",
+      "Tooltip": "Leave the voice call",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/leave-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/leave-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Screen 1 (Left)",
+      "UUID": "com.davidhifi.halocord.screen1",
+      "Icon": "imgs/actions/screen1",
+      "Tooltip": "Share this screen in the call. Press another screen key to jump to it, or this one again to stop.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/screen1-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/screen1-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Screen 2 (Main)",
+      "UUID": "com.davidhifi.halocord.screen2",
+      "Icon": "imgs/actions/screen2",
+      "Tooltip": "Share this screen in the call. Press another screen key to jump to it, or this one again to stop.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/screen2-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/screen2-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Screen 3 (Right)",
+      "UUID": "com.davidhifi.halocord.screen3",
+      "Icon": "imgs/actions/screen3",
+      "Tooltip": "Share this screen in the call. Press another screen key to jump to it, or this one again to stop.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/screen3-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/screen3-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Screen 4 (Top)",
+      "UUID": "com.davidhifi.halocord.screen4",
+      "Icon": "imgs/actions/screen4",
+      "Tooltip": "Share this screen in the call. Press another screen key to jump to it, or this one again to stop.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/screen4-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/screen4-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Fake Mute",
+      "UUID": "com.davidhifi.halocord.fakemute",
+      "Icon": "imgs/actions/fakemute",
+      "Tooltip": "Look muted to others while you still talk",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakemute-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakemute-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Fake Deafen",
+      "UUID": "com.davidhifi.halocord.fakedeafen",
+      "Icon": "imgs/actions/fakedeafen",
+      "Tooltip": "Look deafened to others while you still hear",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakedeafen-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakedeafen-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Fake Voice",
+      "UUID": "com.davidhifi.halocord.fakeenabled",
+      "Icon": "imgs/actions/fakeenabled",
+      "Tooltip": "Turn Deck’s own fake indicators on or off",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakeenabled-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakeenabled-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Fake Camera",
+      "UUID": "com.davidhifi.halocord.fakecamera",
+      "Icon": "imgs/actions/fakecamera",
+      "Tooltip": "Look like your camera is on to others",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakecamera-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakecamera-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Fake Stream",
+      "UUID": "com.davidhifi.halocord.fakestream",
+      "Icon": "imgs/actions/fakestream",
+      "Tooltip": "Look like you are streaming. Discord Phoenix has no way to do this yet",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakestream-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakestream-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Fake Game",
+      "UUID": "com.davidhifi.halocord.fakegame",
+      "Icon": "imgs/actions/fakegame",
+      "Tooltip": "Show a game you are not playing. The game name is a setting in HaloCord",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakegame-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakegame-1",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "Name": "Cut Mic",
+      "UUID": "com.davidhifi.halocord.fakecutmic",
+      "Icon": "imgs/actions/fakecutmic",
+      "Tooltip": "Mute your real mic. Disarm Cut Mic before unmuting in Discord.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/keys/fakecutmic-0",
+          "ShowTitle": false
+        },
+        {
+          "Image": "imgs/keys/fakecutmic-1",
+          "ShowTitle": false
+        }
+      ]
+    }
+  ]
+}

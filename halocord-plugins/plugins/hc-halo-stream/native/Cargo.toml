@@ -1,0 +1,28 @@
+[package]
+name        = "hc-halo-stream-native"
+description = "StreamEnhancer's native library: reads Halo's stream preview picture and holds Go Live's engine hooks"
+version     = "0.1.0"
+edition     = "2024"
+license     = "EUPL-1.2"
+publish     = false
+
+# Built for the host (x86-64 Linux), not wasm, so it stays out of the plugin workspace. Build it
+# from the repo root with `plugins/hc-halo-stream/build-native.sh`.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib", "rlib" ]
+path       = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22"
+image  = { version = "0.25", default-features = false, features = [ "bmp", "gif", "jpeg", "png", "webp" ] }
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = 3
+# Unwind, so every export can catch a panic (a picture decoder's included) before it reaches
+# Discord's code; nothing unwinds across the C boundary.
+panic         = "unwind"
+strip         = true

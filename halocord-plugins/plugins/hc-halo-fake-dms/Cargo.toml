@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-fake-dms"
+version           = "0.1.6"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Fake DMs:** a button beside the message box, and `/fakedm`, add a message only you can see, as if someone sent it, and nothing about it is ever sent. Off at first.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

@@ -21,6 +21,7 @@
 !.github/
 !.github/ISSUE_TEMPLATE/
 !.github/ISSUE_TEMPLATE/*.md
+!.github/ISSUE_TEMPLATE/*.yml
 !.github/pull_request_template.md
 !.github/workflows/
 !.github/workflows/*.yml
@@ -113,3 +114,7 @@
 !web/plugins/platform-indicators/
 !web/plugins/platform-indicators/*.svg
 !web/plugins/platform-indicators/*.png
+
+# The plugins keep their own .gitignore.
+!halocord-plugins/
+!halocord-plugins/**

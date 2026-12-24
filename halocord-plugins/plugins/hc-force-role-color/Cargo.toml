@@ -1,0 +1,18 @@
+[package]
+name              = "hc-force-role-color"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Look"
+blurb   = '''**Force Role Color:** Your name above your messages in a colour you pick, in every server and DM, or only in DMs. Only you see it.'''
+source    = "TestCord"
+developer = "x2b"

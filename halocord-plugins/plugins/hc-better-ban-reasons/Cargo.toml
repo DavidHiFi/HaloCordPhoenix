@@ -1,0 +1,18 @@
+[package]
+name              = "hc-better-ban-reasons"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "People and servers"
+blurb   = '''**Better Ban Reasons:** Ban from /betterban with your own saved reasons, each deleting messages for the time you pick. Off at first.'''
+source    = "Equicord"
+developer = "Inbestigator"

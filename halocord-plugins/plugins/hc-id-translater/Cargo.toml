@@ -1,0 +1,18 @@
+[package]
+name              = "hc-id-translater"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**ID Translater:** Turns bare ID numbers in messages into names and links you can click.'''
+source    = "TestCord"
+developer = "Nightcord"

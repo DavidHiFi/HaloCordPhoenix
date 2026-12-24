@@ -1,0 +1,18 @@
+[package]
+name              = "hc-quiet-hours"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Notifications"
+blurb   = '''**Quiet Hours:** Silences Discord's sounds during a time window you set (23:00 to 08:00 by default). Pop-up notifications still show.'''
+source    = "TestCord"
+developer = "Sharp"

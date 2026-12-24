@@ -1,0 +1,18 @@
+[package]
+name              = "hc-ghost-typing"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Ghost Typing:** Keeps "is typing" showing under your name until you turn it off. Off at first.'''
+source    = "TestCord"
+developer = "sirphantom89"

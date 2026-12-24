@@ -1,0 +1,19 @@
+[package]
+name              = "hc-petpet"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+image       = { version = "0.25", default-features = false, features = [ "gif", "jpeg", "png", "webp" ] }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**PetPet:** `/petpet` pats a picture, link or person's avatar into a looping GIF and sends it. Off at first.'''
+source    = "Vencord"
+developer = "V"

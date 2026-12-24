@@ -1,0 +1,18 @@
+[package]
+name              = "hc-halo-call-prefs"
+version           = "0.1.1"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Call Preferences:** Opens streams in your call and joins calls unmuted or deafened, as you choose. Off at first.'''
+source    = "HaloCord"
+developer = "DavidHiFi"

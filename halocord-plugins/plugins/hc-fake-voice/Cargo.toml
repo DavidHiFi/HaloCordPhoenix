@@ -1,0 +1,18 @@
+[package]
+name              = "hc-fake-voice"
+version           = "0.4.6"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Voice"
+blurb   = '''**Fake Voice:** others see you as muted, deafened, on camera, sharing or in an activity while you are not. Off at first.'''
+source    = "TestCord"
+developer = "omaw"

@@ -1,0 +1,18 @@
+[package]
+name              = "hc-recent-dm-switcher"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Recent DM Switcher:** Ctrl+Tab and Ctrl+Shift+Tab step through your most recent DMs, with a little picker showing where you are.'''
+source    = "Equicord"
+developer = "mmeta"

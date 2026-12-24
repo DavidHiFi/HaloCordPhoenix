@@ -1,0 +1,12 @@
+# Host-side crates: the shared plugin logic (tested here) and the `hcs` build tool.
+# The plugins live in their own workspace under plugins/, built for wasm.
+[workspace]
+members  = [ "crates/hcs", "crates/hcs-logic" ]
+exclude  = [ "plugins" ]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "EUPL-1.2"
+publish = false
+version = "0.1.0"

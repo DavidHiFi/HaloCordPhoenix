@@ -1,0 +1,19 @@
+[package]
+name              = "hc-trivia-ai"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+hcs-logic   = { workspace = true }
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Chat"
+blurb   = '''**Trivia AI:** Asks an AI about a message, using your own key. Off at first.'''
+source    = "Equicord"
+developer = "yash"

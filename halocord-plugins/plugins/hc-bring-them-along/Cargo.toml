@@ -1,0 +1,18 @@
+[package]
+name              = "hc-bring-them-along"
+version           = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[dependencies]
+sunbird-sdk = { workspace = true }
+
+[package.metadata.hcs]
+section = "Account tools"
+blurb   = '''**Bring Them Along:** When you join a voice channel, moves the friends you pick in with you. Off at first.'''
+source    = "HaloCord"
+developer = "DavidHiFi"
