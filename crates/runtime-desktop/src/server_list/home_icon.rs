@@ -27,11 +27,13 @@ use crate::{
 
 /// HaloCord's Clyde, drawn white on the tile.
 const CLYDE: &str = include_str!("halocord-clyde.svg");
-/// Home's button in Discord's rail, measured on the live client while hovered.
+/// Home's button in Discord's rail with the ring around it, measured on the
+/// live client.
 const TILE_PX: f32 = 48.0;
 const RADIUS_PX: f32 = 16.0;
-/// How far below the middle of its entry Discord draws the button.
-const DROP_PX: f32 = 4.0;
+/// The ring's width on each side of the button. Home's entry has no room for
+/// it, and the entry's height changes, but the button always ends the entry.
+const RING_PX: f32 = 4.0;
 /// Clyde fills three fifths of the tile, as in the app icon.
 const CLYDE_PX: f32 = 28.8;
 const GLOW_PX: f32 = 1.5;
@@ -44,6 +46,7 @@ const COUNT: u32 = 0xFFF3_8BA8;
 const COUNT_TEXT: u32 = 0xFF11_111B;
 /// The largest count written out, as on Discord's own badges.
 const COUNT_MAX: u32 = 99;
+const ALIGN_FLEX_END: u8 = 3;
 const ALIGN_CENTER: u8 = 4;
 const JUSTIFY_CENTER: u8 = 4;
 
@@ -117,16 +120,17 @@ pub(super) fn wear(sret: *mut RawAnyElement) {
    style_div(&mut cover, |s| {
       s.set(s.at.position, gpui::POSITION_ABSOLUTE);
       s.lengths(&s.at.inset, gpui_px(0.0));
-      // Centred content moves down by half the padding above it.
-      s.length(s.at.padding[0], gpui_px(DROP_PX * 2.0));
-      s.set(s.at.align_items, ALIGN_CENTER);
+      s.set(s.at.align_items, ALIGN_FLEX_END);
       s.set(s.at.justify_content, JUSTIFY_CENTER);
    });
    let cover = push_div(cover, tile);
    let Some(mut wrap) = v_stack(0.0) else {
       return;
    };
-   style_div(&mut wrap, |s| s.set(s.at.align_items, ALIGN_CENTER));
+   style_div(&mut wrap, |s| {
+      s.set(s.at.align_items, ALIGN_CENTER);
+      s.lengths(&[s.at.padding[0], s.at.padding[2]], gpui_px(RING_PX));
+   });
    // SAFETY: moves Home's element out of `sret`, which gets it back or the
    // wrapper holding it.
    let mut home = unsafe { ptr::read(sret) };
