@@ -86,7 +86,7 @@ pub(super) fn render_tab(
    if !added.is_empty() {
       root = b.push_div(root, repositories(b, &added));
    }
-   let mut root = halocord_state(b, root, &own);
+   let root = halocord_state(b, root, &own);
    let more = more_items();
    let listed = own.iter().chain(&added).flat_map(|repo| {
       match &repo.state {

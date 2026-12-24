@@ -598,7 +598,7 @@ unsafe extern "C" fn row(
          // kept Discord Development's app icon and a clipped "..." above
          // the DM button (owner, 22 Dec). Only plugin buttons draw here.
          unsafe {
-            crate::gpui::style_div(&mut *out, |s| s.set(s.at.display, DISPLAY_NONE));
+            crate::gpui::style_div(&mut *out, |s| s.set(s.at.display, crate::gpui::DISPLAY_NONE));
             ptr::write(out, crate::title_bar::place(ptr::read(out)));
          }
       }));

@@ -1176,9 +1176,15 @@ impl Platform for Recorder {
       Ok(())
    }
 
-   fn composer_text(&self) -> Option<String> {
+   fn composer_text(&self) -> Option<phoenix_runtime::ComposerText> {
       record("composer_text".to_owned());
-      self.with(|state| state.discord.open().map(|_| state.draft.clone()))
+      let text = self.with(|state| state.discord.open().map(|_| state.draft.clone()))?;
+      let end = text.len();
+      Some(phoenix_runtime::ComposerText {
+         text,
+         start: end,
+         end,
+      })
    }
 
    fn start_gesture(&self, message: u64, gesture: Gesture) -> Result<(), UiRefusal> {

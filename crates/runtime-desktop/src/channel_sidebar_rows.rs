@@ -796,9 +796,10 @@ fn channel_pieces(kind: Kind) -> Vec<Piece> {
             radius: 0,
             press: None,
          }],
+         owner: None,
       });
    }
-   pieces.push(Piece { text: "No Access".to_owned(), color: None, icons: Vec::new() });
+   pieces.push(Piece { text: "No Access".to_owned(), color: None, icons: Vec::new(), owner: None });
    pieces
 }
 
@@ -814,12 +815,13 @@ fn person_pieces(person: &Person) -> Vec<Piece> {
    if person.avatar.is_none()
       && let Some(icon) = user_icon()
    {
-      pieces.push(Piece { text: String::new(), color, icons: vec![icon] });
+      pieces.push(Piece { text: String::new(), color, icons: vec![icon], owner: None });
    }
    pieces.push(Piece {
       text: person.name.clone(),
       color,
       icons: Vec::new(),
+      owner: None,
    });
    pieces
 }

@@ -43,7 +43,6 @@ const fn argb(hex: u32) -> u32 {
 }
 const BASE: u32 = 0x1e1e2e;
 const MANTLE: u32 = 0x181825;
-const CRUST: u32 = 0x11111b;
 const SURFACE0: u32 = 0x313244;
 const SURFACE1: u32 = 0x45475a;
 const SURFACE2: u32 = 0x585b70;
@@ -1668,7 +1667,7 @@ mod tests {
    fn colours_are_catppuccin_mocha() {
       assert_eq!(rgb(BASE), 0x002e_1e1e);
       assert_eq!(rgb(MAUVE), 0x00f7_a6cb);
-      assert_eq!(argb(CRUST), 0xff11_111b);
+      assert_eq!(argb(MANTLE), 0xff18_1825);
    }
 
    #[test]

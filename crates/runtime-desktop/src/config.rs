@@ -53,9 +53,8 @@ pub struct LauncherConfig {
    /// Loads every plugin's native code without asking first (the runtime
    /// reads `native_auto_allow` itself). Off by default.
    pub native_auto_allow:   bool,
-   pub developer_mode:     bool,
    /// Sunbird's tray icon (menu bar icon on macOS) shows.
-   pub tray_icon:          bool,
+   pub tray_icon:           bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:             Channel,

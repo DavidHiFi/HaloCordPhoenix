@@ -4282,6 +4282,7 @@ mod tests {
                      color:    None,
                      uri:      None,
                      radius:   0,
+                     press:    None,
                   };
                   *count
                ],

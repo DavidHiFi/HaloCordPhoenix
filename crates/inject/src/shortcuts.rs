@@ -426,8 +426,8 @@ mod tests {
       fs::write(&launcher, "old launcher").unwrap();
       let ordinary = dir.join("Discord.lnk");
       let redirected = dir.join("Discord Legacy.lnk");
-      create(&ordinary, &stock, "--start-minimized", "Discord", &stock).unwrap();
-      create(&redirected, &launcher, "", "Discord", &stock).unwrap();
+      create(&ordinary, &stock, "--start-minimized", "Discord").unwrap();
+      create(&redirected, &launcher, "", "Discord").unwrap();
       let ordinary_before = fs::read(&ordinary).unwrap();
       remove_owned(&ordinary, &[&launcher]).unwrap();
       restore_link(&ordinary, &[&launcher], Some(&stock)).unwrap();

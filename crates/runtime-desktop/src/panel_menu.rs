@@ -183,7 +183,8 @@ pub fn hear_moves(div: &mut RawDiv, data: u64, heard: &'static RcFnVtbl) {
    // Discord's own push for its mouse-move listeners. The listener is
    // zero-sized, so GPUI never reads or frees `data`, which is never 0.
    unsafe {
-      std::mem::transmute::<usize, PushFn>(moves.push)(
+      gpui::push_listener(
+         moves.push,
          interactivity.add(moves.listeners).cast::<c_void>(),
          data as *mut u8,
          ptr::from_ref(heard),

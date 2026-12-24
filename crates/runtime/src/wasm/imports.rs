@@ -5357,7 +5357,6 @@ mod tests {
       SendHandler,
       Vouched,
       WasmSend,
-      Weak,
       button_ids,
       drawn_of,
       expand,

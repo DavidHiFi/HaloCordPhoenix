@@ -363,8 +363,8 @@ fn user_plugins_card(b: &Builder) -> RawDiv {
       b.h_row(0.0, false),
       "sunbird-user-plugins-folder",
       "Open user plugins folder",
-      BtnVariant::Secondary,
-      BtnSize::Small,
+      super::BtnVariant::Secondary,
+      super::BtnSize::Small,
       Action::OpenUserPluginsFolder,
    );
    b.push_div(card, button)
