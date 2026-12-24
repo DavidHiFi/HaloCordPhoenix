@@ -2,7 +2,7 @@
 
 # HaloCord
 
-**Discord Phoenix, unlocked, with every HaloCord plugin built in.**
+**Discord Phoenix on your own account.**
 
 <h6>
   <a href="#install">Install</a>
@@ -24,6 +24,7 @@
 <br>
 <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-fab387?style=for-the-badge&colorA=313244&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI0NERDZGNCIgZD0iTTMgM2g4LjV2OC41SDN6TTEyLjUgM0gyMXY4LjVoLTguNXpNMyAxMi41aDguNVYyMUgzek0xMi41IDEyLjVIMjFWMjFoLTguNXoiLz48L3N2Zz4=" alt="Platform: Windows 10 and 11">
 <a href="https://github.com/DavidHiFi/HaloCordPhoenix/releases/latest"><img src="https://img.shields.io/badge/scanned-VirusTotal-94e2d5?style=for-the-badge&colorA=313244&logo=virustotal&logoColor=cdd6f4" alt="Every release file is scanned on VirusTotal and listed with its SHA-256 checksum"></a>
+<img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscord.com%2Fapi%2Finvites%2FPETWgTfS9x%3Fwith_counts%3Dtrue&query=%24.approximate_presence_count&suffix=%20online&label=discord&colorA=313244&colorB=b4befe&logo=discord&logoColor=cdd6f4&style=for-the-badge" alt="People online in the HaloCord Discord">
 
 <br><br>
 
@@ -81,6 +82,12 @@ Your regular Discord stays as it is. Open Setup again any time to **repair**, **
 - [Build it yourself](docs/platform-reference.md#building-from-source)
 
 </details>
+
+## Releases
+
+Download the [latest release](https://github.com/DavidHiFi/HaloCordPhoenix/releases/latest). Every release lists the SHA-256 checksum and the VirusTotal result for each file, and includes the same checksums in `SHA256SUMS.txt`.
+
+Check a download on Windows with `certutil -hashfile HaloCordPhoenix-Setup.exe SHA256`.
 
 ## Contributing
 
