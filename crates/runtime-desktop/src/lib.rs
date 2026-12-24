@@ -6,6 +6,8 @@
 
 mod accessories;
 mod announced_stream;
+#[cfg(all(windows, x86_desktop))]
+mod audio_sanitize;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
@@ -775,6 +777,8 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
 /// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    safe_mode::begin(&home);
+   #[cfg(all(windows, x86_desktop))]
+   audio_sanitize::install(&home);
    if let Err(error) = phoenix_themes::community::install(&home.join("themes")) {
       log::warn!("could not install the included themes: {error}");
    }
